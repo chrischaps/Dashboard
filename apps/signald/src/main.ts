@@ -4,6 +4,7 @@ import { fakeCollector } from './collectors/fake.js';
 import { startCollectors, type Collector } from './collectors/collector.js';
 import { loadConfig } from './config.js';
 import { Store } from './store/store.js';
+import { launchUrl } from './security.js';
 
 const config = loadConfig();
 const opening = performance.now();
@@ -20,6 +21,7 @@ const server = serve(
     const ui =
       config.mode === 'dev' ? `proxying ${config.viteOrigin}` : `serving ${config.webDist}`;
     console.log(`signald (${config.mode}) on http://${address}:${port}, ${ui}`);
+    console.log(`Open Signal: ${launchUrl(`http://${address}:${port}`, config.token)}`);
     console.log(
       `store: ${config.dbPath} at event ${store.cursor()}, opened in ${openMs.toFixed(0)} ms`,
     );

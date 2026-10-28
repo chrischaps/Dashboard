@@ -12,6 +12,14 @@ export const SIGNAL_PORT = 4317;
 /** In `pnpm dev`, signald proxies the UI from the Vite dev server on this port. */
 export const VITE_DEV_PORT = 5173;
 
+/**
+ * The install token (DESIGN.md §5, #2). fetch sends it in this header on every POST;
+ * EventSource can't set headers, so the SSE connect sends it as `?token=` instead. The
+ * launch URL carries it the same way: `http://127.0.0.1:4317/?token=…`.
+ */
+export const TOKEN_HEADER = 'x-signal-token';
+export const TOKEN_PARAM = 'token';
+
 /** Response body of `GET /api/health`. */
 export interface Health {
   ok: true;

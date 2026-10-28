@@ -7,6 +7,7 @@ import type { Health } from '@signal/shared';
 import type { Config } from './config.js';
 import { eventsRoute, type EventsOptions } from './events.js';
 import { Store } from './store/store.js';
+import { guardHostAndOrigin, requireToken, requireTokenToAct, withoutToken } from './security.js';
 
 const VERSION = '0.0.0';
 
@@ -32,9 +33,10 @@ export function createApp(config: Config, services: Services = {}): Hono {
   const app = new Hono();
   const startedAt = Date.now();
 
-  // 1. Middleware goes here.
-  //    #2: /events must pass the token check too. EventSource can't set headers, so the UI
-  //    will have to send the token as a query parameter (or cookie) on that one route.
+  // 1. Middleware: Host/Origin on everything, the token on everything that acts (#2).
+  //    Streams of state add it themselves: app.get('/events', requireToken(config.token), …).
+  app.use('*', guardHostAndOrigin([`127.0.0.1:${config.port}`, `localhost:${config.port}`]));
+  app.use('*', requireTokenToAct(config.token));
 
   // 2. API routes.
   const api = new Hono();
@@ -50,6 +52,7 @@ export function createApp(config: Config, services: Services = {}): Hono {
   app.route('/api', api);
 
   // 3. Live updates: a snapshot, then patches.
+  app.use('/events', requireToken(config.token));
   app.route('/events', eventsRoute(store, services.events));
 
   // 4. The UI. Keep this last: it answers every path the routes above don't.
@@ -58,7 +61,7 @@ export function createApp(config: Config, services: Services = {}): Hono {
       const url = new URL(c.req.url);
       return proxy(new URL(url.pathname + url.search, config.viteOrigin), {
         method: c.req.method,
-        headers: c.req.header(),
+        headers: withoutToken(c.req.header()),
         body: c.req.raw.body,
         duplex: 'half',
       } as RequestInit).catch(() =>

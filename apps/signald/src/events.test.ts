@@ -15,6 +15,10 @@ const issue = (n: number): Issue => ({
   claimedAt: null,
 });
 
+// The daemon's own Host (#2), and the install token as EventSource sends it.
+const events = (token?: string) =>
+  `http://127.0.0.1:4317/events${token === undefined ? '' : `?token=${encodeURIComponent(token)}`}`;
+
 interface Frame {
   event?: string;
   id?: string;
@@ -28,11 +32,13 @@ interface Frame {
  */
 async function collect(
   app: ReturnType<typeof createApp>,
+  token: string,
   headers: Record<string, string>,
   until: (frames: Frame[]) => boolean,
   afterFirst?: () => void,
 ): Promise<Frame[]> {
-  const res = await app.request('/events', { headers });
+  const res = await app.request(events(token), { headers });
+  expect(res.status).toBe(200);
   expect(res.headers.get('content-type')).toContain('text/event-stream');
   const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader();
   const frames: Frame[] = [];
@@ -58,13 +64,26 @@ async function collect(
 }
 
 describe('GET /events', () => {
+  it('refuses a connect without the install token', async () => {
+    const config = loadConfig(['--dev']);
+    const app = createApp(config);
+    expect((await app.request(events())).status).toBe(403);
+    expect((await app.request(events('wrong'))).status).toBe(403);
+
+    const res = await app.request(events(config.token));
+    expect(res.status).toBe(200);
+    await res.body!.cancel();
+  });
+
   it('sends a snapshot, then live patches, then heartbeats', async () => {
     const store = Store.open({ path: ':memory:' });
     store.publish({ kind: 'issue.updated', issue: issue(1) });
-    const app = createApp(loadConfig(['--dev']), { store, events: { heartbeatMs: 20 } });
+    const config = loadConfig(['--dev']);
+    const app = createApp(config, { store, events: { heartbeatMs: 20 } });
 
     const frames = await collect(
       app,
+      config.token,
       {},
       (f) => f.some((x) => x.event === 'heartbeat'),
       () => store.publish({ kind: 'issue.updated', issue: issue(2) }),
@@ -83,9 +102,10 @@ describe('GET /events', () => {
   it('resumes from Last-Event-ID with only the missed patches', async () => {
     const store = Store.open({ path: ':memory:' });
     for (let n = 1; n <= 5; n++) store.publish({ kind: 'issue.updated', issue: issue(n) });
-    const app = createApp(loadConfig(['--dev']), { store });
+    const config = loadConfig(['--dev']);
+    const app = createApp(config, { store });
 
-    const frames = await collect(app, { 'Last-Event-ID': '3' }, (f) => f.length >= 3);
+    const frames = await collect(app, config.token, { 'Last-Event-ID': '3' }, (f) => f.length >= 3);
     expect(frames.map((f) => [f.event, f.id])).toEqual([
       ['heartbeat', undefined],
       ['patch', '4'],
@@ -96,16 +116,23 @@ describe('GET /events', () => {
   it('falls back to a snapshot when the id is unknown', async () => {
     const store = Store.open({ path: ':memory:' });
     store.publish({ kind: 'issue.updated', issue: issue(1) });
-    const app = createApp(loadConfig(['--dev']), { store });
+    const config = loadConfig(['--dev']);
+    const app = createApp(config, { store });
 
-    const frames = await collect(app, { 'Last-Event-ID': '99' }, (f) => f.length >= 1);
+    const frames = await collect(
+      app,
+      config.token,
+      { 'Last-Event-ID': '99' },
+      (f) => f.length >= 1,
+    );
     expect(frames[0]).toMatchObject({ event: 'snapshot', id: '1' });
   });
 
   it('lets go of its subscription when the client leaves', async () => {
     const store = Store.open({ path: ':memory:' });
-    const app = createApp(loadConfig(['--dev']), { store });
-    await collect(app, {}, (f) => f.length >= 1);
+    const config = loadConfig(['--dev']);
+    const app = createApp(config, { store });
+    await collect(app, config.token, {}, (f) => f.length >= 1);
     await new Promise((r) => setTimeout(r, 20));
     expect((store as unknown as { bus: { size: number } }).bus.size).toBe(0);
   });

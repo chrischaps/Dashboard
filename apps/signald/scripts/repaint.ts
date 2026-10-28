@@ -1,10 +1,10 @@
 // Measures the cold-start re-paint (DESIGN.md §10: under 500 ms): seed a store the size of a
 // busy workshop, then start signald on it again and again, timing process spawn → the first
 // `/events` snapshot fully received. Run: pnpm --filter @signal/signald repaint
-import { spawn } from 'node:child_process';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { execa } from 'execa';
 import type { SignalEvent } from '@signal/shared';
 import { Store } from '../src/store/store.js';
 
@@ -12,7 +12,11 @@ const RUNS = 7;
 const PORT = 4399;
 const at = new Date().toISOString();
 
-const db = join(mkdtempSync(join(tmpdir(), 'signal-repaint-')), 'signal.db');
+// A throwaway Signal home, with a token we know, so the run never touches ~/.signal.
+const home = mkdtempSync(join(tmpdir(), 'signal-repaint-'));
+const TOKEN = 'repaint';
+writeFileSync(join(home, 'token'), TOKEN);
+const db = join(home, 'signal.db');
 const store = Store.open({ path: db });
 const events: SignalEvent[] = [];
 for (let p = 0; p < 18; p++) {
@@ -104,15 +108,16 @@ console.log(
 
 async function once(): Promise<{ total: number; bytes: number }> {
   const t0 = performance.now();
-  const child = spawn(
+  const child = execa(
     process.execPath,
     ['--import', 'tsx', 'src/main.ts', '--db', db, '--port', String(PORT)],
-    { stdio: 'ignore' },
+    { stdio: 'ignore', env: { SIGNAL_HOME: home }, reject: false },
   );
   try {
     for (;;) {
       try {
-        const res = await fetch(`http://127.0.0.1:${PORT}/events`);
+        const res = await fetch(`http://127.0.0.1:${PORT}/events?token=${TOKEN}`);
+        if (!res.ok) throw new Error(`/events answered ${res.status}, not a snapshot`);
         const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader();
         let text = '';
         while (!/event: snapshot\n(?:.*\n)*?\n/.test(text)) {
@@ -130,7 +135,7 @@ async function once(): Promise<{ total: number; bytes: number }> {
     }
   } finally {
     child.kill();
-    await new Promise((r) => child.once('exit', r));
+    await child;
   }
 }
 
