@@ -7,4 +7,8 @@ describe('routes', () => {
     expect(children.some((r) => 'index' in r && r.index)).toBe(true);
     expect(children.some((r) => r.path === '*')).toBe(true);
   });
+
+  it('has the kitchen', () => {
+    expect(routes[0]?.children?.some((r) => r.path === 'kitchen')).toBe(true);
+  });
 });

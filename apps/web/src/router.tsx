@@ -1,6 +1,7 @@
 import type { RouteObject } from 'react-router';
 import { Shell } from './Shell';
 import { Field } from './routes/Field';
+import { Kitchen } from './routes/Kitchen';
 import { NotFound } from './routes/NotFound';
 
 // Every screen is registered here. signald answers unknown paths with index.html,
@@ -11,6 +12,7 @@ export const routes: RouteObject[] = [
     element: <Shell />,
     children: [
       { index: true, element: <Field /> },
+      { path: 'kitchen', element: <Kitchen /> },
       { path: '*', element: <NotFound /> },
     ],
   },

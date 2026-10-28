@@ -1,10 +1,12 @@
-import { Outlet } from 'react-router';
+import { Link, Outlet } from 'react-router';
 
 export function Shell() {
   return (
     <div className="shell">
       <header className="shell-bar">
-        <span className="wordmark">SIGNAL</span>
+        <Link to="/" className="wordmark">
+          SIGNAL
+        </Link>
       </header>
       <main className="shell-main">
         <Outlet />
