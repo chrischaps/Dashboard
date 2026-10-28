@@ -2,7 +2,7 @@ import { readdirSync, statSync } from 'node:fs';
 import { basename } from 'node:path';
 import type { Project, Worktree } from '@signal/shared';
 import { run } from '../run.js';
-import { expandRoot, type RegistryConfig } from './config.js';
+import { expandRoot, type ProjectConfig, type RegistryConfig } from './config.js';
 
 /** One entry of `git worktree list --porcelain`. */
 export interface PorcelainWorktree {
@@ -85,60 +85,76 @@ export async function scanRegistry(config: RegistryConfig, home?: string): Promi
     };
   });
 
+  // One project per remote: two clones of the same repo, under any folder names, are one
+  // project. A repo with no remote is known by its folder.
+  const byId = new Map<string, { remote: string | null; clones: typeof found }>();
+  for (const clone of found.sort((a, b) => a.entries[0]!.path.localeCompare(b.entries[0]!.path))) {
+    const folder = basename(clone.entries[0]!.path);
+    const fromRemote = repoId(clone.remote);
+    let id = fromRemote ?? folder.toLowerCase();
+    if (!fromRemote) for (let n = 2; byId.has(id); n++) id = `${folder.toLowerCase()}-${n}`;
+    const project = byId.get(id) ?? { remote: clone.remote, clones: [] };
+    project.clones.push(clone);
+    byId.set(id, project);
+  }
+
   const projects: Project[] = [];
   const worktrees: Worktree[] = [];
-  const ids = new Set<string>();
-  const byName = new Map<string, Project>();
-  for (const { entries, remote, defaultBranch } of found.sort((a, b) =>
-    a.entries[0]!.path.localeCompare(b.entries[0]!.path),
-  )) {
-    const main = entries[0]!;
-    const folder = basename(main.path);
-    const settings = config.projects[folder] ?? {};
-    let id = slug(repoName(remote) ?? folder);
-    for (let n = 2; ids.has(id); n++) id = `${slug(repoName(remote) ?? folder)}-${n}`;
-    ids.add(id);
-    const name = settings.name ?? folder;
+  const byLabel = new Map<string, Project>();
+  const configFor = (labels: string[]) => {
+    const settings: ProjectConfig = {};
+    for (const [repo, value] of Object.entries(config.projects))
+      if (labels.includes(repo.toLowerCase())) Object.assign(settings, value);
+    return settings;
+  };
+  for (const [id, { remote, clones }] of byId) {
+    const folders = clones.map((c) => basename(c.entries[0]!.path));
+    if (clones.length > 1)
+      notes.push(`${id} is cloned ${clones.length} times: ${folders.join(', ')}`);
+    // Config keyed by folder applies first, so a key on the id wins over it.
+    const settings = { ...configFor(folders.map((f) => f.toLowerCase())), ...configFor([id]) };
+    const name = settings.name ?? folders[0]!;
     const project: Project = {
       id,
       name,
-      path: main.path,
+      path: clones[0]!.entries[0]!.path,
       remote,
       aliases: settings.vaultPrefixes ?? [name],
       hidden: false,
       links: [],
     };
     projects.push(project);
-    for (const label of [folder, id, name]) byName.set(label.toLowerCase(), project);
+    for (const label of [id, name, ...folders]) byLabel.set(label.toLowerCase(), project);
 
-    for (const entry of entries) {
-      if (entry.prunable) {
-        notes.push(`${entry.path}: listed by ${folder} but its folder is gone (prunable)`);
-        continue;
+    for (const { entries, defaultBranch } of clones)
+      for (const entry of entries) {
+        if (entry.prunable) {
+          notes.push(`${entry.path}: listed by ${id} but its folder is gone (prunable)`);
+          continue;
+        }
+        worktrees.push({
+          path: entry.path,
+          projectId: id,
+          branch: entry.branch,
+          issueN: issueNumber(entry),
+          // Dirty and unmerged counts, size and mtime belong to the git and disk collectors.
+          dirtyCount: 0,
+          unmergedCount: 0,
+          onDefault: entry.branch !== null && entry.branch === defaultBranch,
+          sizeBytes: null,
+          mtime: null,
+        });
       }
-      worktrees.push({
-        path: entry.path,
-        projectId: id,
-        branch: entry.branch,
-        issueN: issueNumber(entry),
-        // Dirty and unmerged counts, size and mtime belong to the git and disk collectors.
-        dirtyCount: 0,
-        unmergedCount: 0,
-        onDefault: entry.branch !== null && entry.branch === defaultBranch,
-        sizeBytes: null,
-        mtime: null,
-      });
-    }
   }
 
   for (const label of config.hidden) {
-    const project = byName.get(label.toLowerCase());
+    const project = byLabel.get(label.toLowerCase());
     if (project) project.hidden = true;
     else notes.push(`hidden: "${label}" matches no repo`);
   }
   for (const [a, b] of config.links) {
-    const pa = byName.get(a.toLowerCase());
-    const pb = byName.get(b.toLowerCase());
+    const pa = byLabel.get(a.toLowerCase());
+    const pb = byLabel.get(b.toLowerCase());
     if (!pa || !pb) {
       notes.push(`links: "${!pa ? a : b}" matches no repo`);
       continue;
@@ -146,8 +162,8 @@ export async function scanRegistry(config: RegistryConfig, home?: string): Promi
     if (!pa.links.includes(pb.id)) pa.links.push(pb.id);
     if (!pb.links.includes(pa.id)) pb.links.push(pa.id);
   }
-  for (const folder of Object.keys(config.projects))
-    if (!byName.has(folder.toLowerCase())) notes.push(`projects: "${folder}" matches no repo`);
+  for (const repo of Object.keys(config.projects))
+    if (!byLabel.has(repo.toLowerCase())) notes.push(`projects: "${repo}" matches no repo`);
   for (const project of projects) project.links.sort();
 
   return { projects, worktrees, notes };
@@ -190,19 +206,21 @@ export function issueNumber(entry: Pick<PorcelainWorktree, 'path' | 'branch'>): 
   return fromFolder ? Number(fromFolder[1]) : null;
 }
 
-/** `https://github.com/chrischaps/Soba.git` → `Soba`. */
-export function repoName(remote: string | null): string | null {
-  const match = remote?.match(/([^/:\\]+?)(?:\.git)?\/?$/);
-  return match ? match[1]! : null;
-}
-
-export function slug(name: string): string {
-  return (
-    name
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-|-$/g, '') || 'repo'
-  );
+/**
+ * A project's id: the `owner/repo` of its remote, lower-cased, whatever the URL's form:
+ * `https://github.com/chrischaps/Soba.git` and `git@github.com:chrischaps/Soba` are both
+ * `chrischaps/soba`. A remote that's a local path has no owner, so it gives null.
+ */
+export function repoId(remote: string | null): string | null {
+  const path = remote
+    ?.trim()
+    .match(/^(?:[a-z][a-z0-9+.-]*:\/\/(?:[^@/]+@)?[^/]+\/|[^@/\\]+@[^:/\\]+:)(.+)$/i)?.[1];
+  const parts = path
+    ?.replace(/\/+$/, '')
+    .replace(/\.git$/i, '')
+    .split('/')
+    .filter(Boolean);
+  return parts && parts.length >= 2 ? parts.slice(-2).join('/').toLowerCase() : null;
 }
 
 /** Paths compare without case on Windows, where `C:/Users` and `c:/users` are one folder. */

@@ -15,7 +15,7 @@ const app = createApp(config, { store });
 
 const collectors: Collector[] = config.fake
   ? [fakeCollector()]
-  : [registryCollector({ home: config.home })];
+  : [registryCollector({ home: config.home, sharedConfigPath: config.sharedConfigPath })];
 const stopCollectors = await startCollectors(store, collectors);
 
 const server = serve(

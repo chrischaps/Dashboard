@@ -1,13 +1,20 @@
-// The project registry (#4), measured. With no flag it scans the real roots in the default
-// signal.config.json and prints what it found; it only reads (git worktree list, git config).
+// The project registry (#4), measured. With no flag it scans the real roots with the repo's
+// signal.config.json and the default local layer, and prints what it found; it only reads
+// (git worktree list, git config) and writes nothing, not even ~/.signal/config.local.json.
 // With --latency it times `git worktree add` → the worktree in the store, on a throwaway repo in
 // a temp folder, never one of yours. Run: pnpm --filter @signal/signald registry [--latency] [--json]
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { registryCollector } from '../src/collectors/registry.js';
 import { contextFor } from '../src/collectors/collector.js';
-import { DEFAULT_REGISTRY_CONFIG } from '../src/registry/config.js';
+import {
+  BUILT_IN_CONFIG,
+  DEFAULT_LOCAL_CONFIG,
+  DEFAULT_SHARED_CONFIG_PATH,
+  mergeConfig,
+  validateConfigLayer,
+} from '../src/registry/config.js';
 import { scanRegistry } from '../src/registry/scan.js';
 import { run } from '../src/run.js';
 import { Store } from '../src/store/store.js';
@@ -18,8 +25,11 @@ if (process.argv.includes('--latency')) await latency();
 else await scan();
 
 async function scan() {
+  const shared = validateConfigLayer(JSON.parse(readFileSync(DEFAULT_SHARED_CONFIG_PATH, 'utf8')));
+  if (!shared.ok) throw new Error(shared.errors.join('\n'));
+  const { config } = mergeConfig(shared.layer, DEFAULT_LOCAL_CONFIG);
   const started = performance.now();
-  const result = await scanRegistry(DEFAULT_REGISTRY_CONFIG);
+  const result = await scanRegistry(config);
   const ms = performance.now() - started;
   if (process.argv.includes('--json')) {
     console.log(JSON.stringify({ ms, ...result }, null, 2));
@@ -34,7 +44,7 @@ async function scan() {
       .filter(Boolean)
       .join(' · ');
     console.log(
-      `${project.name.padEnd(28)} ${project.id.padEnd(28)} ${String(worktrees.length).padStart(2)} wt  ${flags}`,
+      `${project.name.padEnd(28)} ${project.id.padEnd(46)} ${String(worktrees.length).padStart(2)} wt  ${flags}`,
     );
     for (const w of worktrees.slice(1)) console.log(`    ${w.branch ?? '(detached)'}  ${w.path}`);
   }
@@ -58,7 +68,7 @@ async function latency() {
   await git(repo, 'commit', '-q', '--allow-empty', '-m', 'first');
 
   const store = Store.open({ path: ':memory:' });
-  const config = { roots: [root], hidden: [], links: [], projects: {} };
+  const config = { ...BUILT_IN_CONFIG, roots: [root] };
   const stop = await registryCollector({ home: root, config, log: () => {} }).start(
     contextFor(store, 'registry'),
   );

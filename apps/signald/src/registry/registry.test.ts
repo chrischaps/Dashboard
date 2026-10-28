@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -8,22 +8,27 @@ import { contextFor } from '../collectors/collector.js';
 import { run } from '../run.js';
 import { Store } from '../store/store.js';
 import {
-  DEFAULT_REGISTRY_CONFIG,
+  BUILT_IN_CONFIG,
+  DEFAULT_LOCAL_CONFIG,
+  DEFAULT_SHARED_CONFIG_PATH,
+  describeSources,
   loadRegistryConfig,
-  validateRegistryConfig,
+  mergeConfig,
+  validateConfigLayer,
   type RegistryConfig,
 } from './config.js';
-import { issueNumber, parsePorcelain, repoName, scanRegistry } from './scan.js';
+import { issueNumber, parsePorcelain, repoId, scanRegistry } from './scan.js';
 
 // Everything here happens in a temp folder: the user's ~/dev is never touched.
 let root: string;
+let elsewhere: string;
 const git = async (cwd: string, ...args: string[]) => {
   const r = await run('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args]);
   if (r.exitCode !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`);
   return r.stdout;
 };
-const newRepo = async (name: string, remote?: string) => {
-  const dir = `${root}/${name}`;
+const newRepo = async (name: string, remote?: string, under = root) => {
+  const dir = `${under}/${name}`;
   mkdirSync(dir);
   await git(dir, 'init', '-q', '-b', 'main');
   await git(dir, 'commit', '-q', '--allow-empty', '-m', 'first');
@@ -31,12 +36,12 @@ const newRepo = async (name: string, remote?: string) => {
   return dir;
 };
 const config = (overrides: Partial<RegistryConfig> = {}): RegistryConfig => ({
+  ...BUILT_IN_CONFIG,
   roots: [root],
-  hidden: [],
-  links: [],
-  projects: {},
   ...overrides,
 });
+const SOBA = 'someone/soba';
+const SEOUL = 'someone/seoul';
 
 beforeAll(async () => {
   root = realpathSync.native(mkdtempSync(join(tmpdir(), 'signal-registry-'))).replaceAll('\\', '/');
@@ -49,27 +54,37 @@ beforeAll(async () => {
     '-q',
     '-b',
     'claude/m0-3-store',
-    `${modular}/.claude/worktrees/m0-3`,
+    `${modular}/.claude/worktrees/store`,
   );
   await newRepo('Seoul', 'git@github.com:someone/Seoul.git');
   const capitol = await newRepo('TheCapitol');
   // Named like a Modular worktree, but git says it's TheCapitol's.
   await git(capitol, 'worktree', 'add', '-q', '-b', 'feature', `${root}/Modular-999`);
   mkdirSync(`${root}/not-a-repo`);
+
+  // Another machine's ~/dev: the same Soba repo, cloned under a different name and URL form.
+  elsewhere = realpathSync
+    .native(mkdtempSync(join(tmpdir(), 'signal-laptop-')))
+    .replaceAll('\\', '/');
+  const laptop = await newRepo('soba-laptop', 'ssh://git@github.com/Someone/Soba', elsewhere);
+  await git(laptop, 'worktree', 'add', '-q', '-b', 'issue-400', `${elsewhere}/soba-400`);
 }, 60_000);
 
-afterAll(() => rmSync(root, { recursive: true, force: true }));
+afterAll(() => {
+  rmSync(root, { recursive: true, force: true });
+  rmSync(elsewhere, { recursive: true, force: true });
+});
 
 describe('scanRegistry', () => {
   it('groups worktrees by what git says, not by folder name', async () => {
     const scan = await scanRegistry(config());
-    expect(scan.projects.map((p) => p.id).sort()).toEqual(['seoul', 'soba', 'thecapitol']);
+    expect(scan.projects.map((p) => p.id).sort()).toEqual([SEOUL, SOBA, 'thecapitol']);
     const owner = Object.fromEntries(scan.worktrees.map((w) => [w.path, w.projectId]));
     expect(owner).toEqual({
-      [`${root}/Modular`]: 'soba',
-      [`${root}/Modular-325`]: 'soba',
-      [`${root}/Modular/.claude/worktrees/m0-3`]: 'soba',
-      [`${root}/Seoul`]: 'seoul',
+      [`${root}/Modular`]: SOBA,
+      [`${root}/Modular-325`]: SOBA,
+      [`${root}/Modular/.claude/worktrees/store`]: SOBA,
+      [`${root}/Seoul`]: SEOUL,
       [`${root}/TheCapitol`]: 'thecapitol',
       [`${root}/Modular-999`]: 'thecapitol',
     });
@@ -82,6 +97,48 @@ describe('scanRegistry', () => {
     });
   });
 
+  it('gives the same remote in two differently named folders one project id', async () => {
+    const desktop = await scanRegistry(config());
+    const laptop = await scanRegistry(config({ roots: [elsewhere] }));
+    expect(laptop.projects.map((p) => p.id)).toEqual([SOBA]);
+    expect(desktop.projects.find((p) => p.path.endsWith('/Modular'))!.id).toBe(SOBA);
+
+    // Both clones on one machine are still one project, holding both clones' worktrees.
+    const both = await scanRegistry(config({ roots: [root, elsewhere] }));
+    expect(both.projects.filter((p) => p.id === SOBA)).toHaveLength(1);
+    const issues = both.worktrees.filter((w) => w.projectId === SOBA).map((w) => w.issueN);
+    expect(issues.sort()).toEqual([325, 400, null, null, null]);
+    expect(both.notes.some((n) => n.startsWith(`${SOBA} is cloned 2 times`))).toBe(true);
+  });
+
+  it('falls back to the folder name for a repo with no remote', async () => {
+    const scan = await scanRegistry(config());
+    expect(scan.projects.find((p) => p.path === `${root}/TheCapitol`)).toMatchObject({
+      id: 'thecapitol',
+      name: 'TheCapitol',
+      remote: null,
+    });
+  });
+
+  it('keys config on the repo id or a folder name, the id winning', async () => {
+    const scan = await scanRegistry(
+      config({
+        projects: {
+          Modular: { name: 'Modular', vaultPrefixes: ['Modular '] },
+          [SOBA]: { name: 'Soba' },
+        },
+        hidden: ['TheCapitol'],
+        links: [[SOBA, 'Seoul']],
+      }),
+    );
+    expect(scan.projects.find((p) => p.id === SOBA)).toMatchObject({
+      name: 'Soba',
+      aliases: ['Modular '],
+      links: [SEOUL],
+    });
+    expect(scan.projects.find((p) => p.id === 'thecapitol')!.hidden).toBe(true);
+  });
+
   it('applies names, Vault prefixes, hidden repos and two-way links', async () => {
     const scan = await scanRegistry(
       config({
@@ -90,16 +147,16 @@ describe('scanRegistry', () => {
         links: [['Modular', 'Seoul']],
       }),
     );
-    const soba = scan.projects.find((p) => p.id === 'soba')!;
+    const soba = scan.projects.find((p) => p.id === SOBA)!;
     expect(soba).toMatchObject({
       name: 'Soba',
       path: `${root}/Modular`,
       remote: 'https://github.com/someone/Soba.git',
       aliases: ['Soba ', 'Modular '],
       hidden: false,
-      links: ['seoul'],
+      links: [SEOUL],
     });
-    expect(scan.projects.find((p) => p.id === 'seoul')!.links).toEqual(['soba']);
+    expect(scan.projects.find((p) => p.id === SEOUL)!.links).toEqual([SOBA]);
     expect(scan.projects.find((p) => p.id === 'thecapitol')!.hidden).toBe(true);
     expect(scan.notes).toContain('hidden: "Nowhere" matches no repo');
   });
@@ -123,7 +180,7 @@ describe('registryCollector', () => {
       const latency = performance.now() - started;
       console.log(`new worktree reached the store in ${latency.toFixed(0)} ms`);
       expect(latency).toBeLessThan(5000);
-      expect(store.snapshot().worktrees[path]).toMatchObject({ projectId: 'seoul', issueN: 77 });
+      expect(store.snapshot().worktrees[path]).toMatchObject({ projectId: SEOUL, issueN: 77 });
 
       await git(`${root}/Seoul`, 'worktree', 'remove', path);
       await waitFor(() => store.snapshot().worktrees[path] === undefined);
@@ -166,17 +223,20 @@ describe('diffRegistry', () => {
   });
 });
 
-describe('signal.config.json', () => {
-  it('accepts the default', () => {
-    expect(validateRegistryConfig(DEFAULT_REGISTRY_CONFIG)).toEqual({
+describe('signal.config.json and config.local.json', () => {
+  it('accepts the shipped shared file and the default local file', () => {
+    const shipped = JSON.parse(readFileSync(DEFAULT_SHARED_CONFIG_PATH, 'utf8'));
+    expect(validateConfigLayer(shipped).ok).toBe(true);
+    expect(validateConfigLayer(DEFAULT_LOCAL_CONFIG)).toEqual({
       ok: true,
-      config: DEFAULT_REGISTRY_CONFIG,
+      layer: DEFAULT_LOCAL_CONFIG,
     });
   });
 
   it('names every problem with its path', () => {
-    const result = validateRegistryConfig({
+    const result = validateConfigLayer({
       roots: [],
+      vault: 3,
       hidden: 'ardour',
       links: [['Modular'], ['a', 'a']],
       projects: { Modular: { name: '', color: 'red' } },
@@ -187,27 +247,65 @@ describe('signal.config.json', () => {
       expect(result.errors).toEqual([
         'unknown key "extra"',
         'roots must name at least one folder',
+        'vault must be a folder path',
         'hidden must be an array of strings',
-        'links[0] must be a pair of repo names, like ["Modular", "Seoul"]',
+        'links[0] must be a pair of repos, like ["chrischaps/soba", "Seoul"]',
         'links[1] links "a" to itself',
-        'projects.Modular: unknown key "color"',
-        'projects.Modular.name must be a non-empty string',
+        'projects["Modular"]: unknown key "color"',
+        'projects["Modular"].name must be a non-empty string',
       ]);
   });
 
-  it('writes the default on first run and falls back to it when the file is broken', () => {
+  it('lets a local value override the shared one, field by field', () => {
+    const { config, sources } = mergeConfig(
+      {
+        roots: ['D:/code'],
+        hidden: ['ardour/ardour'],
+        projects: { [SOBA]: { name: 'Soba', vaultPrefixes: ['Soba '] } },
+      },
+      { roots: ['~/dev'], projects: { [SOBA]: { name: 'Soba (laptop)' } } },
+    );
+    expect(config).toEqual({
+      roots: ['~/dev'],
+      vault: BUILT_IN_CONFIG.vault,
+      hidden: ['ardour/ardour'],
+      links: [],
+      projects: { [SOBA]: { name: 'Soba (laptop)', vaultPrefixes: ['Soba '] } },
+    });
+    expect(sources).toEqual({
+      roots: 'local',
+      vault: 'built-in',
+      hidden: 'shared',
+      links: 'built-in',
+      projects: 'shared+local',
+    });
+  });
+
+  it('writes the local file on first run, skips a broken file and says where values came from', () => {
     const home = mkdtempSync(join(tmpdir(), 'signal-home-'));
+    const shared = join(home, 'shared.json');
     try {
-      expect(loadRegistryConfig(home)).toMatchObject({
-        config: DEFAULT_REGISTRY_CONFIG,
-        errors: [],
-      });
-      expect(loadRegistryConfig(home).errors).toEqual([]);
-      writeFileSync(join(home, 'signal.config.json'), '{ "roots": [1] }');
-      expect(loadRegistryConfig(home)).toMatchObject({
-        config: DEFAULT_REGISTRY_CONFIG,
-        errors: ['roots[0] must be a non-empty string'],
-      });
+      writeFileSync(shared, JSON.stringify({ roots: ['D:/code'], hidden: ['x/y'] }));
+      const first = loadRegistryConfig(home, shared);
+      expect(JSON.parse(readFileSync(join(home, 'config.local.json'), 'utf8'))).toEqual(
+        DEFAULT_LOCAL_CONFIG,
+      );
+      expect(first.problems).toEqual([]);
+      expect(first.config.roots).toEqual(DEFAULT_LOCAL_CONFIG.roots);
+      expect(first.config.hidden).toEqual(['x/y']);
+      expect(describeSources(first).split('\n')).toEqual([
+        `roots    ← ${join(home, 'config.local.json')}`,
+        `vault    ← ${join(home, 'config.local.json')}`,
+        `hidden   ← ${shared}`,
+        'links    ← built-in default',
+        'projects ← built-in default',
+      ]);
+
+      writeFileSync(join(home, 'config.local.json'), '{ "roots": [1] }');
+      const broken = loadRegistryConfig(home, shared);
+      expect(broken.config.roots).toEqual(['D:/code']);
+      expect(broken.problems).toHaveLength(1);
+      expect(broken.problems[0]).toContain('roots[0] must be a non-empty string');
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
@@ -256,10 +354,18 @@ describe('parsing', () => {
     expect(issueNumber({ path: '/x/Modular-nightly', branch: null })).toBe(null);
   });
 
-  it('takes the repo name from https and ssh remotes', () => {
-    expect(repoName('https://github.com/chrischaps/Soba.git')).toBe('Soba');
-    expect(repoName('git@github.com:chrischaps/docs.chaps.dev.git')).toBe('docs.chaps.dev');
-    expect(repoName(null)).toBe(null);
+  it('normalizes every remote form to owner/repo, and a local path to nothing', () => {
+    expect(repoId('https://github.com/chrischaps/Soba.git')).toBe(
+      SOBA.replace('someone', 'chrischaps'),
+    );
+    expect(repoId('https://github.com/chrischaps/Soba/')).toBe('chrischaps/soba');
+    expect(repoId('git@github.com:chrischaps/docs.chaps.dev.git')).toBe(
+      'chrischaps/docs.chaps.dev',
+    );
+    expect(repoId('ssh://git@github.com:22/ChrisChaps/Flint')).toBe('chrischaps/flint');
+    expect(repoId('C:/Users/chris/dev/Soba')).toBe(null);
+    expect(repoId('../Soba')).toBe(null);
+    expect(repoId(null)).toBe(null);
   });
 });
 

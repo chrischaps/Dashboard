@@ -156,7 +156,7 @@ All of these were verified on Chris's machine on 2026-10-28.
 
 | Source | How | Refresh | Notes |
 |---|---|---|---|
-| Project registry | Scan `~/dev/*` for git repos; `git worktree list --porcelain` groups worktrees under their main repo; `signal.config.json` adds aliases (`Modular` → **Soba**), hides some, and declares links | On start, and when `~/dev` changes | 18 repos; 29 Capitol and 3 Soba worktrees today (the count changes hourly) |
+| Project registry | Scan the roots (`~/dev/*`) for git repos. A project is identified by its `origin` remote's `owner/repo` (`chrischaps/soba`), or by its folder name if it has no remote. `git worktree list --porcelain` groups worktrees under their main repo. The config adds names (`Modular` → **Soba**), hides some repos, and declares links (see *Several machines* below) | On start, when a root or a repo's `.git/worktrees` changes, and every 60 s | 18 repos; 29 Capitol and 3 Soba worktrees today (the count changes hourly). On #4's run: 20 repos (18 shown), 37–38 worktrees |
 | Git | `git log --since`, `rev-list --count`, `status --porcelain`, `branch -r --contains` | Watch `.git/HEAD` and `refs`; recount every 10 min | Commit cadence per week feeds sparklines |
 | GitHub issues and CI | `gh api graphql`, one batched query per repo (issues + labels + recent runs) | 60 s for active repos, 15 min for quiet ones; ETag | Uses `gh` keyring auth |
 | Claims | `git ls-remote origin 'refs/heads/claim/*'`; the claim's age comes from `gh api repos/:r/commits/claim/issue-N` | 30 s for repos with claims | A claim can vanish at any moment. Treat 422 as "released" |
@@ -165,6 +165,19 @@ All of these were verified on Chris's machine on 2026-10-28.
 | Vault | `~/OneDrive/Documents/Claude's Vault/*.md`; frontmatter, title, date from the filename, `[[wiki links]]`, `#N` and `(#N)` mentions | fs watch | About 170 notes are cloud-only (OneDrive `O` attribute) and reading them fails |
 | Skills | `~/.claude/skills/*/SKILL.md`, `<repo>/.claude/skills/*/SKILL.md`, enabled plugins from `~/.claude/plugins/installed_plugins.json` | On start and on fs change | The `dashboard:` frontmatter block (§8) turns a skill into a button |
 | Disk | Worker walks the configured roots and caches sizes for 1 h | On demand from Sweep | See §9 |
+
+### Several machines
+
+Signal runs on the laptop and on the desktop. They find slightly different repos, sometimes cloned under different folder names. The configuration is therefore split into two layers:
+
+| File | Where | Holds |
+|---|---|---|
+| `signal.config.json` (shared) | The Signal repo's root, so both machines get it with the code. `--config <path>` or `SIGNAL_CONFIG` overrides the location | Facts about projects: names, Vault title prefixes, hidden repos, shared-code links |
+| `config.local.json` (per machine) | `~/.signal/` (`$SIGNAL_HOME`), written with defaults on first run | Facts about this machine: `roots` and the `vault` path |
+
+- Either file may set any field. The local file wins field by field. `projects` merges per project and per field, so one machine can rename a project without restating the rest.
+- Both files are validated, and every error is reported with its JSON path. An invalid file is skipped as a whole, and its fields fall back to the other layer or the built-in default. At startup the daemon logs which file each field came from.
+- Projects, hidden repos and links are keyed by the project id (`chrischaps/soba`). A folder name or display name is accepted too, so the file stays easy to write. Because the id comes from the remote, the same repo has the same id on both machines whatever its folder is called. Two clones on one machine are one project, holding both clones' worktrees.
 
 ### How Vault notes link to issues and projects
 
@@ -175,7 +188,7 @@ All of these were verified on Chris's machine on 2026-10-28.
 ## 7. Data model (SQLite)
 
 ```
-project(id, name, path, remote, aliases[], hidden, links[])
+project(id, name, path, remote, aliases[], hidden, links[])    -- id: owner/repo of origin, else the folder
 worktree(path, project_id, branch, issue_n?, dirty_count, unmerged_count, on_default, size_bytes?, mtime)
 issue(project_id, n, title, state, labels[], updated_at, claimed_by?, claim_age?)
 session(session_id, pid, project_id?, cwd, kind, name, status, issue_n?, rss_bytes, started_at, seen_at)

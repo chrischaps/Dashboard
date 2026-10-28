@@ -1,0 +1,25 @@
+{
+  "hidden": ["ardour/ardour", "sasquatchbstudiostutorials/tut-2d-platformer-completed"],
+  "links": [
+    ["chrischaps/thecapitol", "chrischaps/flint"],
+    ["chrischaps/soba", "chrischaps/seoul"],
+    ["chrischaps/windowsill", "chrischaps/chaps-dev"],
+    ["chrischaps/terrarium", "chrischaps/chaps-dev"]
+  ],
+  "projects": {
+    "chrischaps/thecapitol": {
+      "name": "The Capitol",
+      "vaultPrefixes": ["The Capitol", "Capitol "]
+    },
+    "chrischaps/soba": { "name": "Soba", "vaultPrefixes": ["Soba ", "Modular "] },
+    "chrischaps/flint": { "vaultPrefixes": ["Flint", "FlintKart"] },
+    "chrischaps/seoul": { "vaultPrefixes": ["Seoul "] },
+    "chrischaps/terrarium": { "vaultPrefixes": ["Terrarium "] },
+    "chrischaps/windowsill": { "vaultPrefixes": ["Windowsill "] },
+    "chrischaps/dashboard": {
+      "name": "Signal",
+      "vaultPrefixes": ["Signal ", "Dashboard ", "Sweep "]
+    },
+    "chrischaps/chaps-dev": { "name": "chaps.dev", "vaultPrefixes": ["chaps.dev"] }
+  }
+}

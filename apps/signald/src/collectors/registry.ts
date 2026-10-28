@@ -1,7 +1,9 @@
 import { existsSync, watch, type FSWatcher } from 'node:fs';
 import type { SignalEvent, Snapshot, Worktree } from '@signal/shared';
+import { basename, dirname } from 'node:path';
 import {
-  REGISTRY_CONFIG_FILE,
+  LOCAL_CONFIG_FILE,
+  describeSources,
   expandRoot,
   loadRegistryConfig,
   type RegistryConfig,
@@ -10,9 +12,11 @@ import { key, listDirs, scanRegistry, type RegistryScan } from '../registry/scan
 import type { Collector } from './collector.js';
 
 export interface RegistryOptions {
-  /** Signal's home, where `signal.config.json` lives. */
+  /** Signal's home, where this machine's `config.local.json` lives. */
   home: string;
-  /** Overrides the file, for tests. */
+  /** The shared `signal.config.json`; the repo root's by default. */
+  sharedConfigPath?: string;
+  /** Overrides both files, for tests. */
   config?: RegistryConfig;
   /** Where `~` in a root points. */
   userHome?: string;
@@ -33,7 +37,8 @@ export function registryCollector(options: RegistryOptions): Collector {
   return {
     name: 'registry',
     async start(ctx) {
-      let config = options.config ?? readConfig(options.home, log);
+      const load = () => readConfig(options.home, options.sharedConfigPath, log);
+      let config = options.config ?? load();
       const watchers = new Map<string, FSWatcher>();
       const listings = new Map<string, string>();
       let timer: NodeJS.Timeout | undefined;
@@ -102,14 +107,25 @@ export function registryCollector(options: RegistryOptions): Collector {
         for (const dir of wanted) watchDir(dir);
       };
 
-      // Editing signal.config.json applies at once.
-      let configWatcher: FSWatcher | undefined;
-      if (!options.config && existsSync(options.home)) {
-        configWatcher = watch(options.home, (_event, file) => {
-          if (file !== REGISTRY_CONFIG_FILE) return;
-          config = readConfig(options.home, log);
-          schedule();
-        });
+      // Editing either config file applies at once.
+      const configWatchers: FSWatcher[] = [];
+      if (!options.config) {
+        const files = [
+          [options.home, LOCAL_CONFIG_FILE],
+          ...(options.sharedConfigPath
+            ? [[dirname(options.sharedConfigPath), basename(options.sharedConfigPath)]]
+            : []),
+        ];
+        for (const [dir, name] of files) {
+          if (!existsSync(dir!)) continue;
+          configWatchers.push(
+            watch(dir!, (_event, file) => {
+              if (file !== name) return;
+              config = load();
+              schedule();
+            }),
+          );
+        }
       }
 
       const first = performance.now();
@@ -126,7 +142,7 @@ export function registryCollector(options: RegistryOptions): Collector {
         stopped = true;
         clearTimeout(timer);
         clearInterval(interval);
-        configWatcher?.close();
+        for (const watcher of configWatchers) watcher.close();
         for (const watcher of watchers.values()) watcher.close();
         await scanning;
       };
@@ -177,10 +193,15 @@ function rootsOf(config: RegistryConfig, userHome?: string): string[] {
   return config.roots.map((root) => expandRoot(root, userHome));
 }
 
-function readConfig(home: string, log: (message: string) => void): RegistryConfig {
-  const loaded = loadRegistryConfig(home);
-  if (loaded.errors.length > 0)
-    log(`${loaded.path} is invalid, using the default:\n  ${loaded.errors.join('\n  ')}`);
+/** Loads both layers and logs where each field came from, and any file that was skipped. */
+function readConfig(
+  home: string,
+  sharedPath: string | undefined,
+  log: (message: string) => void,
+): RegistryConfig {
+  const loaded = loadRegistryConfig(home, sharedPath);
+  log(`config:\n  ${describeSources(loaded).replaceAll('\n', '\n  ')}`);
+  for (const problem of loaded.problems) log(problem);
   return loaded.config;
 }
 

@@ -1,15 +1,25 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 /**
- * `signal.config.json` (DESIGN.md §6): where to look for repos, and what Signal can't learn
- * from git alone. Projects are named by their folder, e.g. `Modular` is shown as Soba.
+ * Signal's configuration (DESIGN.md §6), in two layers so it can follow Chris across machines:
+ *
+ * - The shared `signal.config.json` (the repo root by default) holds facts about projects:
+ *   names, Vault title prefixes, hidden repos and shared-code links.
+ * - The per-machine `<home>/config.local.json` holds facts about this machine: the roots to scan
+ *   and the Vault path.
+ *
+ * Either file may set any field. The local one wins field by field; `projects` merges per project
+ * and per field. Projects are keyed by their id (`chrischaps/soba`) or, for convenience, a folder.
  */
 export interface RegistryConfig {
   /** Folders whose direct children are scanned for repos. `~` is the home folder. */
   roots: string[];
-  /** Repos that are listed but hidden in the UI, by folder, id or name. */
+  /** The Obsidian Vault the notes collector reads. */
+  vault: string;
+  /** Repos that are listed but hidden in the UI, by id, folder or name. */
   hidden: string[];
   /** Repos that share code. Each pair is linked both ways. */
   links: [string, string][];
@@ -17,41 +27,48 @@ export interface RegistryConfig {
 }
 
 export interface ProjectConfig {
-  /** The name to show, e.g. `Soba` for the `Modular` folder. */
+  /** The name to show, e.g. `Soba` for the repo cloned as `Modular`. */
   name?: string;
   /** Vault note titles that start with one of these belong to the project (§6). */
   vaultPrefixes?: string[];
 }
 
-/** What a fresh install gets, written to `<home>/signal.config.json` on first run. */
-export const DEFAULT_REGISTRY_CONFIG: RegistryConfig = {
+/** One file's worth: any subset of the fields. */
+export type ConfigLayer = Partial<RegistryConfig>;
+
+export type ConfigField = keyof RegistryConfig;
+export const CONFIG_FIELDS: ConfigField[] = ['roots', 'vault', 'hidden', 'links', 'projects'];
+
+/** Where the merged config's values came from. */
+export type ConfigSource = 'built-in' | 'shared' | 'local' | 'shared+local';
+
+/** What holds when neither file says otherwise. */
+export const BUILT_IN_CONFIG: RegistryConfig = {
   roots: ['~/dev'],
-  // Clones of other people's code: present, but not part of the workshop.
-  hidden: ['ardour', 'TUT-2D-Platformer-COMPLETED'],
-  links: [
-    ['TheCapitol', 'Flint'],
-    ['Modular', 'Seoul'],
-    ['Windowsill', 'chaps-dev'],
-    ['Terrarium', 'chaps-dev'],
-  ],
-  projects: {
-    TheCapitol: { name: 'The Capitol', vaultPrefixes: ['The Capitol', 'Capitol '] },
-    Modular: { name: 'Soba', vaultPrefixes: ['Soba ', 'Modular '] },
-    Flint: { vaultPrefixes: ['Flint', 'FlintKart'] },
-    Seoul: { vaultPrefixes: ['Seoul '] },
-    Terrarium: { vaultPrefixes: ['Terrarium '] },
-    Windowsill: { vaultPrefixes: ['Windowsill '] },
-    Dashboard: { name: 'Signal', vaultPrefixes: ['Signal ', 'Dashboard ', 'Sweep '] },
-    'chaps-dev': { name: 'chaps.dev', vaultPrefixes: ['chaps.dev'] },
-  },
+  vault: "~/OneDrive/Documents/Claude's Vault",
+  hidden: [],
+  links: [],
+  projects: {},
 };
 
-export const REGISTRY_CONFIG_FILE = 'signal.config.json';
+/** What a fresh machine's `config.local.json` starts as. */
+export const DEFAULT_LOCAL_CONFIG: ConfigLayer = {
+  roots: BUILT_IN_CONFIG.roots,
+  vault: BUILT_IN_CONFIG.vault,
+};
 
-/** A config is either usable or a list of what's wrong with it, each with its JSON path. */
-export type Validated = { ok: true; config: RegistryConfig } | { ok: false; errors: string[] };
+export const SHARED_CONFIG_FILE = 'signal.config.json';
+export const LOCAL_CONFIG_FILE = 'config.local.json';
 
-export function validateRegistryConfig(input: unknown): Validated {
+/** The shared file's default home: the root of the Signal repo, so every clone carries it. */
+export const DEFAULT_SHARED_CONFIG_PATH = fileURLToPath(
+  new URL(`../../../../${SHARED_CONFIG_FILE}`, import.meta.url),
+);
+
+/** A layer is either usable or a list of what's wrong with it, each with its JSON path. */
+export type Validated = { ok: true; layer: ConfigLayer } | { ok: false; errors: string[] };
+
+export function validateConfigLayer(input: unknown): Validated {
   const errors: string[] = [];
   const strings = (value: unknown, path: string): string[] => {
     if (!Array.isArray(value)) {
@@ -66,86 +83,160 @@ export function validateRegistryConfig(input: unknown): Validated {
   };
 
   if (!isObject(input)) return { ok: false, errors: ['the config must be a JSON object'] };
-  const known = new Set(['$schema', 'roots', 'hidden', 'links', 'projects']);
+  const known = new Set<string>(['$schema', ...CONFIG_FIELDS]);
   for (const key of Object.keys(input)) if (!known.has(key)) errors.push(`unknown key "${key}"`);
 
-  const roots = strings(input.roots ?? DEFAULT_REGISTRY_CONFIG.roots, 'roots');
-  if (Array.isArray(input.roots) && roots.length === 0)
-    errors.push('roots must name at least one folder');
-  const hidden = strings(input.hidden ?? [], 'hidden');
+  const layer: ConfigLayer = {};
+  if (input.roots !== undefined) {
+    layer.roots = strings(input.roots, 'roots');
+    if (Array.isArray(input.roots) && input.roots.length === 0)
+      errors.push('roots must name at least one folder');
+  }
+  if (input.vault !== undefined) {
+    if (typeof input.vault !== 'string' || input.vault.trim() === '')
+      errors.push('vault must be a folder path');
+    else layer.vault = input.vault;
+  }
+  if (input.hidden !== undefined) layer.hidden = strings(input.hidden, 'hidden');
 
-  const links: [string, string][] = [];
-  const rawLinks = input.links ?? [];
-  if (!Array.isArray(rawLinks)) errors.push('links must be an array of [a, b] pairs');
-  else
-    rawLinks.forEach((pair, i) => {
-      const ok =
-        Array.isArray(pair) &&
-        pair.length === 2 &&
-        pair.every((p) => typeof p === 'string' && p !== '');
-      if (!ok) errors.push(`links[${i}] must be a pair of repo names, like ["Modular", "Seoul"]`);
-      else if (pair[0] === pair[1]) errors.push(`links[${i}] links "${pair[0]}" to itself`);
-      else links.push([pair[0], pair[1]]);
-    });
-
-  const projects: Record<string, ProjectConfig> = {};
-  const rawProjects = input.projects ?? {};
-  if (!isObject(rawProjects)) errors.push('projects must be an object keyed by folder name');
-  else
-    for (const [folder, value] of Object.entries(rawProjects)) {
-      const path = `projects.${folder}`;
-      if (!isObject(value)) {
-        errors.push(`${path} must be an object`);
-        continue;
-      }
-      for (const key of Object.keys(value))
-        if (key !== 'name' && key !== 'vaultPrefixes') errors.push(`${path}: unknown key "${key}"`);
-      if (value.name !== undefined && (typeof value.name !== 'string' || value.name.trim() === ''))
-        errors.push(`${path}.name must be a non-empty string`);
-      const project: ProjectConfig = {};
-      if (typeof value.name === 'string') project.name = value.name;
-      if (value.vaultPrefixes !== undefined)
-        project.vaultPrefixes = strings(value.vaultPrefixes, `${path}.vaultPrefixes`);
-      projects[folder] = project;
+  if (input.links !== undefined) {
+    if (!Array.isArray(input.links)) errors.push('links must be an array of [a, b] pairs');
+    else {
+      layer.links = [];
+      input.links.forEach((pair, i) => {
+        const ok =
+          Array.isArray(pair) &&
+          pair.length === 2 &&
+          pair.every((p) => typeof p === 'string' && p !== '');
+        if (!ok)
+          errors.push(`links[${i}] must be a pair of repos, like ["chrischaps/soba", "Seoul"]`);
+        else if (pair[0] === pair[1]) errors.push(`links[${i}] links "${pair[0]}" to itself`);
+        else layer.links!.push([pair[0], pair[1]]);
+      });
     }
+  }
 
-  if (errors.length > 0) return { ok: false, errors };
-  return { ok: true, config: { roots, hidden, links, projects } };
-}
+  if (input.projects !== undefined) {
+    if (!isObject(input.projects))
+      errors.push('projects must be an object keyed by repo id or folder');
+    else {
+      layer.projects = {};
+      for (const [repo, value] of Object.entries(input.projects)) {
+        const path = `projects["${repo}"]`;
+        if (!isObject(value)) {
+          errors.push(`${path} must be an object`);
+          continue;
+        }
+        for (const key of Object.keys(value))
+          if (key !== 'name' && key !== 'vaultPrefixes')
+            errors.push(`${path}: unknown key "${key}"`);
+        if (
+          value.name !== undefined &&
+          (typeof value.name !== 'string' || value.name.trim() === '')
+        )
+          errors.push(`${path}.name must be a non-empty string`);
+        const project: ProjectConfig = {};
+        if (typeof value.name === 'string') project.name = value.name;
+        if (value.vaultPrefixes !== undefined)
+          project.vaultPrefixes = strings(value.vaultPrefixes, `${path}.vaultPrefixes`);
+        layer.projects[repo] = project;
+      }
+    }
+  }
 
-export interface LoadedRegistryConfig {
-  config: RegistryConfig;
-  path: string;
-  /** Why the file wasn't used, when it wasn't; the default stands in for it. */
-  errors: string[];
+  return errors.length > 0 ? { ok: false, errors } : { ok: true, layer };
 }
 
 /**
- * Reads `<home>/signal.config.json`, writing the default there first if it's missing so there
- * is a file to edit. A file that doesn't parse or validate is reported and the default is used:
- * a typo shouldn't empty the dashboard.
+ * Layers the shared and local files over the built-in values. A field comes from the local file
+ * if it sets it, else the shared file, else the built-in default; `projects` merges per project
+ * and per field, so a machine can rename one project without restating the rest.
  */
-export function loadRegistryConfig(home: string): LoadedRegistryConfig {
-  const path = join(home, REGISTRY_CONFIG_FILE);
-  if (!existsSync(path)) {
-    mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, JSON.stringify(DEFAULT_REGISTRY_CONFIG, null, 2) + '\n');
-    return { config: DEFAULT_REGISTRY_CONFIG, path, errors: [] };
+export function mergeConfig(
+  shared: ConfigLayer,
+  local: ConfigLayer,
+): { config: RegistryConfig; sources: Record<ConfigField, ConfigSource> } {
+  const config = { ...BUILT_IN_CONFIG };
+  const sources = Object.fromEntries(CONFIG_FIELDS.map((f) => [f, 'built-in'])) as Record<
+    ConfigField,
+    ConfigSource
+  >;
+  for (const field of ['roots', 'vault', 'hidden', 'links'] as const) {
+    if (local[field] !== undefined) {
+      Object.assign(config, { [field]: local[field] });
+      sources[field] = 'local';
+    } else if (shared[field] !== undefined) {
+      Object.assign(config, { [field]: shared[field] });
+      sources[field] = 'shared';
+    }
   }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(readFileSync(path, 'utf8'));
-  } catch (err) {
-    return {
-      config: DEFAULT_REGISTRY_CONFIG,
-      path,
-      errors: [`not valid JSON: ${(err as Error).message}`],
-    };
+  if (shared.projects || local.projects) {
+    const projects: Record<string, ProjectConfig> = {};
+    for (const layer of [shared.projects ?? {}, local.projects ?? {}])
+      for (const [repo, project] of Object.entries(layer))
+        projects[repo] = { ...projects[repo], ...project };
+    config.projects = projects;
+    sources.projects =
+      shared.projects && local.projects ? 'shared+local' : local.projects ? 'local' : 'shared';
   }
-  const result = validateRegistryConfig(parsed);
-  return result.ok
-    ? { config: result.config, path, errors: [] }
-    : { config: DEFAULT_REGISTRY_CONFIG, path, errors: result.errors };
+  return { config, sources };
+}
+
+export interface LoadedConfig {
+  config: RegistryConfig;
+  sources: Record<ConfigField, ConfigSource>;
+  sharedPath: string;
+  localPath: string;
+  /** Why a file wasn't used, when it wasn't. Its fields fall back to the other layers. */
+  problems: string[];
+}
+
+/**
+ * Reads both layers. A missing local file is created from `DEFAULT_LOCAL_CONFIG`, so each machine
+ * has one to edit. A file that doesn't parse or validate is reported and skipped as a whole:
+ * a typo shouldn't empty the dashboard, and a half-applied file is harder to reason about.
+ */
+export function loadRegistryConfig(
+  home: string,
+  sharedPath = DEFAULT_SHARED_CONFIG_PATH,
+): LoadedConfig {
+  const localPath = join(home, LOCAL_CONFIG_FILE);
+  if (!existsSync(localPath)) {
+    mkdirSync(dirname(localPath), { recursive: true });
+    writeFileSync(localPath, JSON.stringify(DEFAULT_LOCAL_CONFIG, null, 2) + '\n');
+  }
+  const problems: string[] = [];
+  const read = (path: string, label: string): ConfigLayer => {
+    if (!existsSync(path)) {
+      problems.push(`${label} ${path} doesn't exist`);
+      return {};
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(readFileSync(path, 'utf8'));
+    } catch (err) {
+      problems.push(`${label} ${path} is not valid JSON: ${(err as Error).message}`);
+      return {};
+    }
+    const result = validateConfigLayer(parsed);
+    if (result.ok) return result.layer;
+    problems.push(`${label} ${path} is invalid and was skipped:\n  ${result.errors.join('\n  ')}`);
+    return {};
+  };
+  const shared = read(sharedPath, 'shared');
+  const local = read(localPath, 'local');
+  return { ...mergeConfig(shared, local), sharedPath, localPath, problems };
+}
+
+/** One line per field, saying which file it came from; the daemon logs it at startup. */
+export function describeSources(loaded: LoadedConfig): string {
+  const where: Record<ConfigSource, string> = {
+    'built-in': 'built-in default',
+    shared: loaded.sharedPath,
+    local: loaded.localPath,
+    'shared+local': `${loaded.sharedPath} + ${loaded.localPath}`,
+  };
+  return CONFIG_FIELDS.map((f) => `${f.padEnd(8)} ← ${where[loaded.sources[f]]}`).join('\n');
 }
 
 /** Expands a leading `~` and turns separators into `/`, the form git prints. */
