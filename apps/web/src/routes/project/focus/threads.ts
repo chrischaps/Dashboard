@@ -8,6 +8,7 @@ import {
 } from '@signal/shared';
 import { useSignal } from '../../../store/signal';
 import { signalFetch } from '../../../token';
+import { notePath } from '../vault/links';
 
 export type { IssueThread };
 
@@ -78,9 +79,9 @@ export function useIssueNotes(projectId: string, issue: number): IssueThread[] {
 export const VAULT_THREADS_LIVE = true;
 
 /**
- * Where clicking a thread goes: the note in Obsidian, by its absolute path. The one place to
- * change when the Vault tab's preview (#20) gives notes a route of their own.
+ * Where clicking a thread goes: the note in the Vault tab's preview (#20), which has its own
+ * Open in Obsidian. A route inside Signal, so link to it with the router, not a plain href.
  */
-export function noteHref(note: Note): string {
-  return `obsidian://open?path=${encodeURIComponent(note.path)}`;
+export function noteHref(projectId: string, note: Note): string {
+  return notePath(projectId, note.path);
 }

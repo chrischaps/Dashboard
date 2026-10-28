@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type MouseEvent } from 'react';
+import { Link } from 'react-router';
 import { issueKey } from '@signal/shared';
 import { useSignal } from '../../../store/signal';
 import { Pane } from '../../../ui/Pane';
@@ -118,7 +119,7 @@ export function IssueFocus({
           </article>
 
           <aside className="ifocus-side">
-            <Threads state={threads} issue={issue} />
+            <Threads state={threads} issue={issue} projectId={projectId} />
             <section className="ifocus-actions" aria-labelledby="ifocus-actions">
               <h3 id="ifocus-actions" className="label">
                 act
@@ -160,7 +161,15 @@ export function IssueFocus({
  * A keyword thread says which words it shares; a cloud-only note says it was matched by its
  * title alone, since its body was never read.
  */
-function Threads({ state, issue }: { state: ThreadsState; issue: number }) {
+function Threads({
+  state,
+  issue,
+  projectId,
+}: {
+  state: ThreadsState;
+  issue: number;
+  projectId: string;
+}) {
   const answer = state.status === 'ok' ? state.threads : null;
   const threads = answer?.threads ?? [];
   const ordered = [
@@ -181,10 +190,14 @@ function Threads({ state, issue }: { state: ThreadsState; issue: number }) {
                 {t.kind === 'direct' ? '● direct' : '○ keyword'}
                 {t.kind === 'direct' && t.via === 'title' && ' · named in title'}
               </span>
-              <a className="ifocus-note" href={noteHref(t.note)} title="Open in Obsidian">
+              <Link
+                className="ifocus-note"
+                to={noteHref(projectId, t.note)}
+                title="Open in the Vault tab"
+              >
                 {t.note.cloudOnly && <span aria-label="cloud only">░ </span>}
                 {t.note.title}
-              </a>
+              </Link>
               {t.terms && t.terms.length > 0 && (
                 <span className="ifocus-terms">shares “{t.terms.join('”, “')}”</span>
               )}
