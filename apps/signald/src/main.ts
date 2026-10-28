@@ -1,5 +1,6 @@
 import { serve } from '@hono/node-server';
 import { createApp } from './app.js';
+import { claimsCollector } from './collectors/claims.js';
 import { fakeCollector } from './collectors/fake.js';
 import { registryCollector } from './collectors/registry.js';
 import { startCollectors, type Collector } from './collectors/collector.js';
@@ -15,7 +16,10 @@ const app = createApp(config, { store });
 
 const collectors: Collector[] = config.fake
   ? [fakeCollector()]
-  : [registryCollector({ home: config.home, sharedConfigPath: config.sharedConfigPath })];
+  : [
+      registryCollector({ home: config.home, sharedConfigPath: config.sharedConfigPath }),
+      claimsCollector(),
+    ];
 const stopCollectors = await startCollectors(store, collectors);
 
 const server = serve(

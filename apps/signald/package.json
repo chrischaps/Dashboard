@@ -11,7 +11,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "repaint": "node --import tsx scripts/repaint.ts",
-    "registry": "node --import tsx scripts/registry.ts"
+    "registry": "node --import tsx scripts/registry.ts",
+    "claims": "node --import tsx scripts/claims.ts"
   },
   "dependencies": {
     "@hono/node-server": "^2.1.5",
