@@ -1,0 +1,98 @@
+/* Needs you (#12): the side column's attention pane. */
+
+.needs-lead {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--attention-edge);
+}
+
+.needs-where {
+  color: var(--attention-ink);
+}
+
+.needs-title {
+  color: var(--bright);
+  font-size: var(--fs-body);
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
+}
+
+.needs-decide {
+  align-self: flex-start;
+  margin-top: 4px;
+}
+
+.needs-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.needs-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: baseline;
+  gap: 10px;
+  width: 100%;
+  min-height: 36px;
+  padding: 8px 4px 10px;
+  box-sizing: border-box;
+  font: inherit;
+  text-align: left;
+  color: var(--text-soft);
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+
+.needs-row:hover,
+.needs-row:focus-visible {
+  color: var(--bright);
+}
+
+.needs-row:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 0;
+}
+
+.needs-row:disabled {
+  cursor: default;
+}
+
+.needs-n {
+  color: var(--attention-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.needs-row-title {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.needs-age {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* How long it has waited, against the oldest: a hairline under the row. */
+.needs-wait {
+  position: absolute;
+  left: 4px;
+  bottom: 3px;
+  max-width: calc(100% - 8px);
+  height: 1px;
+  background: var(--attention-edge);
+  transition: width var(--t-settle) var(--ease);
+}
