@@ -1,4 +1,6 @@
+import type { Snapshot } from '@signal/shared';
 import { describe, expect, it } from 'vitest';
+import { findProject } from './model';
 import { parseIssueParam, parseProjectPath, projectPath, PROJECT_TAB_KEYS } from './route';
 
 describe('projectPath', () => {
@@ -69,14 +71,33 @@ describe('parseProjectPath', () => {
   });
 
   it('settles /p/owner/board with what exists', () => {
-    const exists = (id: string) => id === 'owner/board';
-    expect(parseProjectPath('owner/board', exists)).toEqual({
+    const find = (id: string) => (id === 'owner/board' ? id : undefined);
+    expect(parseProjectPath('owner/board', find)).toEqual({
       projectId: 'owner/board',
       tab: 'board',
       canonical: false,
     });
     // When both could be meant, the tab reading wins: links always carry a tab.
-    expect(parseProjectPath('owner/board', () => true)?.projectId).toBe('owner');
+    expect(parseProjectPath('owner/board', (id) => id)?.projectId).toBe('owner');
+  });
+
+  it('settles any spelling of a project on its stored id', () => {
+    const find = findProject({ projects: { 'chrischaps/thecapitol': {} } } as unknown as Snapshot);
+    expect(parseProjectPath('chrischaps/TheCapitol/issues', find)).toEqual({
+      projectId: 'chrischaps/thecapitol',
+      tab: 'issues',
+      canonical: false,
+    });
+    expect(parseProjectPath('ChrisChaps/THECAPITOL', find)?.projectId).toBe(
+      'chrischaps/thecapitol',
+    );
+    expect(parseProjectPath('chrischaps/thecapitol/issues', find)?.canonical).toBe(true);
+    // Not a project in any case: the spelling stands, and the shell says so.
+    expect(parseProjectPath('someone/else/ci', find)).toEqual({
+      projectId: 'someone/else',
+      tab: 'ci',
+      canonical: true,
+    });
   });
 
   it('rejects empty and malformed paths', () => {

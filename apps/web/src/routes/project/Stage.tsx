@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { matchPath, useLocation, useNavigate } from 'react-router';
 import { useSignal } from '../../store/signal';
 import { Field } from '../Field';
-import { hasProject } from './model';
+import { findProject } from './model';
 import { ProjectShell } from './ProjectShell';
 import { lockScroll, paneFor, pullForward, pushBack, type PullParts } from './pullForward';
 import { PROJECT_ROOT, parseProjectPath, projectPath, type ProjectRoute } from './route';
@@ -19,7 +19,7 @@ export function FieldStage() {
   const state = useSignal((s) => s.state);
   const splat = matchPath(`/${PROJECT_ROOT}/*`, location.pathname)?.params['*'];
   const route = useMemo(
-    () => (splat === undefined ? null : parseProjectPath(splat, hasProject(state))),
+    () => (splat === undefined ? null : parseProjectPath(splat, findProject(state))),
     [splat, state],
   );
 
