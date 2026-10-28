@@ -6,10 +6,13 @@ import type { Health } from '@signal/shared';
 import { createApp } from './app.js';
 import { loadConfig } from './config.js';
 
+// Requests must name the daemon's own Host (#2); app.request() takes it from the URL.
+const at = (path: string) => `http://127.0.0.1:4317${path}`;
+
 describe('createApp', () => {
   it('answers /api/health', async () => {
     const app = createApp(loadConfig(['--dev']));
-    const res = await app.request('/api/health');
+    const res = await app.request(at('/api/health'));
     expect(res.status).toBe(200);
     const body = (await res.json()) as Health;
     expect(body).toMatchObject({ ok: true, name: 'signald', mode: 'dev' });
@@ -25,11 +28,11 @@ describe('createApp', () => {
     writeFileSync(join(webDist, 'app.js'), 'export {};');
     const app = createApp({ ...loadConfig([]), webDist });
 
-    const asset = await app.request('/app.js');
+    const asset = await app.request(at('/app.js'));
     expect(asset.status).toBe(200);
     expect(await asset.text()).toBe('export {};');
 
-    const deepLink = await app.request('/kitchen');
+    const deepLink = await app.request(at('/kitchen'));
     expect(deepLink.status).toBe(200);
     expect(await deepLink.text()).toContain('<title>Signal</title>');
   });

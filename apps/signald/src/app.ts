@@ -5,6 +5,7 @@ import { serveStatic } from '@hono/node-server/serve-static';
 import { proxy } from 'hono/proxy';
 import type { Health } from '@signal/shared';
 import type { Config } from './config.js';
+import { guardHostAndOrigin, requireTokenToAct, withoutToken } from './security.js';
 
 const VERSION = '0.0.0';
 
@@ -23,7 +24,10 @@ export function createApp(config: Config): Hono {
   const app = new Hono();
   const startedAt = Date.now();
 
-  // 1. Middleware goes here.
+  // 1. Middleware: Host/Origin on everything, the token on everything that acts (#2).
+  //    Streams of state add it themselves: app.get('/events', requireToken(config.token), …).
+  app.use('*', guardHostAndOrigin());
+  app.use('*', requireTokenToAct(config.token));
 
   // 2. API routes.
   const api = new Hono();
@@ -44,7 +48,7 @@ export function createApp(config: Config): Hono {
       const url = new URL(c.req.url);
       return proxy(new URL(url.pathname + url.search, config.viteOrigin), {
         method: c.req.method,
-        headers: c.req.header(),
+        headers: withoutToken(c.req.header()),
         body: c.req.raw.body,
         duplex: 'half',
       } as RequestInit).catch(() =>
