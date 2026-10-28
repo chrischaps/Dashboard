@@ -1,0 +1,298 @@
+<#
+.SYNOPSIS
+  Sweep inventory: a read-only SweepPlan of stale sessions, worktrees and build caches.
+
+.DESCRIPTION
+  Nothing here changes state. It runs `claude agents --json`, git (status, rev-list,
+  cherry, worktree list, ls-remote), `gh api graphql`, `claude purge --dry-run` and
+  `robocopy /L`, and writes one JSON object that matches result.schema.json.
+
+.EXAMPLE
+  powershell -NoProfile -ExecutionPolicy Bypass -File inventory.ps1 -Out plan.json
+  powershell -NoProfile -ExecutionPolicy Bypass -File inventory.ps1 -Json
+#>
+param(
+    [string]$Root = (Join-Path $env:USERPROFILE 'dev'),
+    [string]$Out,
+    [switch]$Json,
+    [int]$Throttle = 8
+)
+
+. (Join-Path $PSScriptRoot 'lib.ps1')
+$clock = [Diagnostics.Stopwatch]::StartNew()
+$warnings = New-Object System.Collections.ArrayList
+function Note([string]$m) { if (-not $Json) { Write-Host "  - $m" -ForegroundColor DarkGray } }
+
+Note 'disk, processes and sessions'
+$disk = Get-DiskInfo $Root
+$table = Get-ProcessTable
+$sessions = @(Get-ClaudeSessions $table)
+
+Note 'repos and worktrees'
+$repos = @{}
+$worktrees = New-Object System.Collections.ArrayList
+foreach ($rp in (Get-MainRepos $Root)) {
+    $info = Get-RepoInfo $rp
+    $repos[(ConvertTo-NormPath $rp)] = $info
+    foreach ($wt in (Get-Worktrees $rp)) {
+        if ($wt.bare) { continue }
+        [void]$worktrees.Add([pscustomobject]@{ repo = $info; wt = $wt })
+    }
+}
+
+$caches = @(Get-ChildItem -LiteralPath $Root -Directory -Filter 'target-*' | ForEach-Object { $_.FullName })
+$repoTargets = @($repos.Values | ForEach-Object { Join-Path $_.path 'target' } | Where-Object { Test-Path -LiteralPath $_ -PathType Container })
+
+$sizeTargets = @($worktrees | Where-Object { Test-Path -LiteralPath $_.wt.path -PathType Container } | ForEach-Object { $_.wt.path }) + $caches + $repoTargets
+Note ("sizing {0} folders with robocopy (x{1})" -f $sizeTargets.Count, $Throttle)
+$sizing = Start-DirSizes $sizeTargets $Throttle
+
+Note 'claims'
+$claimsByRepo = @{}
+foreach ($rk in @($worktrees | ForEach-Object { ConvertTo-NormPath $_.repo.path } | Select-Object -Unique)) {
+    $c = Get-Claims $repos[$rk].path
+    $claimsByRepo[$rk] = $c
+    if ($null -eq $c) { [void]$warnings.Add("Couldn't list claims on origin for $($repos[$rk].path).") }
+}
+
+Note ("git state of {0} worktrees" -f $worktrees.Count)
+foreach ($w in $worktrees) {
+    $w | Add-Member -NotePropertyName git -NotePropertyValue (Get-WorktreeGit $w.wt $w.repo.defaultRef)
+    $w | Add-Member -NotePropertyName issueNumber -NotePropertyValue (Get-WorktreeIssueNumber $w.wt)
+}
+
+# Which repo is a session in? The longest repo or worktree path that contains its cwd.
+$places = @($repos.Values | ForEach-Object { [pscustomobject]@{ path = $_.path; repo = $_; linked = $false } }) +
+          @($worktrees | ForEach-Object { [pscustomobject]@{ path = $_.wt.path; repo = $_.repo; linked = $true } })
+foreach ($s in $sessions) {
+    $best = $places | Where-Object { Test-PathWithin $s.cwd $_.path } |
+        Sort-Object { (ConvertTo-NormPath $_.path).Length } -Descending | Select-Object -First 1
+    $s | Add-Member -NotePropertyName repo -NotePropertyValue $(if ($best) { $best.repo } else { $null })
+    $s | Add-Member -NotePropertyName inLinkedWorktree -NotePropertyValue ([bool]($best -and $best.linked))
+}
+
+Note 'issue states'
+$issuesByRepo = @{}
+foreach ($rk in $repos.Keys) {
+    $info = $repos[$rk]
+    $nums = @($worktrees | Where-Object { (ConvertTo-NormPath $_.repo.path) -eq $rk } | ForEach-Object { $_.issueNumber }) +
+            @($sessions | Where-Object { $_.repo -and (ConvertTo-NormPath $_.repo.path) -eq $rk } | ForEach-Object { $_.issueNumber })
+    $nums = @($nums | Where-Object { $_ })
+    if ($nums.Count -eq 0) { continue }
+    $issuesByRepo[$rk] = Get-IssueStates $info.owner $info.name $nums
+    if ($issuesByRepo[$rk].Count -eq 0) { [void]$warnings.Add("Couldn't read issue states for $($info.owner)/$($info.name).") }
+}
+
+Note 'Claude data for missing paths'
+$missing = @{}
+try {
+    $cfg = Get-Content (Join-Path $env:USERPROFILE '.claude.json') -Raw | ConvertFrom-Json
+    foreach ($p in $cfg.projects.PSObject.Properties.Name) {
+        if (-not (Test-Path -LiteralPath $p)) { $missing[(ConvertTo-NormPath $p)] = $p }
+    }
+} catch { [void]$warnings.Add("Couldn't read ~/.claude.json.") }
+foreach ($d in @(Get-ChildItem (Join-Path $env:USERPROFILE '.claude\projects') -Directory -ErrorAction SilentlyContinue)) {
+    $f = Get-ChildItem -LiteralPath $d.FullName -Filter *.jsonl -File -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $f) { continue }
+    foreach ($line in (Get-Content -LiteralPath $f.FullName -TotalCount 30)) {
+        if ($line -match '"cwd":"((?:[^"\\]|\\.)*)"') {
+            $cwd = $Matches[1] -replace '\\\\', '\'
+            if (-not (Test-Path -LiteralPath $cwd)) { $missing[(ConvertTo-NormPath $cwd)] = $cwd }
+            break
+        }
+    }
+}
+
+# ---------------------------------------------------------------- assemble items
+
+$sizes = Wait-DirSizes $sizing
+function SizeOf([string]$p) { $r = $sizes[(ConvertTo-NormPath $p)]; if ($r) { return $r.Bytes } else { return $null } }
+function FilesOf([string]$p) { $r = $sizes[(ConvertTo-NormPath $p)]; if ($r) { return $r.Files } else { return $null } }
+$now = Get-Date
+$nowMs = [DateTimeOffset]::Now.ToUnixTimeMilliseconds()
+$items = New-Object System.Collections.ArrayList
+
+foreach ($s in $sessions) {
+    $rk = $(if ($s.repo) { ConvertTo-NormPath $s.repo.path } else { $null })
+    $issue = $null
+    if ($rk -and $s.issueNumber -and $issuesByRepo.ContainsKey($rk) -and $issuesByRepo[$rk].ContainsKey($s.issueNumber)) { $issue = $issuesByRepo[$rk][$s.issueNumber] }
+    $dirty = $null
+    if (Test-Path -LiteralPath $s.cwd) {
+        $st = Invoke-Git $s.cwd @('status', '--porcelain', '--untracked-files=normal')
+        if ($st.Code -eq 0) { $dirty = $st.Out.Count }
+    }
+    $idleHours = $(if ($s.status -eq 'idle' -and $s.statusSince) { [math]::Round(($nowMs - $s.statusSince) / 3600000, 1) } else { $null })
+    $desktop = ($s.kind -eq 'interactive')
+    if ($s.status -ne 'idle') { $v = 'keep'; $why = "The session is $($s.status)." }
+    elseif (-not $s.issueNumber) { $v = 'keep'; $why = 'Its name has no #N, so it is not tied to an issue.' }
+    elseif (-not $s.repo) { $v = 'keep'; $why = "Its cwd isn't inside a repo under $Root, so #$($s.issueNumber) can't be resolved." }
+    elseif (-not $issue) { $v = 'review'; $why = "Couldn't read the state of #$($s.issueNumber)." }
+    elseif (-not $issue.closed) { $v = 'keep'; $why = "#$($s.issueNumber) is $($issue.state.ToLower())." }
+    # Closing a session never touches files. Uncommitted files only hold it back when its
+    # cwd is a worktree of its own; a main checkout's changes are shared and can't be
+    # pinned on one session, so they're shown as evidence only.
+    elseif ($s.inLinkedWorktree -and $null -eq $dirty) { $v = 'review'; $why = "Couldn't read git status in its worktree." }
+    elseif ($s.inLinkedWorktree -and $dirty -gt 0) { $v = 'review'; $why = "Its worktree has $dirty uncommitted file(s), which may be its work." }
+    else { $v = 'safe'; $why = "Idle, and #$($s.issueNumber) is closed." }
+    if ($desktop) {
+        $action = [ordered]@{ type = 'close-in-app'; manual = $true; command = @(); note = 'A desktop session: close it in the Claude app.' }
+    } else {
+        $action = [ordered]@{ type = 'claude-stop'; manual = $false; command = @('claude', 'stop', $s.sessionId); note = 'Stops the background session; its conversation is kept.' }
+    }
+    [void]$items.Add([ordered]@{
+        id = "session:$($s.sessionId)"; kind = 'session'; verdict = $v; reason = $why
+        label = $s.name; path = $s.cwd
+        repo = $(if ($s.repo) { "$($s.repo.owner)/$($s.repo.name)" } else { $null })
+        issue = $issue; sizeBytes = $null; ramBytes = $s.treeRssBytes
+        evidence = [ordered]@{
+            pid = $s.pid; sessionId = $s.sessionId; kind = $s.kind; entrypoint = $s.entrypoint; status = $s.status
+            idleHours = $idleHours; startedAt = [DateTimeOffset]::FromUnixTimeMilliseconds($s.startedAt).ToString('o')
+            rssBytes = $s.rssBytes; treeRssBytes = $s.treeRssBytes; cwdDirtyCount = $dirty; cwdIsLinkedWorktree = $s.inLinkedWorktree
+        }
+        action = $action
+    })
+}
+
+foreach ($w in $worktrees) {
+    $rk = ConvertTo-NormPath $w.repo.path
+    $claims = $claimsByRepo[$rk]
+    $issue = $null
+    if ($w.issueNumber -and $issuesByRepo.ContainsKey($rk) -and $issuesByRepo[$rk].ContainsKey($w.issueNumber)) { $issue = $issuesByRepo[$rk][$w.issueNumber] }
+    $live = @(Get-SessionsIn $w.wt.path $sessions)
+    $e = [pscustomobject]@{
+        locked = $w.wt.locked; prunable = $w.wt.prunable; git = $w.git; issueNumber = $w.issueNumber; issue = $issue
+        claimsKnown = ($null -ne $claims); claim = $(if ($claims -and $w.issueNumber -and $claims.ContainsKey($w.issueNumber)) { $claims[$w.issueNumber] } else { $null })
+        liveSessions = $live; defaultRef = $w.repo.defaultRef; usedBy = @(Get-ProcessesUsing $table $w.wt.path)
+    }
+    $vr = Get-WorktreeVerdict $e
+    $gone = ($w.wt.prunable -or -not $w.git.exists)
+    $action = $(if ($gone) {
+        [ordered]@{ type = 'worktree-prune'; manual = $false; command = @('git', '-C', $w.repo.path, 'worktree', 'prune'); note = 'Drops the record of a worktree whose folder is gone.' }
+    } else {
+        [ordered]@{ type = 'worktree-remove'; manual = $false; command = @('git', '-C', $w.repo.path, 'worktree', 'remove', $w.wt.path); note = 'git refuses if anything is uncommitted; the branch is kept.' }
+    })
+    [void]$items.Add([ordered]@{
+        id = "worktree:$(ConvertTo-NormPath $w.wt.path)"; kind = 'worktree'; verdict = $vr[0]; reason = $vr[1]
+        label = (Split-Path -Leaf $w.wt.path); path = $w.wt.path; repo = "$($w.repo.owner)/$($w.repo.name)"
+        issue = $issue; sizeBytes = (SizeOf $w.wt.path); ramBytes = $null
+        evidence = [ordered]@{
+            repoPath = $w.repo.path; branch = $w.wt.branch; head = $w.wt.head; detached = $w.wt.detached; locked = $w.wt.locked; prunable = $w.wt.prunable
+            exists = $w.git.exists; issueNumber = $w.issueNumber; defaultRef = $w.repo.defaultRef
+            dirtyCount = $w.git.dirtyCount; dirtySample = $w.git.dirtySample
+            aheadCount = $w.git.aheadCount; unmergedCount = $w.git.unmergedCount; onDefault = $w.git.onDefault
+            claimsKnown = $e.claimsKnown; claim = $e.claim; usedBy = $e.usedBy
+            liveSessions = @($live | ForEach-Object { [ordered]@{ sessionId = $_.sessionId; name = $_.name; status = $_.status } })
+            lastCommitAt = $w.git.lastCommitAt; lastIndexWriteAt = $w.git.lastIndexWriteAt; files = (FilesOf $w.wt.path)
+        }
+        action = $action
+    })
+}
+
+foreach ($c in $caches) {
+    $last = Get-LastWrite $c
+    $e = [pscustomobject]@{ usedBy = @(Get-ProcessesUsing $table $c); hoursSinceWrite = ($now - $last).TotalHours }
+    $vr = Get-CacheVerdict $e
+    [void]$items.Add([ordered]@{
+        id = "cache:$(ConvertTo-NormPath $c)"; kind = 'cargo-cache'; verdict = $vr[0]; reason = $vr[1]
+        label = (Split-Path -Leaf $c); path = $c; repo = $null; issue = $null
+        sizeBytes = (SizeOf $c); ramBytes = $null
+        evidence = [ordered]@{ lastWriteAt = $last.ToString('o'); hoursSinceWrite = [math]::Round($e.hoursSinceWrite, 1); usedBy = $e.usedBy; files = (FilesOf $c) }
+        action = [ordered]@{ type = 'delete-dir'; manual = $false; command = @('cmd', '/c', 'rd', '/s', '/q', $c); note = 'A build cache; cargo rebuilds it on the next build.' }
+    })
+}
+
+foreach ($t in $repoTargets) {
+    $repoPath = Split-Path -Parent $t
+    $info = $repos[(ConvertTo-NormPath $repoPath)]
+    [void]$items.Add([ordered]@{
+        id = "repo-target:$(ConvertTo-NormPath $t)"; kind = 'repo-target'; verdict = 'keep'
+        reason = 'Information only: the main checkout''s build output. Run `cargo clean` in the repo yourself if you want it back.'
+        label = "$(Split-Path -Leaf $repoPath)/target"; path = $t; repo = "$($info.owner)/$($info.name)"; issue = $null
+        sizeBytes = (SizeOf $t); ramBytes = $null
+        evidence = [ordered]@{ lastWriteAt = (Get-LastWrite $t).ToString('o'); files = (FilesOf $t) }
+        action = [ordered]@{ type = 'cargo-clean'; manual = $true; command = @('cargo', 'clean', '--manifest-path', (Join-Path $repoPath 'Cargo.toml')); note = 'Never run by Sweep.' }
+    })
+}
+
+# `claude purge <path>` resolves a path to the project that contains it, so a deleted
+# worktree's path purges its *main repo's* data. Only a plan that names the missing
+# path itself is ever offered, and only for review.
+foreach ($k in $missing.Keys) {
+    $p = $missing[$k]
+    $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    $plan = @(& claude purge $p --dry-run 2>&1 | ForEach-Object { "$_" })
+    $ErrorActionPreference = $prev
+    $refs = @($plan | ForEach-Object { if ($_ -match 'projects\["([^"]+)"\]') { $Matches[1] } })
+    $foreign = @($refs | Where-Object { (ConvertTo-NormPath $_) -ne $k })
+    if ($foreign.Count -gt 0) { $v = 'keep'; $why = "Purge would resolve to $($foreign[0]), a different project. Never purge this." }
+    else { $v = 'review'; $why = 'The project path no longer exists. Purging deletes its transcripts for good.' }
+    [void]$items.Add([ordered]@{
+        id = "claude-data:$k"; kind = 'claude-data'; verdict = $v; reason = $why
+        label = (Split-Path -Leaf $p); path = $p; repo = $null; issue = $null; sizeBytes = $null; ramBytes = $null
+        evidence = [ordered]@{ dryRun = @($plan | Where-Object { $_.Trim() }) ; resolvesTo = $refs }
+        action = [ordered]@{ type = 'claude-purge'; manual = $true; command = @('claude', 'purge', $p, '--yes'); note = 'Never --all.' }
+    })
+}
+
+# ---------------------------------------------------------------- totals and output
+
+function SumOf($sel, [string]$field) { [int64](($sel | ForEach-Object { $_[$field] } | Where-Object { $_ } | Measure-Object -Sum).Sum) }
+$byVerdict = [ordered]@{}
+foreach ($v in 'safe', 'review', 'keep') {
+    $sel = @($items | Where-Object { $_.verdict -eq $v })
+    $byVerdict[$v] = [ordered]@{ count = $sel.Count; bytes = (SumOf $sel 'sizeBytes'); ramBytes = (SumOf $sel 'ramBytes') }
+}
+$byKind = [ordered]@{}
+foreach ($k in 'session', 'worktree', 'cargo-cache', 'repo-target', 'claude-data') {
+    $sel = @($items | Where-Object { $_.kind -eq $k })
+    $byKind[$k] = [ordered]@{ count = $sel.Count; bytes = (SumOf $sel 'sizeBytes'); ramBytes = (SumOf $sel 'ramBytes')
+        safeCount = @($sel | Where-Object { $_.verdict -eq 'safe' }).Count; safeBytes = (SumOf @($sel | Where-Object { $_.verdict -eq 'safe' }) 'sizeBytes') }
+}
+$autoSafe = @($items | Where-Object { $_.verdict -eq 'safe' -and -not $_.action.manual })
+
+$planObj = [ordered]@{
+    schema = 'signal.sweep.plan/1'
+    generatedAt = (Get-Date).ToString('o')
+    host = $env:COMPUTERNAME
+    root = $Root
+    durationMs = $clock.ElapsedMilliseconds
+    planHash = (Get-PlanHash $items)
+    disk = $disk
+    totals = [ordered]@{
+        byVerdict = $byVerdict
+        byKind = $byKind
+        sessionRamBytes = (SumOf $items 'ramBytes')
+        executable = [ordered]@{ count = $autoSafe.Count; bytes = (SumOf $autoSafe 'sizeBytes') }
+    }
+    items = @($items)
+    warnings = @($warnings)
+}
+
+$text = ConvertTo-Json -InputObject $planObj -Depth 12
+if ($Out) { [IO.File]::WriteAllText($Out, $text, (New-Object System.Text.UTF8Encoding $false)) }
+if ($Json) { $text; return }
+
+# ---------------------------------------------------------------- readable summary
+
+$gb = { param($b) Format-Bytes $b }
+Write-Host ''
+Write-Host ("SWEEP  {0}  |  {1} free of {2} on {3}  |  {4:N0} s" -f $planObj.host, (& $gb $disk.freeBytes), (& $gb $disk.totalBytes), $disk.drive, ($clock.ElapsedMilliseconds / 1000))
+Write-Host ("  safe    {0,3} items  {1,10}   <- {2} can be swept here, {3} are desktop sessions to close" -f $byVerdict.safe.count, (& $gb $byVerdict.safe.bytes), $autoSafe.Count, ($byVerdict.safe.count - $autoSafe.Count)) -ForegroundColor Green
+Write-Host ("  review  {0,3} items  {1,10}   <- work in them, you decide" -f $byVerdict.review.count, (& $gb $byVerdict.review.bytes)) -ForegroundColor Yellow
+Write-Host ("  keep    {0,3} items  {1,10}" -f $byVerdict.keep.count, (& $gb $byVerdict.keep.bytes)) -ForegroundColor DarkGray
+$idle = @($items | Where-Object { $_.kind -eq 'session' -and $_.verdict -eq 'safe' })
+Write-Host ("  idle sessions on closed issues: {0}, holding {1} of RAM" -f $idle.Count, (& $gb (SumOf $idle 'ramBytes')))
+foreach ($k in 'worktree', 'cargo-cache', 'session', 'repo-target', 'claude-data') {
+    $sel = @($items | Where-Object { $_.kind -eq $k } | Sort-Object @{ e = { @{ safe = 0; review = 1; keep = 2 }[$_.verdict] } }, @{ e = { -1 * [double]$(if ($_.sizeBytes) { $_.sizeBytes } elseif ($_.ramBytes) { $_.ramBytes } else { 0 }) } })
+    if ($sel.Count -eq 0) { continue }
+    Write-Host ''
+    Write-Host "  $k" -ForegroundColor Cyan
+    foreach ($i in $sel) {
+        $color = @{ safe = 'Green'; review = 'Yellow'; keep = 'DarkGray' }[$i.verdict]
+        $amount = $(if ($i.kind -eq 'session') { & $gb $i.ramBytes } else { & $gb $i.sizeBytes })
+        $label = $i.label; if ($label.Length -gt 44) { $label = $label.Substring(0, 41) + '...' }
+        Write-Host ("    {0,-7}{1,-46}{2,10}  {3}" -f $i.verdict, $label, $amount, $i.reason) -ForegroundColor $color
+    }
+}
+foreach ($w in $warnings) { Write-Host "  ! $w" -ForegroundColor Red }
+if ($Out) { Write-Host ''; Write-Host "  plan: $Out  ($($planObj.planHash.Substring(0, 19))...)" }
