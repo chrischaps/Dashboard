@@ -23,6 +23,26 @@ export interface Worktree {
   mtime: string | null;
 }
 
+/**
+ * A repo's git picture (#6): what the Field's pane depth and sparkline read. One per project,
+ * from its main checkout. Commits count across every local branch, so work on a worktree's
+ * branch lights the pane before it merges.
+ */
+export interface GitState {
+  projectId: string;
+  /** The main checkout's branch; null when detached. */
+  branch: string | null;
+  /** The newest commit on any local branch. */
+  lastCommitAt: string | null;
+  lastCommitSubject: string | null;
+  /** `status --porcelain` lines in the main checkout. */
+  dirtyCount: number;
+  /** Commits per calendar week (Monday 00:00 local), oldest first; the last is this week. */
+  weekly: number[];
+  /** Where `weekly[0]` starts. */
+  weeksFrom: string;
+}
+
 export type IssueState = 'open' | 'closed';
 
 export interface Issue {
@@ -35,6 +55,8 @@ export interface Issue {
   claimedBy: string | null;
   /** When the claim branch was pushed. §7 calls this claim_age; the age is derived from it. */
   claimedAt: string | null;
+  /** When GitHub closed it, for Landed today (#7). Absent while it's open. */
+  closedAt?: string | null;
 }
 
 export type SessionStatus = 'working' | 'waiting' | 'idle' | 'done' | 'failed';
@@ -60,6 +82,24 @@ export interface Note {
   projectId: string | null;
   cloudOnly: boolean;
   mtime: string;
+}
+
+export type CiStatus = 'queued' | 'in_progress' | 'completed';
+
+/** One GitHub Actions run on a project's default branch (#7). A project keeps its last three. */
+export interface CiRun {
+  projectId: string;
+  /** The run's id on GitHub. */
+  id: number;
+  workflow: string;
+  runNumber: number;
+  status: CiStatus;
+  /** `success`, `failure`, `cancelled`… once completed; null before. */
+  conclusion: string | null;
+  sha: string;
+  url: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 /** One row of the `event` table: the Stream, and the log `/events` resumes from. */

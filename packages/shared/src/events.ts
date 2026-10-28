@@ -1,4 +1,13 @@
-import type { Issue, Note, Project, Session, StreamEntry, Worktree } from './model.ts';
+import type {
+  CiRun,
+  GitState,
+  Issue,
+  Note,
+  Project,
+  Session,
+  StreamEntry,
+  Worktree,
+} from './model.ts';
 
 /**
  * Everything a collector can tell the store (DESIGN.md §10). Each one is applied to SQLite,
@@ -16,7 +25,12 @@ export type SignalEvent =
   | { kind: 'claim.released'; projectId: string; n: number }
   | { kind: 'session.status'; session: Session }
   | { kind: 'session.ended'; sessionId: string }
-  | { kind: 'note.added'; note: Note };
+  | { kind: 'note.added'; note: Note }
+  // Git (#6)
+  | { kind: 'git.updated'; git: GitState }
+  | { kind: 'git.removed'; projectId: string }
+  // GitHub (#7): a project's latest CI runs, replacing the ones it had.
+  | { kind: 'ci.runs'; projectId: string; runs: CiRun[] };
 
 export type SignalEventKind = SignalEvent['kind'];
 
@@ -34,6 +48,10 @@ export interface Snapshot {
   issues: Record<string, Issue>;
   sessions: Record<string, Session>;
   notes: Record<string, Note>;
+  /** Keyed by project id (#6). */
+  git: Record<string, GitState>;
+  /** Each project's latest CI runs, newest first, keyed by project id (#7). */
+  ci: Record<string, CiRun[]>;
   /** The most recent Stream rows, newest first. */
   stream: StreamEntry[];
 }

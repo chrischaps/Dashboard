@@ -13,10 +13,12 @@ export interface RunResult {
 export async function run(
   file: string,
   args: readonly string[],
-  options: { cwd?: string } = {},
+  options: { cwd?: string; env?: Record<string, string> } = {},
 ): Promise<RunResult> {
   const { stdout, stderr, exitCode } = await execa(file, args, {
     cwd: options.cwd,
+    // Added to the inherited environment, e.g. GIT_COMMITTER_DATE in tests.
+    env: options.env,
     shell: false,
     reject: false,
   });

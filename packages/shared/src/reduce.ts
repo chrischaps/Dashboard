@@ -8,6 +8,8 @@ export const emptySnapshot = (): Snapshot => ({
   issues: {},
   sessions: {},
   notes: {},
+  git: {},
+  ci: {},
   stream: [],
 });
 
@@ -56,6 +58,14 @@ function applyEvent(s: Snapshot, e: SignalEvent): Snapshot {
       return { ...s, sessions: without(s.sessions, e.sessionId) };
     case 'note.added':
       return { ...s, notes: { ...s.notes, [e.note.path]: e.note } };
+    // Git (#6)
+    case 'git.updated':
+      return { ...s, git: { ...s.git, [e.git.projectId]: e.git } };
+    case 'git.removed':
+      return { ...s, git: without(s.git, e.projectId) };
+    // GitHub (#7)
+    case 'ci.runs':
+      return { ...s, ci: { ...s.ci, [e.projectId]: e.runs } };
   }
 }
 

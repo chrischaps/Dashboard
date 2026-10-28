@@ -111,6 +111,38 @@ export const MIGRATIONS: readonly string[] = [
     payload     TEXT NOT NULL
   );
   `,
+  /* 2 */ `
+  -- #6: one row per project, from its main checkout. weekly is a JSON array, oldest week first.
+  CREATE TABLE git_state (
+    project_id           TEXT PRIMARY KEY,
+    branch               TEXT,
+    last_commit_at       TEXT,
+    last_commit_subject  TEXT,
+    dirty_count          INTEGER NOT NULL DEFAULT 0,
+    weekly               TEXT NOT NULL DEFAULT '[]',
+    weeks_from           TEXT NOT NULL
+  );
+  `,
+
+  // Migration 3 (#7, GitHub collector): when an issue closed, for Landed today, and each
+  // project's latest CI runs on its default branch.
+  /* 3 */ `
+  ALTER TABLE issue ADD COLUMN closed_at TEXT;
+
+  CREATE TABLE ci_run (
+    project_id  TEXT NOT NULL,
+    id          INTEGER NOT NULL,
+    workflow    TEXT NOT NULL,
+    run_number  INTEGER NOT NULL,
+    status      TEXT NOT NULL,
+    conclusion  TEXT,
+    sha         TEXT NOT NULL,
+    url         TEXT NOT NULL,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    PRIMARY KEY (project_id, id)
+  );
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;
