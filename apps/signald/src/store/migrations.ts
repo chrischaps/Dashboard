@@ -149,6 +149,38 @@ export const MIGRATIONS: readonly string[] = [
   /* 4 */ `
   ALTER TABLE issue ADD COLUMN created_at TEXT;
   `,
+
+  // Migration 5 (#18, the Vault indexer). `note` and `note_fts` hold what the UI lists and
+  // searches; these hold what the indexer knows beyond that.
+  //   note_mention  every `#N`, `(#N)` and `owner/repo#N` a note writes, raw. Whether one is a
+  //                 direct link depends on the note's project and the issue's repo, which is
+  //                 #19's call; it writes the `direct` and `keyword` rows of note_link.
+  //   note_meta     what the last index saw, so an unchanged note isn't read again, and the
+  //                 note's frontmatter as JSON.
+  /* 5 */ `
+  CREATE TABLE note_mention (
+    note_path  TEXT NOT NULL,
+    repo       TEXT NOT NULL DEFAULT '',  -- 'owner/repo' when written owner/repo#N, else ''
+    n          INTEGER NOT NULL,
+    in_title   INTEGER NOT NULL,          -- 1: in the title (the filename), 0: in the body
+    paren      INTEGER NOT NULL,          -- 1: written (#N) at least once
+    PRIMARY KEY (note_path, repo, n, in_title)
+  );
+  CREATE INDEX note_mention_n ON note_mention (n);
+
+  CREATE TABLE note_meta (
+    path          TEXT PRIMARY KEY,
+    size          INTEGER NOT NULL,
+    mtime_ms      REAL NOT NULL,
+    cloud_only    INTEGER NOT NULL,
+    body_indexed  INTEGER NOT NULL,       -- 0 for a cloud-only note that wasn't hydrated
+    fts_rowid     INTEGER NOT NULL,       -- its note_fts row, which can't be looked up by path
+    frontmatter   TEXT                    -- JSON object, or NULL
+  );
+
+  CREATE INDEX note_project ON note (project_id);
+  CREATE INDEX note_link_ref ON note_link (target, ref);
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

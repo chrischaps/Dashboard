@@ -16,7 +16,8 @@
     "claims": "node --import tsx scripts/claims.ts",
     "sessions": "node --import tsx scripts/sessions.ts",
     "github": "node --import tsx scripts/github.ts",
-    "worktrees": "node --import tsx scripts/worktrees.ts"
+    "worktrees": "node --import tsx scripts/worktrees.ts",
+    "vault": "node --import tsx scripts/vault.ts"
   },
   "dependencies": {
     "@hono/node-server": "^2.1.5",

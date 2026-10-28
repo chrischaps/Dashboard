@@ -6,9 +6,13 @@ import { gitCollector } from './collectors/git.js';
 import { githubCollector } from './collectors/github.js';
 import { registryCollector } from './collectors/registry.js';
 import { sessionsCollector } from './collectors/sessions.js';
+import { vaultCollector } from './collectors/vault.js';
 import { worktreesCollector } from './collectors/worktrees.js';
 import { startCollectors, type Collector } from './collectors/collector.js';
 import { loadConfig } from './config.js';
+import { loadRegistryConfig } from './registry/config.js';
+import { VaultIndex } from './vault/index.js';
+import { vaultQuery } from './vault/query.js';
 import { Store } from './store/store.js';
 import { launchUrl } from './security.js';
 
@@ -18,7 +22,12 @@ const store = Store.open({ path: config.dbPath });
 const openMs = performance.now() - opening;
 // Worktrees (#16): one collector, shared with the API so the Worktrees tab can ask for sizes.
 const worktrees = worktreesCollector();
-const app = createApp(config, { store, sizes: worktrees });
+// The Vault (#18): the collector writes the index, the routes read it.
+const vaultIndex = new VaultIndex(store.db);
+// #19: register its link deriver here, e.g. vaultIndex.derive(threadLinks).
+const { hydrateVault } = loadRegistryConfig(config.home, config.sharedConfigPath).config;
+const vault = vaultQuery(store.db, { hydrate: hydrateVault });
+const app = createApp(config, { store, sizes: worktrees, vault });
 
 const collectors: Collector[] = config.fake
   ? [fakeCollector()]
@@ -29,6 +38,11 @@ const collectors: Collector[] = config.fake
       sessionsCollector(),
       githubCollector(),
       worktrees,
+      vaultCollector({
+        home: config.home,
+        sharedConfigPath: config.sharedConfigPath,
+        index: vaultIndex,
+      }),
     ];
 const stopCollectors = await startCollectors(store, collectors);
 

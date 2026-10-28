@@ -71,5 +71,11 @@ export function describe(e: SignalEvent): Description {
           : 'no CI runs',
       };
     }
+    // Vault (#18)
+    case 'notes.synced': {
+      const parts = [`${e.upserted.length} indexed`];
+      if (e.removed.length > 0) parts.push(`${e.removed.length} removed`);
+      return { projectId: null, ref: 'vault', summary: `Vault: ${parts.join(', ')}` };
+    }
   }
 }

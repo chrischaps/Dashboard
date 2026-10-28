@@ -25,6 +25,10 @@ export interface IssueThread {
  * so the threads are there as the overlay opens; if keyword matching needs the daemon's FTS,
  * put the results in the snapshot keyed by `issueKey(projectId, issue)`. Then set
  * `VAULT_THREADS_LIVE` to true, which swaps the "arrive with M3" note for "no threads yet".
+ *
+ * Since #18 the daemon has the Vault: `state.notes` lists every note, and the raw `#N` mentions
+ * are in its index (`apps/signald/src/vault/query.ts`, `mentionsOf`). This file stays #19's;
+ * its daemon side is `apps/signald/src/routes/threads.ts` and `src/vault/threads.ts`.
  */
 // eslint-disable-next-line @typescript-eslint/no-unused-vars -- #19 reads both
 export function useIssueNotes(projectId: string, issue: number): IssueThread[] {
