@@ -11,11 +11,66 @@ const plain = (c: Inline[]): string =>
           ? '\n'
           : n.t === 'issue'
             ? `#${n.n}`
-            : plain(n.c),
+            : n.t === 'wiki'
+              ? n.raw
+              : plain(n.c),
     )
     .join('');
 
 describe('inlines', () => {
+  it('reads Obsidian wiki links: targets, labels, headings and embeds (#20)', () => {
+    expect(inlines('See [[About Chris|me]], [[Plan.md#Goals]] and ![[Sketch]].')).toEqual([
+      { t: 'text', v: 'See ' },
+      {
+        t: 'wiki',
+        target: 'About Chris',
+        heading: '',
+        label: 'me',
+        embed: false,
+        raw: '[[About Chris|me]]',
+      },
+      { t: 'text', v: ', ' },
+      {
+        t: 'wiki',
+        target: 'Plan',
+        heading: 'Goals',
+        label: 'Plan › Goals',
+        embed: false,
+        raw: '[[Plan.md#Goals]]',
+      },
+      { t: 'text', v: ' and ' },
+      {
+        t: 'wiki',
+        target: 'Sketch',
+        heading: '',
+        label: 'Sketch',
+        embed: true,
+        raw: '![[Sketch]]',
+      },
+      { t: 'text', v: '.' },
+    ]);
+    // Not a wiki link: empty, a heading alone, split over lines, or inside code.
+    const not = '[[]] [[#Top]] [[a\nb]] `[[x]]`';
+    expect(inlines(not).some((n) => n.t === 'wiki')).toBe(false);
+    expect(plain(inlines(not))).toBe('[[]] [[#Top]] [[a\nb]] [[x]]');
+    expect(inlines('[[#Top]]').some((n) => n.t === 'wiki')).toBe(false);
+    expect(inlines('**[[Bold link]]**')).toEqual([
+      {
+        t: 'strong',
+        c: [
+          {
+            t: 'wiki',
+            target: 'Bold link',
+            heading: '',
+            label: 'Bold link',
+            embed: false,
+            raw: '[[Bold link]]',
+          },
+        ],
+      },
+    ]);
+  });
+
   it('reads strong, emphasis, strikethrough and code', () => {
     expect(inlines('**The limit.** is *grass*, ~~not~~ `fiber`')).toEqual([
       { t: 'strong', c: [{ t: 'text', v: 'The limit.' }] },

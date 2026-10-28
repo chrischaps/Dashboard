@@ -8,8 +8,8 @@
  *
  * Covered: ATX and setext headings, paragraphs (a single newline is a line break, as on
  * GitHub), fenced and indented code, block quotes, nested bullet and numbered lists, task
- * items, GFM tables, rules; inline code, strong, emphasis, strikethrough, links, autolinks and
- * `#N` issue references.
+ * items, GFM tables, rules; inline code, strong, emphasis, strikethrough, links, autolinks,
+ * `#N` issue references and, for Vault notes (#20), Obsidian `[[wiki links]]`.
  */
 
 export type Inline =
@@ -18,7 +18,24 @@ export type Inline =
   | { t: 'strong' | 'em' | 'del'; c: Inline[] }
   | { t: 'link'; href: string; c: Inline[] }
   | { t: 'issue'; n: number }
+  | WikiLink
   | { t: 'br' };
+
+/**
+ * An Obsidian `[[Target]]`, `[[Target|label]]`, `[[Target#heading]]` or `![[embed]]` (#20).
+ * GitHub has no such thing, so the issue view shows `raw` as written; the Vault preview
+ * resolves `target` (the same ref the daemon's index keeps) to a note and links it.
+ */
+export interface WikiLink {
+  t: 'wiki';
+  /** The note it names: no `|label`, no `#heading`, no `.md`. */
+  target: string;
+  heading: string;
+  /** What to show: the `|label`, else the target (and heading). */
+  label: string;
+  embed: boolean;
+  raw: string;
+}
 
 export type Align = 'left' | 'center' | 'right' | null;
 
@@ -301,6 +318,16 @@ export function inlines(src: string): Inline[] {
       }
     }
 
+    // [[wiki]] and ![[embed]] (Obsidian); an embed is shown as a link, never loaded.
+    if ((ch === '[' && src[i + 1] === '[') || (ch === '!' && src.startsWith('[[', i + 1))) {
+      const wiki = wikiAt(rest);
+      if (wiki) {
+        push(wiki);
+        i += wiki.raw.length;
+        continue;
+      }
+    }
+
     // [text](url) and ![alt](url); an image is shown as a link to it, never loaded.
     if (ch === '[' || (ch === '!' && src[i + 1] === '[')) {
       const image = ch === '!';
@@ -350,6 +377,27 @@ export function inlines(src: string): Inline[] {
   }
   flush();
   return out;
+}
+
+function wikiAt(rest: string): WikiLink | null {
+  const m = /^(!?)\[\[([^\]\n]+?)\]\]/.exec(rest);
+  if (!m) return null;
+  const inner = m[2]!;
+  const bar = inner.indexOf('|');
+  const ref = bar < 0 ? inner : inner.slice(0, bar);
+  const hash = ref.indexOf('#');
+  const target = (hash < 0 ? ref : ref.slice(0, hash)).trim().replace(/\.md$/i, '');
+  const heading = hash < 0 ? '' : ref.slice(hash + 1).trim();
+  if (!target) return null;
+  const alias = bar < 0 ? '' : inner.slice(bar + 1).trim();
+  return {
+    t: 'wiki',
+    target,
+    heading,
+    label: alias || (heading ? `${target} › ${heading}` : target),
+    embed: m[1] === '!',
+    raw: m[0],
+  };
 }
 
 function linkAt(src: string, at: number): { label: string; href: string; end: number } | null {
