@@ -1,0 +1,164 @@
+/* --- Traces and claim ticks, inside a project pane ------------------------------------- */
+
+.pane-traces {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.pane-traces .trace-issue {
+  flex-basis: 40px;
+}
+
+.pane-traces-more {
+  font-size: var(--fs-label);
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.claim-ticks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  font-size: var(--fs-label);
+  color: var(--signal);
+}
+
+/* A short upright stroke before the number: the tick of §3. */
+.claim-tick {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.claim-tick::before {
+  content: '';
+  width: 2px;
+  height: 10px;
+  background: var(--signal);
+  box-shadow: 0 0 6px rgb(92 225 255 / 0.6);
+}
+
+.claim-tick-more {
+  color: var(--muted);
+}
+
+/* --- The pulse: one beat of the edge, in the color of what changed ---------------------- */
+
+.pane-pulse {
+  --t-pulse: 1100ms;
+}
+
+.pane-pulse-0 .pane-frame {
+  animation: pane-pulse-0 var(--t-pulse) var(--ease) 1;
+}
+.pane-pulse-1 .pane-frame {
+  animation: pane-pulse-1 var(--t-pulse) var(--ease) 1;
+}
+
+@keyframes pane-pulse-0 {
+  from {
+    opacity: 1;
+    filter: none;
+    border-color: var(--pulse);
+    box-shadow:
+      inset 0 0 0 1px var(--pulse),
+      0 0 28px -6px var(--pulse);
+  }
+}
+@keyframes pane-pulse-1 {
+  from {
+    opacity: 1;
+    filter: none;
+    border-color: var(--pulse);
+    box-shadow:
+      inset 0 0 0 1px var(--pulse),
+      0 0 28px -6px var(--pulse);
+  }
+}
+
+/* Reduced motion: no beat, only the edge holding the color while the pulse lasts. */
+@media (prefers-reduced-motion: reduce) {
+  .pane-pulse .pane-frame {
+    animation: none;
+    border-color: var(--pulse);
+  }
+}
+[data-motion='reduce'] .pane-pulse .pane-frame {
+  animation: none;
+  border-color: var(--pulse);
+}
+
+/* --- The Stream pane -------------------------------------------------------------------- */
+
+.stream-pane .pane-content {
+  min-height: 0;
+}
+
+.stream-list {
+  display: flex;
+  flex-direction: column;
+  max-height: min(62vh, 640px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--edge) transparent;
+}
+
+.stream-row {
+  display: grid;
+  grid-template-columns: 42px 14px 1fr;
+  align-items: baseline;
+  gap: 6px;
+  padding: 5px 0;
+  border-top: 1px solid var(--edge-faint);
+}
+.stream-row:first-child {
+  border-top: 0;
+}
+
+.stream-time {
+  font-size: var(--fs-label);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.stream-glyph {
+  text-align: center;
+}
+.stream-row[data-tone='signal'] .stream-glyph {
+  color: var(--signal);
+}
+.stream-row[data-tone='live'] .stream-glyph {
+  color: var(--live);
+}
+.stream-row[data-tone='attention'] .stream-glyph {
+  color: var(--attention);
+}
+.stream-row[data-tone='muted'] .stream-glyph {
+  color: var(--muted);
+}
+
+/* Two lines at most: the column is narrow and a claim's title is the point of its row. */
+.stream-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  min-width: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  color: var(--text-soft);
+}
+
+.stream-project {
+  margin-right: 8px;
+  font-size: var(--fs-label);
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
+  color: var(--ice);
+}
+
+.stream-empty {
+  color: var(--muted);
+}

@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { Pane } from '../../ui/Pane';
 import { Sparkline } from '../../ui/primitives';
 import { age, ciLabel, type FieldProject } from './model';
+import { usePanePulse } from './pulse';
 import { PaneTraces } from './seams';
 
 /**
@@ -22,6 +23,7 @@ export function ProjectPane({
   const tiny = size === 'xs';
   const ci = ciLabel(p.ci);
   const when = age(p.days);
+  const pulse = usePanePulse(p.id);
 
   const meta: ReactNode = tiny ? (
     when
@@ -57,7 +59,8 @@ export function ProjectPane({
     tilt,
     footer,
     children: body,
-    className: 'field-pane',
+    className: ['field-pane', pulse.className].filter(Boolean).join(' '),
+    style: pulse.style,
   };
   return p.href ? <Pane {...common} href={p.href} /> : <Pane {...common} />;
 }
