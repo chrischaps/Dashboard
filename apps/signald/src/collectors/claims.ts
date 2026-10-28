@@ -37,7 +37,7 @@ const CLAIM_REF = /^([0-9a-f]{7,64})\s+refs\/heads\/claim\/issue-(\d+)$/;
 
 /**
  * Claims (DESIGN.md §6, #8): agents on The Capitol take an issue by pushing `claim/issue-<n>`
- * to origin. Every 30 s this asks origin which claim branches exist, reads each new tip's
+ * to origin. Every 25 s this asks origin which claim branches exist, reads each new tip's
  * holder and time, and brings `issue.claimed_by` / `claimed_at` in line. A claim can vanish
  * between any two calls; that is a release, never an error. It only reads: `ls-remote` and
  * `gh api` change nothing, locally or on GitHub.
@@ -45,7 +45,8 @@ const CLAIM_REF = /^([0-9a-f]{7,64})\s+refs\/heads\/claim\/issue-(\d+)$/;
 export function claimsCollector(options: ClaimsOptions = {}): Collector {
   const runner = options.runner ?? run;
   const log = options.log ?? ((message) => console.log(`claims: ${message}`));
-  const intervalMs = options.intervalMs ?? 30_000;
+  // §6 asks for 30 s; 25 s leaves room for ls-remote and gh api inside that, at worst.
+  const intervalMs = options.intervalMs ?? 25_000;
   const discoverMs = options.discoverMs ?? 10 * 60_000;
   return {
     name: 'claims',
