@@ -1,5 +1,6 @@
 import type { ComponentType } from 'react';
-import { IssueFocusPlaceholder, TabPlaceholder } from './Placeholder';
+import { TabPlaceholder } from './Placeholder';
+import { IssueFocus } from './focus/IssueFocus';
 import type { ProjectTabKey } from './route';
 
 // Where M2 and M3 plug into the project shell without touching its layout (#13). Each later
@@ -79,9 +80,10 @@ export const PROJECT_TABS: ProjectTab[] = [
  * `?issue=N` (see `route.ts`: `projectPath(id, tab, { issue })`, `ISSUE_PARAM`), above the tab
  * body and below nothing; the shell keeps its layout under it. `onClose` drops the param; the
  * shell already calls it on Esc (unless focus is in a text field), so the overlay only needs
- * its own close button. #17 replaces this body, and reroutes `openIssueFocus` in
- * `routes/field/issue-focus.ts` to navigate to `projectPath(projectId, 'issues', { issue })`.
+ * its own close button. #17's overlay is `focus/IssueFocus.tsx`; Needs you's Decide opens it
+ * through `useOpenIssueFocus` in `routes/field/issue-focus.ts`. Its own seams wait in
+ * `focus/threads.ts` (Vault threads, #19) and `focus/actions.ts` (launch and memo, M4).
  */
 export function IssueFocusSlot(props: { projectId: string; issue: number; onClose: () => void }) {
-  return <IssueFocusPlaceholder {...props} />;
+  return <IssueFocus {...props} />;
 }

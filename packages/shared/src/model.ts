@@ -116,3 +116,31 @@ export interface StreamEntry {
 
 /** Issues are keyed by project and number, e.g. `dashboard#3`. */
 export const issueKey = (projectId: string, n: number): string => `${projectId}#${n}`;
+
+// --- Issue focus (#17) ---------------------------------------------------------------------
+
+/**
+ * One issue as Issue focus shows it: what the snapshot holds plus what it doesn't (the body,
+ * the comment count, the author). signald fetches it on demand from
+ * `GET /api/issue/<owner>/<repo>/<n>` (token required), so bodies never ride the snapshot.
+ */
+export interface IssueDetail {
+  projectId: string;
+  n: number;
+  title: string;
+  state: IssueState;
+  /** The body as markdown, exactly as written on GitHub; render it, never inject it. */
+  body: string;
+  labels: string[];
+  comments: number;
+  author: string | null;
+  url: string;
+  createdAt: string;
+  updatedAt: string;
+  /** When signald asked GitHub; a cached answer keeps its first time. */
+  fetchedAt: string;
+}
+
+/** Where the UI asks for an `IssueDetail`. */
+export const issueDetailPath = (projectId: string, n: number): string =>
+  `/api/issue/${projectId.split('/').map(encodeURIComponent).join('/')}/${n}`;

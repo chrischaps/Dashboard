@@ -7,6 +7,7 @@ import type { Health } from '@signal/shared';
 import type { Config } from './config.js';
 import { eventsRoute, type EventsOptions } from './events.js';
 import { Store } from './store/store.js';
+import { issueDetails, type IssueDetails } from './collectors/github/issue.js';
 import { guardHostAndOrigin, requireToken, requireTokenToAct, withoutToken } from './security.js';
 
 const VERSION = '0.0.0';
@@ -26,6 +27,8 @@ export interface Services {
   /** Defaults to an empty in-memory store, which is what tests want; main.ts opens the real one. */
   store?: Store;
   events?: EventsOptions;
+  /** Issue focus (#17): one issue in full. Defaults to asking `gh` about the store's projects. */
+  issues?: IssueDetails;
 }
 
 export function createApp(config: Config, services: Services = {}): Hono {
@@ -49,6 +52,14 @@ export function createApp(config: Config, services: Services = {}): Hono {
       uptimeMs: Date.now() - startedAt,
     }),
   );
+  // Issue focus (#17): the body and comment count of one issue, fetched when it's focused.
+  // A read, but of the user's GitHub through their own sign-in, so it needs the token too.
+  const issues = services.issues ?? issueDetails({ snapshot: () => store.snapshot() });
+  api.get('/issue/:owner/:repo/:n{[0-9]+}', requireToken(config.token), async (c) => {
+    const { owner, repo, n } = c.req.param();
+    const found = await issues.get(`${owner}/${repo}`, Number(n));
+    return found.ok ? c.json(found.detail) : c.json({ error: found.error }, found.status);
+  });
   app.route('/api', api);
 
   // 3. Live updates: a snapshot, then patches.
