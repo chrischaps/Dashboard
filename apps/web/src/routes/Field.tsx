@@ -1,4 +1,5 @@
 import { SIGNAL_PORT } from '@signal/shared';
+import { Pane } from '../ui/Pane';
 import { useHealth } from '../useHealth';
 import { Pulse } from './Pulse';
 
@@ -9,11 +10,11 @@ export function Field() {
   return (
     <section className="field">
       <div className="floor" aria-hidden="true" />
-      <div className="carrier">
+      <Pane className="carrier" title="signald">
         <p className={health ? 'status live' : 'status'}>
           <span className="dot" aria-hidden="true" />
           {health
-            ? `signald · ${health.mode} · up ${Math.round(health.uptimeMs / 1000)}s`
+            ? `${health.mode} · up ${Math.round(health.uptimeMs / 1000)}s`
             : 'waiting for signald…'}
         </p>
         <h1>The line is open.</h1>
@@ -21,7 +22,7 @@ export function Field() {
           Served through the daemon on 127.0.0.1:{SIGNAL_PORT}. The Field arrives with M1.
         </p>
         <Pulse />
-      </div>
+      </Pane>
     </section>
   );
 }

@@ -1,0 +1,227 @@
+.kitchen {
+  display: flex;
+  flex-direction: column;
+  gap: 40px;
+  padding: 0 24px 48px;
+}
+
+.kitchen-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 18px;
+}
+
+.kitchen-title {
+  margin: 0 0 2px;
+  font-family: var(--face-display);
+  font-weight: 300;
+  font-size: 34px;
+  letter-spacing: var(--track-title);
+  text-transform: uppercase;
+  color: var(--bright);
+}
+
+.kitchen-head .label {
+  margin: 0;
+}
+
+.kitchen-spacer {
+  flex: 1;
+}
+
+.kitchen-pressed {
+  margin: 0;
+  font-size: var(--fs-small);
+  color: var(--ice);
+}
+
+.kitchen-section {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.kitchen-h2 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 14px;
+  margin: 0;
+  padding-bottom: 8px;
+  font-family: var(--face-display);
+  font-weight: 600;
+  font-size: 13px;
+  letter-spacing: var(--track-title);
+  text-transform: uppercase;
+  color: var(--ice);
+  border-bottom: 1px solid var(--edge-faint);
+}
+
+/* --- In the air: the composed field ------------------------------------------------------ */
+
+.kitchen-air {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+}
+
+.kitchen-stage {
+  position: relative;
+  flex: 999 1 680px;
+  min-width: 0;
+  height: 680px;
+  overflow: hidden;
+}
+
+.kitchen-stage > .pane {
+  position: absolute;
+}
+
+.kitchen-stage .floor {
+  position: absolute;
+  left: -20%;
+  right: -20%;
+  bottom: -10%;
+  height: 60%;
+}
+
+.kitchen-links {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  stroke: rgb(92 225 255 / 0.35);
+  stroke-dasharray: 1 4;
+  fill: none;
+}
+.kitchen-links line {
+  vector-effect: non-scaling-stroke;
+}
+
+.kitchen-legend {
+  position: absolute;
+  left: 16px;
+  bottom: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  margin: 0;
+  font-size: var(--fs-label);
+  color: var(--muted);
+}
+
+.kitchen-aside {
+  display: flex;
+  flex: 1 1 300px;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.kitchen-stream {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.kitchen-stream li {
+  display: grid;
+  grid-template-columns: 44px 1fr;
+  gap: 10px;
+  padding: 9px 0;
+  border-top: 1px solid var(--edge-faint);
+  font-size: 12.5px;
+  line-height: 1.35;
+  color: var(--text-soft);
+}
+.kitchen-stream li:first-child {
+  border-top: 0;
+}
+.kitchen-stream li > span:first-child {
+  color: var(--muted);
+}
+.kitchen-stream b {
+  font-weight: 500;
+}
+
+.kitchen-decision {
+  font-size: 13.5px;
+  line-height: 1.4;
+  color: var(--bright);
+}
+
+.ink-live {
+  color: var(--live);
+}
+.ink-signal {
+  color: var(--signal);
+}
+.ink-ice {
+  color: var(--ice);
+}
+.ink-attention {
+  color: var(--attention);
+}
+
+/* --- Rows of specimens ------------------------------------------------------------------- */
+
+.kitchen-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 28px;
+}
+
+.kitchen-figure {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  margin: 0;
+}
+
+.kitchen-depths {
+  gap: 20px;
+}
+
+.kitchen-parts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 16px;
+}
+
+.kitchen-sparks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 24px;
+  padding-top: 6px;
+}
+
+.kitchen-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+@media (max-width: 760px) {
+  .kitchen-stage {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    height: auto;
+  }
+  .kitchen-stage > .pane {
+    position: relative;
+    left: auto !important;
+    top: auto !important;
+  }
+  .kitchen-stage .floor,
+  .kitchen-links,
+  .kitchen-legend {
+    display: none;
+  }
+  .kitchen-figure {
+    width: 100%;
+  }
+}

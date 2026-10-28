@@ -13,6 +13,8 @@
     "dev:fake": "vite"
   },
   "dependencies": {
+    "@fontsource/jetbrains-mono": "^5.3.0",
+    "@fontsource/oxanium": "^5.3.0",
     "@signal/shared": "workspace:^",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

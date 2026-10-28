@@ -1,8 +1,10 @@
-/* Placeholder styling until the Glass tokens land (#5). */
+@import './styles/tokens.css';
+
 :root {
-  font-family: ui-monospace, 'Cascadia Code', 'JetBrains Mono', Consolas, monospace;
-  color: #cfe8ef;
-  background: #05080c;
+  font-family: var(--face-body);
+  font-weight: 400;
+  color: var(--text);
+  background: var(--ground);
 }
 
 * {
@@ -12,11 +14,27 @@
 body {
   margin: 0;
   min-height: 100vh;
-  background: radial-gradient(ellipse at 50% 120%, #0d2a33 0%, #05080c 60%);
+  background: var(--ground-fill) fixed;
 }
 
 a {
-  color: #6ee7f9;
+  color: var(--signal);
+}
+a:hover {
+  color: var(--ice);
+}
+
+:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 3px;
+}
+
+/* Shared text roles. */
+.label {
+  font-size: var(--fs-label);
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
+  color: var(--muted);
 }
 
 .shell {
@@ -26,20 +44,28 @@ a {
 }
 
 .shell-bar {
-  padding: 16px 24px;
-  border-bottom: 1px solid rgb(110 231 249 / 0.12);
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  padding: 18px 24px 14px;
 }
 
 .wordmark {
-  letter-spacing: 0.4em;
-  font-size: 12px;
-  color: #6ee7f9;
+  font-family: var(--face-display);
+  font-weight: 600;
+  font-size: 15px;
+  letter-spacing: var(--track-wordmark);
+  color: var(--ice);
+  text-decoration: none;
 }
 
 .shell-main {
   flex: 1;
   display: flex;
+  flex-direction: column;
 }
+
+/* --- The Field placeholder (until M1) ---------------------------------------------------- */
 
 .field {
   position: relative;
@@ -47,40 +73,39 @@ a {
   display: grid;
   place-items: center;
   overflow: hidden;
-  perspective: 600px;
+  perspective: var(--perspective);
 }
 
 .floor {
   position: absolute;
-  inset: 45% -50% -40%;
+  left: -20%;
+  right: -20%;
+  bottom: -10%;
+  height: 60%;
   background-image:
-    linear-gradient(rgb(110 231 249 / 0.14) 1px, transparent 1px),
-    linear-gradient(90deg, rgb(110 231 249 / 0.14) 1px, transparent 1px);
-  background-size: 48px 48px;
-  transform: rotateX(62deg);
-  transform-origin: top;
-  mask-image: linear-gradient(to bottom, transparent, black 30%, black 70%, transparent);
+    linear-gradient(rgb(92 225 255 / 0.12) 1px, transparent 1px),
+    linear-gradient(90deg, rgb(92 225 255 / 0.12) 1px, transparent 1px);
+  background-size: 60px 60px;
+  transform: rotateX(64deg);
+  transform-origin: bottom;
+  mask-image: linear-gradient(to top, #000 10%, transparent 90%);
 }
 
 .carrier {
-  position: relative;
-  padding: 32px 40px;
   max-width: 560px;
-  border: 1px solid rgb(110 231 249 / 0.25);
-  background: rgb(8 20 26 / 0.55);
-  backdrop-filter: blur(8px);
 }
 
 .carrier h1 {
-  margin: 12px 0 8px;
+  margin: 4px 0 0;
+  font-family: var(--face-display);
   font-size: clamp(24px, 5vw, 40px);
-  font-weight: 500;
-  color: #f2fbfd;
+  font-weight: 300;
+  color: var(--bright);
 }
 
 .lede {
   margin: 0;
-  color: #8fb3bd;
+  color: var(--text-soft);
   line-height: 1.6;
 }
 
@@ -89,30 +114,22 @@ a {
   align-items: center;
   gap: 8px;
   margin: 0;
-  font-size: 12px;
-  color: #8fb3bd;
+  font-size: var(--fs-small);
+  color: var(--muted);
 }
 
 .dot {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: #4b5d63;
+  background: var(--muted);
+}
+
+.status.live {
+  color: var(--live);
 }
 
 .status.live .dot {
-  background: #b6f36a;
-  box-shadow: 0 0 10px #b6f36a;
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .status.live .dot {
-    animation: pulse 2s ease-in-out infinite;
-  }
-}
-
-@keyframes pulse {
-  50% {
-    opacity: 0.4;
-  }
+  background: var(--live);
+  box-shadow: 0 0 10px var(--live);
 }

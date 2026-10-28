@@ -1,0 +1,106 @@
+/*
+ * Glass tokens: DESIGN.md §3. Thin light on dark glass.
+ * Every color, face and depth step in the interface comes from here; components never
+ * hard-code a value that has a token.
+ */
+@import '@fontsource/oxanium/300.css';
+@import '@fontsource/oxanium/400.css';
+@import '@fontsource/oxanium/600.css';
+@import '@fontsource/jetbrains-mono/300.css';
+@import '@fontsource/jetbrains-mono/400.css';
+@import '@fontsource/jetbrains-mono/500.css';
+
+:root {
+  /* Ground: near-black, lit from above by a cold radial. */
+  --ground: #03060b;
+  --ground-mid: #050a11;
+  --ground-glow: #0b1a26;
+  --ground-fill: radial-gradient(
+    ellipse at 45% 30%,
+    var(--ground-glow) 0%,
+    var(--ground-mid) 55%,
+    var(--ground) 100%
+  );
+
+  /* Glass: the pane fill, a faint cyan gradient over a blurred backdrop. */
+  --glass: linear-gradient(160deg, rgb(92 225 255 / 0.1), rgb(92 225 255 / 0.03));
+  --glass-blur: 6px;
+  --glass-tint: rgb(92 225 255 / 0.05);
+
+  /* Edge: pane borders and corner brackets. */
+  --edge: rgb(92 225 255 / 0.32);
+  --edge-lit: #5ce1ff;
+  --edge-faint: rgb(92 225 255 / 0.14);
+  --glow: 0 0 40px rgb(92 225 255 / 0.18);
+
+  /* Ink. Ratios on --ground / on the lightest glass: text 16.7 / 11.7, muted 6.6 / 4.6,
+     ice 17.7 / 12.3, signal 13.2 / 9.2. Nothing here may drop below 4.5 on glass. */
+  --signal: #5ce1ff;
+  --ice: #cff6ff;
+  --bright: #ffffff;
+  --text: #ddebf5;
+  --text-soft: #c3d3e0;
+  --muted: #7f96ab;
+
+  /* State. Lime and amber differ in lightness, not only in hue. */
+  --live: #b6ff5c;
+  --attention: #ff9f43;
+  --attention-ink: #ffb874;
+  --attention-edge: rgb(255 159 67 / 0.5);
+  --on-accent: #03060b;
+
+  /* Faces. */
+  --face-display: 'Oxanium', 'Segoe UI', sans-serif;
+  --face-body: 'JetBrains Mono', ui-monospace, 'Cascadia Code', Consolas, monospace;
+  --track-title: 0.14em;
+  --track-label: 0.12em;
+  --track-wordmark: 0.32em;
+
+  /* Type scale. */
+  --fs-label: 11px;
+  --fs-small: 12px;
+  --fs-body: 13px;
+  --fs-title: 13px;
+
+  /*
+   * Depth: time since the last touch. 0 is today, in front; 3 is 10+ days, at the back.
+   * Depth fades and blurs the glass, never the words: ink stays at full contrast.
+   */
+  --depth-0-z: 0px;
+  --depth-1-z: -60px;
+  --depth-2-z: -140px;
+  --depth-3-z: -240px;
+  --depth-0-frame: 1;
+  --depth-1-frame: 0.82;
+  --depth-2-frame: 0.64;
+  --depth-3-frame: 0.48;
+  --depth-0-blur: 0px;
+  --depth-1-blur: 0.3px;
+  --depth-2-blur: 0.6px;
+  --depth-3-blur: 1px;
+
+  /* Motion. */
+  --perspective: 1400px;
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --t-hover: 220ms;
+  --t-trace: 2.4s;
+  --tilt-scale: 1;
+
+  /* Focus. */
+  --focus-ring: 2px solid var(--signal);
+  --focus-offset: 4px;
+}
+
+/* Reduced motion: no tilt, no running traces, no blur transitions (§3, Motion). */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --tilt-scale: 0;
+    --t-hover: 0ms;
+  }
+}
+
+/* The same switch, for previewing in /kitchen without changing the OS setting. */
+[data-motion='reduce'] {
+  --tilt-scale: 0;
+  --t-hover: 0ms;
+}

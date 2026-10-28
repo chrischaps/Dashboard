@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { Outlet } from 'react-router';
+import { Link, Outlet } from 'react-router';
 import { connectEvents } from './store/connect';
 
 export function Shell() {
@@ -9,7 +9,9 @@ export function Shell() {
   return (
     <div className="shell">
       <header className="shell-bar">
-        <span className="wordmark">SIGNAL</span>
+        <Link to="/" className="wordmark">
+          SIGNAL
+        </Link>
       </header>
       <main className="shell-main">
         <Outlet />

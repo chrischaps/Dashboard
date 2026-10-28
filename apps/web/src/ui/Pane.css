@@ -1,0 +1,245 @@
+/*
+ * The pane: the unit of the whole interface. Two layers:
+ *   .pane-frame  the glass, edge and corner brackets; depth fades and blurs this.
+ *   .pane-body   the words; always crisp and at full contrast.
+ */
+.pane {
+  --z: var(--depth-0-z);
+  --frame: var(--depth-0-frame);
+  --frame-blur: var(--depth-0-blur);
+  --edge-color: var(--edge);
+  --bracket: var(--edge-lit);
+  --count-size: 40px;
+
+  position: relative;
+  display: flex;
+  box-sizing: border-box;
+  min-width: 0;
+  padding: 16px 18px;
+  font: inherit;
+  font-family: var(--face-body);
+  font-size: var(--fs-body);
+  color: var(--text);
+  text-align: left;
+  text-decoration: none;
+  background: none;
+  border: 0;
+  transform: perspective(var(--perspective)) rotateY(calc(var(--tilt, 0deg) * var(--tilt-scale)))
+    translateZ(var(--z));
+  transition: transform var(--t-hover) var(--ease);
+}
+
+a.pane,
+button.pane {
+  cursor: pointer;
+}
+
+.pane[data-depth='1'] {
+  --z: var(--depth-1-z);
+  --frame: var(--depth-1-frame);
+  --frame-blur: var(--depth-1-blur);
+}
+.pane[data-depth='2'] {
+  --z: var(--depth-2-z);
+  --frame: var(--depth-2-frame);
+  --frame-blur: var(--depth-2-blur);
+}
+.pane[data-depth='3'] {
+  --z: var(--depth-3-z);
+  --frame: var(--depth-3-frame);
+  --frame-blur: var(--depth-3-blur);
+}
+
+.pane[data-tone='attention'] {
+  --edge-color: var(--attention-edge);
+  --bracket: var(--attention);
+}
+
+/* Sizes follow the mock-up's panes; the area grows on a square-root scale of open work. */
+.pane[data-size='xs'] {
+  width: 132px;
+  height: 76px;
+  padding: 10px 12px;
+  --count-size: 20px;
+}
+.pane[data-size='s'] {
+  width: 184px;
+  height: 132px;
+  --count-size: 26px;
+}
+.pane[data-size='m'] {
+  width: 236px;
+  height: 164px;
+  --count-size: 32px;
+}
+.pane[data-size='l'] {
+  width: 320px;
+  height: 220px;
+  --count-size: 42px;
+}
+.pane[data-size='xl'] {
+  width: 430px;
+  height: 300px;
+  --count-size: 56px;
+}
+
+/* --- The frame: glass fill, edge, brackets ---------------------------------------------- */
+
+.pane-frame {
+  position: absolute;
+  inset: 0;
+  background: var(--glass);
+  border: 1px solid var(--edge-color);
+  backdrop-filter: blur(var(--glass-blur));
+  opacity: var(--frame);
+  filter: blur(var(--frame-blur));
+  pointer-events: none;
+  transition:
+    opacity var(--t-hover) var(--ease),
+    filter var(--t-hover) var(--ease),
+    border-color var(--t-hover) var(--ease),
+    box-shadow var(--t-hover) var(--ease);
+}
+
+.pane-frame::before,
+.pane-frame::after {
+  content: '';
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  border: 0 solid var(--bracket);
+}
+.pane-frame::before {
+  left: -1px;
+  top: -1px;
+  border-width: 2px 0 0 2px;
+}
+.pane-frame::after {
+  right: -1px;
+  bottom: -1px;
+  border-width: 0 2px 2px 0;
+}
+
+/* Hover lights the edge and shows a glow; a pane at the back comes into focus. */
+a.pane:hover .pane-frame,
+button.pane:hover .pane-frame,
+.pane:focus-visible .pane-frame {
+  --frame: 1;
+  --frame-blur: 0px;
+  border-color: var(--bracket);
+  box-shadow: var(--glow);
+}
+
+.pane[data-tone='attention']:is(a, button):hover .pane-frame,
+.pane[data-tone='attention']:focus-visible .pane-frame {
+  box-shadow: 0 0 40px rgb(255 159 67 / 0.16);
+}
+
+/* Focus: a second bracketed edge outside the pane, never only a color change. */
+.pane:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-offset);
+}
+
+/* --- The body: title, number, content, footer -------------------------------------------- */
+
+.pane-body {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.pane-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.pane-heading {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.pane-title {
+  font-family: var(--face-display);
+  font-weight: 600;
+  font-size: var(--fs-title);
+  letter-spacing: var(--track-title);
+  text-transform: uppercase;
+  color: var(--ice);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pane[data-size='xs'] .pane-title {
+  font-size: var(--fs-label);
+}
+
+.pane-meta,
+.pane-count-label {
+  font-size: var(--fs-label);
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.pane-count {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+}
+
+.pane-number {
+  font-family: var(--face-display);
+  font-weight: 300;
+  font-size: var(--count-size);
+  line-height: 0.9;
+  color: var(--bright);
+  font-variant-numeric: tabular-nums;
+}
+
+.pane-content {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  font-size: var(--fs-small);
+  color: var(--text-soft);
+  line-height: 1.4;
+}
+
+.pane-footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 10px;
+  margin-top: auto;
+  font-size: var(--fs-small);
+  color: var(--muted);
+}
+
+/* Below 760 px the Field is a stacked list with no 3D (§3). */
+@media (max-width: 760px) {
+  .pane {
+    transform: none;
+  }
+  .pane[data-size] {
+    width: 100%;
+    height: auto;
+    min-height: 76px;
+  }
+  .pane-frame {
+    --frame: 1;
+    --frame-blur: 0px;
+  }
+}
