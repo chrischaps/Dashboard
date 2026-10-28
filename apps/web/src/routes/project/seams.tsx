@@ -1,6 +1,7 @@
 import type { ComponentType } from 'react';
 import { IssueFocusPlaceholder, TabPlaceholder } from './Placeholder';
 import type { ProjectTabKey } from './route';
+import { IssuesTab } from './issues/IssuesTab';
 
 // Where M2 and M3 plug into the project shell without touching its layout (#13). Each later
 // ticket changes its own line here and adds its own files; the shell, the tab bar, the URLs
@@ -30,14 +31,8 @@ export const PROJECT_TABS: ProjectTab[] = [
       />
     ),
   },
-  /** #15 replaces: the filterable issue table, multi-select → Launch. */
-  {
-    key: 'issues',
-    label: 'Issues',
-    Tab: (p) => (
-      <TabPlaceholder {...p} ticket={15} what="Filterable issue table, multi-select → Launch" />
-    ),
-  },
+  /** #15: the filterable issue table, multi-select → Launch (`useIssueSelection`, for #22). */
+  { key: 'issues', label: 'Issues', Tab: IssuesTab },
   /** #16 replaces: claude sessions for this project, live state, memory, issue state. */
   {
     key: 'sessions',

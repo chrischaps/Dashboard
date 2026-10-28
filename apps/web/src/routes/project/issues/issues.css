@@ -1,0 +1,307 @@
+/* The Issues tab (#15, mock-up D-Project): the issue table, its filters and the picked work. */
+
+.iss {
+  min-height: 320px;
+}
+
+.iss-meta-chosen {
+  color: var(--attention-ink);
+}
+
+/* --- Filters ------------------------------------------------------------------------------ */
+
+.iss-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 14px;
+}
+
+.iss-search {
+  flex: 1 1 280px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.iss-search input {
+  font: inherit;
+  font-size: var(--fs-body);
+  color: var(--text);
+  background: rgb(3 6 11 / 0.6);
+  border: 1px solid var(--edge);
+  padding: 9px 10px;
+  min-height: 40px;
+  box-sizing: border-box;
+}
+.iss-search input::placeholder {
+  color: var(--muted);
+}
+.iss-search input:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+  border-color: var(--edge-lit);
+}
+
+.iss-states,
+.iss-labels {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.iss-labels .label {
+  margin-right: 4px;
+}
+
+/* The mock-up's .tag, made a toggle. */
+.iss-tag {
+  font: inherit;
+  font-size: 11.5px;
+  letter-spacing: 0.06em;
+  min-height: 32px;
+  padding: 4px 10px;
+  color: var(--text-soft);
+  background: transparent;
+  border: 1px solid rgb(92 225 255 / 0.35);
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    border-color var(--t-hover) var(--ease),
+    background var(--t-hover) var(--ease);
+}
+.iss-tag:hover {
+  border-color: var(--edge-lit);
+}
+.iss-tag[aria-pressed='true'] {
+  color: var(--ice);
+  border-color: var(--edge-lit);
+  background: rgb(92 225 255 / 0.14);
+}
+.iss-tag[data-decide] {
+  border-color: var(--attention-edge);
+  color: var(--attention-ink);
+}
+.iss-tag[data-decide][aria-pressed='true'] {
+  border-color: var(--attention);
+  background: rgb(255 159 67 / 0.14);
+}
+.iss-tag-count {
+  color: var(--muted);
+  margin-left: 2px;
+}
+
+.iss-clear {
+  font: inherit;
+  font-size: var(--fs-label);
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
+  color: var(--signal);
+  background: none;
+  border: 0;
+  padding: 6px 8px;
+  cursor: pointer;
+}
+
+.iss-tag:focus-visible,
+.iss-clear:focus-visible,
+.iss-sort:focus-visible,
+.iss-table a:focus-visible,
+.iss-table input:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* --- The table ---------------------------------------------------------------------------- */
+
+.iss-scroll {
+  overflow-x: auto;
+}
+
+.iss-table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: var(--fs-body);
+}
+
+.iss-table th {
+  font-weight: 400;
+  text-align: left;
+  font-size: var(--fs-label);
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
+  color: var(--muted);
+  padding: 4px 10px;
+  border-bottom: 1px solid rgb(92 225 255 / 0.25);
+  white-space: nowrap;
+}
+
+.iss-sort {
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 6px 0;
+  cursor: pointer;
+}
+.iss-sort:hover,
+th[aria-sort] .iss-sort {
+  color: var(--ice);
+}
+.iss-sort-dir {
+  display: inline-block;
+  width: 1.2em;
+  color: var(--signal);
+}
+
+.iss-table td {
+  padding: 9px 10px;
+  border-bottom: 1px solid rgb(92 225 255 / 0.1);
+  vertical-align: top;
+  color: var(--text);
+}
+
+.iss-table tbody tr {
+  /* The cursor's bracket sits in this edge; reserve it so rows never shift. */
+  box-shadow: inset 2px 0 0 transparent;
+  transition: background var(--t-hover) var(--ease);
+}
+.iss-table tbody tr:hover {
+  background: rgb(92 225 255 / 0.04);
+}
+
+/* Decide rows glow amber, as in the mock-up; picked rows carry a cyan wash. */
+.iss-table tr[data-status='decide'] td {
+  background: rgb(255 159 67 / 0.08);
+}
+.iss-table tr[aria-selected='true'] td {
+  background: rgb(92 225 255 / 0.1);
+}
+.iss-table tr[data-status='decide'][aria-selected='true'] td {
+  background: rgb(255 159 67 / 0.16);
+}
+
+/* The j / k cursor: a lit edge and a brighter rule, readable without color. */
+.iss-table tr[data-active] {
+  box-shadow: inset 2px 0 0 var(--edge-lit);
+}
+.iss-table tr[data-active] td {
+  border-bottom-color: var(--edge);
+}
+.iss-table tr[data-active] .iss-n::before {
+  content: '›';
+  position: absolute;
+  margin-left: -12px;
+  color: var(--edge-lit);
+}
+
+.iss-check {
+  width: 22px;
+  padding-right: 0;
+}
+.iss-check input {
+  accent-color: var(--signal);
+  width: 15px;
+  height: 15px;
+  margin: 2px 0 0;
+  cursor: pointer;
+}
+
+.iss-n {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+tr[data-status='decide'] .iss-n,
+tr[data-status='decide'] .iss-status {
+  color: var(--attention);
+}
+tr[data-status='working'] .iss-n,
+tr[data-status='working'] .iss-status,
+tr[data-status='claimed'] .iss-n,
+tr[data-status='claimed'] .iss-status {
+  color: var(--live);
+}
+tr[data-status='closed'] .iss-title a,
+tr[data-status='closed'] .iss-status {
+  color: var(--muted);
+}
+
+.iss-title {
+  line-height: 1.4;
+}
+.iss-title a {
+  color: var(--text);
+  text-decoration: none;
+}
+.iss-title a:hover {
+  color: var(--ice);
+  text-decoration: underline;
+  text-decoration-color: var(--edge);
+}
+
+.iss-labels-cell {
+  width: 24%;
+  min-width: 160px;
+}
+.iss-label-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.iss-label {
+  font-size: 10.5px;
+  letter-spacing: 0.06em;
+  border: 1px solid rgb(92 225 255 / 0.35);
+  padding: 1px 6px;
+  color: var(--text-soft);
+  white-space: nowrap;
+}
+
+.iss-status,
+.iss-updated {
+  white-space: nowrap;
+}
+.iss-empty {
+  padding: 24px 10px;
+}
+
+/* --- What's picked ------------------------------------------------------------------------ */
+
+.iss-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--edge-faint);
+}
+.iss-foot-chosen {
+  color: var(--attention-ink);
+  margin-right: 4px;
+}
+.iss-picked {
+  color: var(--attention);
+  border-color: var(--attention);
+}
+.iss-foot-next {
+  margin-left: auto;
+}
+.iss-foot kbd {
+  font: inherit;
+  color: var(--ice);
+  border: 1px solid var(--edge);
+  padding: 0 5px;
+}
+
+@media (max-width: 760px) {
+  .iss-col-labels,
+  .iss-labels-cell,
+  .iss-col-updated,
+  .iss-updated {
+    display: none;
+  }
+}
