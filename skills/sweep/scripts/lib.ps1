@@ -1,0 +1,366 @@
+# Shared probes for Sweep. Everything in this file only reads state; the executor
+# (execute.ps1) is the one place that changes anything.
+# Windows PowerShell 5.1 compatible: no ?:, no ??, and ConvertFrom-Json arrays are
+# enumerated through the pipeline before use.
+
+$ErrorActionPreference = 'Stop'
+
+function ConvertTo-NormPath([string]$Path) {
+    if (-not $Path) { return $null }
+    return ($Path -replace '\\', '/').TrimEnd('/').ToLowerInvariant()
+}
+
+function Test-PathWithin([string]$Child, [string]$Parent) {
+    $c = ConvertTo-NormPath $Child
+    $p = ConvertTo-NormPath $Parent
+    if (-not $c -or -not $p) { return $false }
+    return ($c -eq $p) -or $c.StartsWith($p + '/')
+}
+
+function Invoke-Git([string]$Dir, [string[]]$GitArgs) {
+    $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    $out = & git -C $Dir @GitArgs 2>$null
+    $code = $LASTEXITCODE
+    $ErrorActionPreference = $prev
+    return [pscustomobject]@{ Code = $code; Out = @($out | Where-Object { $_ -ne $null }) }
+}
+
+function ConvertFrom-JsonArray([string]$Text) {
+    if (-not $Text) { return @() }
+    return @(ConvertFrom-Json $Text | ForEach-Object { $_ })
+}
+
+# ---------------------------------------------------------------- disk
+
+function Get-DiskInfo([string]$Root) {
+    $d = New-Object System.IO.DriveInfo ((Split-Path -Qualifier $Root))
+    return [ordered]@{
+        drive      = $d.Name.TrimEnd('\')
+        freeBytes  = [int64]$d.AvailableFreeSpace
+        usedBytes  = [int64]($d.TotalSize - $d.TotalFreeSpace)
+        totalBytes = [int64]$d.TotalSize
+    }
+}
+
+# Sizes folders with parallel `robocopy /L` in a runspace pool. `du` takes more than
+# 20 minutes on a few hundred GB of cargo targets here; this takes about a minute.
+function Start-DirSizes([string[]]$Paths, [int]$Throttle = 8) {
+    $pool = [runspacefactory]::CreateRunspacePool(1, $Throttle)
+    $pool.Open()
+    $probe = {
+        param($dir)
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        $out = & robocopy.exe $dir NULL /L /S /BYTES /NFL /NDL /NJH /NC /NS /NP /XJ /R:0 /W:0 2>$null
+        $bytes = $null; $files = $null
+        foreach ($l in $out) {
+            if ($l -match '^\s*Bytes\s*:\s*(\d+)') { $bytes = [int64]$Matches[1] }
+            elseif ($l -match '^\s*Files\s*:\s*(\d+)') { $files = [int64]$Matches[1] }
+        }
+        [pscustomobject]@{ Path = $dir; Bytes = $bytes; Files = $files; Ms = $sw.ElapsedMilliseconds }
+    }
+    $jobs = foreach ($p in ($Paths | Select-Object -Unique)) {
+        $ps = [powershell]::Create()
+        $ps.RunspacePool = $pool
+        [void]$ps.AddScript($probe).AddArgument($p)
+        [pscustomobject]@{ PS = $ps; Handle = $ps.BeginInvoke(); Path = $p }
+    }
+    return [pscustomobject]@{ Pool = $pool; Jobs = @($jobs) }
+}
+
+function Wait-DirSizes($Handle) {
+    $sizes = @{}
+    foreach ($j in $Handle.Jobs) {
+        $r = @($j.PS.EndInvoke($j.Handle)) | Select-Object -First 1
+        $sizes[(ConvertTo-NormPath $j.Path)] = $r
+        $j.PS.Dispose()
+    }
+    $Handle.Pool.Close()
+    return $sizes
+}
+
+# ---------------------------------------------------------------- processes and sessions
+
+function Get-ProcessTable {
+    $procs = @(Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, WorkingSetSize, Name, CommandLine)
+    $byParent = @{}
+    foreach ($p in $procs) {
+        $k = [int]$p.ParentProcessId
+        if (-not $byParent.ContainsKey($k)) { $byParent[$k] = New-Object System.Collections.ArrayList }
+        [void]$byParent[$k].Add($p)
+    }
+    $byId = @{}
+    foreach ($p in $procs) { $byId[[int]$p.ProcessId] = $p }
+    # This script and the shells that launched it carry plan paths and ids on their
+    # command lines; they must not count as "using" a folder.
+    $self = @{}
+    $id = $PID
+    while ($id -and $byId.ContainsKey($id) -and -not $self.ContainsKey($id)) {
+        $self[$id] = $true
+        $id = [int]$byId[$id].ParentProcessId
+    }
+    return [pscustomobject]@{ All = $procs; ById = $byId; ByParent = $byParent; Self = $self }
+}
+
+function Get-TreeWorkingSet($Table, [int]$ProcessId) {
+    $total = [int64]0
+    $seen = @{}
+    $stack = New-Object System.Collections.Stack
+    $stack.Push($ProcessId)
+    while ($stack.Count -gt 0) {
+        $id = [int]$stack.Pop()
+        if ($seen.ContainsKey($id)) { continue }
+        $seen[$id] = $true
+        if ($Table.ById.ContainsKey($id)) { $total += [int64]$Table.ById[$id].WorkingSetSize }
+        if ($Table.ByParent.ContainsKey($id)) { foreach ($c in $Table.ByParent[$id]) { $stack.Push([int]$c.ProcessId) } }
+    }
+    return $total
+}
+
+# `claude agents --json` is the supported list of live sessions. The per-pid file in
+# ~/.claude/sessions adds the entrypoint and when the status last changed.
+function Get-ClaudeSessions($Table) {
+    $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    $raw = (& claude agents --json 2>$null) -join "`n"
+    $ErrorActionPreference = $prev
+    $list = ConvertFrom-JsonArray $raw
+    $dir = Join-Path $env:USERPROFILE '.claude\sessions'
+    foreach ($s in $list) {
+        $file = Join-Path $dir ("{0}.json" -f $s.pid)
+        $meta = $null
+        if (Test-Path -LiteralPath $file) {
+            try { $meta = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json } catch { $meta = $null }
+        }
+        $proc = $null
+        if ($Table.ById.ContainsKey([int]$s.pid)) { $proc = $Table.ById[[int]$s.pid] }
+        $issue = $null
+        if ($s.name -match '#(\d+)') { $issue = [int]$Matches[1] }
+        $statusSince = $null; $entrypoint = $null
+        if ($meta) {
+            if ($meta.PSObject.Properties['statusUpdatedAt']) { $statusSince = [int64]$meta.statusUpdatedAt }
+            if ($meta.PSObject.Properties['entrypoint']) { $entrypoint = $meta.entrypoint }
+        }
+        [pscustomobject]@{
+            pid           = [int]$s.pid
+            sessionId     = $s.sessionId
+            name          = $s.name
+            cwd           = $s.cwd
+            kind          = $s.kind
+            status        = $s.status
+            entrypoint    = $entrypoint
+            startedAt     = [int64]$s.startedAt
+            statusSince   = $statusSince
+            issueNumber   = $issue
+            rssBytes      = $(if ($proc) { [int64]$proc.WorkingSetSize } else { $null })
+            treeRssBytes  = $(if ($proc) { Get-TreeWorkingSet $Table ([int]$s.pid) } else { $null })
+        }
+    }
+}
+
+# ---------------------------------------------------------------- repos and issues
+
+function Get-MainRepos([string]$Root) {
+    @(Get-ChildItem -LiteralPath $Root -Directory | Where-Object {
+        Test-Path -LiteralPath (Join-Path $_.FullName '.git') -PathType Container
+    } | ForEach-Object { $_.FullName })
+}
+
+function Get-RepoInfo([string]$RepoPath) {
+    $url = (Invoke-Git $RepoPath @('remote', 'get-url', 'origin')).Out | Select-Object -First 1
+    $owner = $null; $name = $null
+    if ($url -match 'github\.com[:/]([^/]+)/(.+?)(\.git)?/?$') { $owner = $Matches[1]; $name = $Matches[2] }
+    $default = $null
+    $sym = Invoke-Git $RepoPath @('symbolic-ref', '--short', 'refs/remotes/origin/HEAD')
+    if ($sym.Code -eq 0 -and $sym.Out.Count) { $default = $sym.Out[0] }
+    else {
+        foreach ($cand in 'origin/main', 'origin/master') {
+            if ((Invoke-Git $RepoPath @('rev-parse', '--verify', '--quiet', $cand)).Code -eq 0) { $default = $cand; break }
+        }
+    }
+    return [pscustomobject]@{ path = $RepoPath; remote = $url; owner = $owner; name = $name; defaultRef = $default }
+}
+
+# Live claims are `claim/issue-N` branches on origin, pushed by agents on any machine.
+# Returns $null when origin can't be reached: callers must treat that as "unknown".
+function Get-Claims([string]$RepoPath) {
+    $r = Invoke-Git $RepoPath @('ls-remote', 'origin', 'refs/heads/claim/*')
+    if ($r.Code -ne 0) { return $null }
+    $claims = @{}
+    foreach ($l in $r.Out) {
+        if ($l -match '^([0-9a-f]+)\s+refs/heads/claim/issue-(\d+)$') { $claims[[int]$Matches[2]] = $Matches[1] }
+    }
+    return $claims
+}
+
+# One GraphQL call per repo. The query has no double quotes, because Windows
+# PowerShell 5.1 mangles embedded quotes in native-command arguments.
+function Get-IssueStates([string]$Owner, [string]$Name, [int[]]$Numbers) {
+    $states = @{}
+    $nums = @($Numbers | Where-Object { $_ } | Select-Object -Unique)
+    if (-not $Owner -or $nums.Count -eq 0) { return $states }
+    $fields = ($nums | ForEach-Object {
+        "n${_}: issueOrPullRequest(number: $_) { __typename ... on Issue { state title closedAt } ... on PullRequest { state title closedAt } }"
+    }) -join ' '
+    $q = 'query($o: String!, $n: String!) { repository(owner: $o, name: $n) { ' + $fields + ' } }'
+    $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    $raw = (& gh api graphql -f "query=$q" -f "o=$Owner" -f "n=$Name" 2>$null) -join "`n"
+    $ErrorActionPreference = $prev
+    if (-not $raw) { return $states }
+    try { $data = ConvertFrom-Json $raw } catch { return $states }
+    if (-not $data.data -or -not $data.data.repository) { return $states }
+    foreach ($n in $nums) {
+        $node = $data.data.repository."n$n"
+        if ($node) {
+            $states[[int]$n] = [ordered]@{
+                number   = [int]$n
+                type     = $node.__typename
+                state    = $node.state
+                title    = $node.title
+                closedAt = $node.closedAt
+                closed   = ($node.state -eq 'CLOSED' -or $node.state -eq 'MERGED')
+            }
+        }
+    }
+    return $states
+}
+
+function Get-Worktrees([string]$RepoPath) {
+    $r = Invoke-Git $RepoPath @('worktree', 'list', '--porcelain')
+    $all = New-Object System.Collections.ArrayList
+    $cur = $null
+    foreach ($l in @($r.Out) + @('')) {
+        if ($l -eq '') { if ($cur) { [void]$all.Add([pscustomobject]$cur); $cur = $null }; continue }
+        $parts = $l -split ' ', 2
+        $k = $parts[0]; $v = $(if ($parts.Count -gt 1) { $parts[1] } else { $null })
+        switch ($k) {
+            'worktree' { $cur = [ordered]@{ path = $v; head = $null; branch = $null; detached = $false; locked = $false; prunable = $false; bare = $false } }
+            'HEAD'     { $cur.head = $v }
+            'branch'   { $cur.branch = $v -replace '^refs/heads/', '' }
+            'detached' { $cur.detached = $true }
+            'locked'   { $cur.locked = $true }
+            'prunable' { $cur.prunable = $true }
+            'bare'     { $cur.bare = $true }
+        }
+    }
+    # The first entry is the main checkout.
+    return @($all | Select-Object -Skip 1)
+}
+
+function Get-WorktreeIssueNumber($Wt) {
+    if ($Wt.branch -and $Wt.branch -match '(?:^|/)issue-(\d+)$') { return [int]$Matches[1] }
+    if ((Split-Path -Leaf $Wt.path) -match '-(\d+)$') { return [int]$Matches[1] }
+    return $null
+}
+
+# Git facts about one worktree. Unmerged counts commits whose patch is not already in
+# origin's default branch (`git cherry`), plus any merge commits, which cherry skips.
+function Get-WorktreeGit($Wt, [string]$DefaultRef) {
+    $g = [ordered]@{
+        exists = (Test-Path -LiteralPath $Wt.path -PathType Container)
+        dirtyCount = $null; dirtySample = @()
+        aheadCount = $null; unmergedCount = $null; onDefault = $null
+        lastCommitAt = $null; lastIndexWriteAt = $null
+    }
+    if (-not $g.exists) { return $g }
+    $st = Invoke-Git $Wt.path @('status', '--porcelain', '--untracked-files=normal')
+    if ($st.Code -eq 0) { $g.dirtyCount = $st.Out.Count; $g.dirtySample = @($st.Out | Select-Object -First 6) }
+    if ($DefaultRef) {
+        $ahead = Invoke-Git $Wt.path @('rev-list', '--count', "$DefaultRef..HEAD")
+        if ($ahead.Code -eq 0) {
+            $g.aheadCount = [int]$ahead.Out[0]
+            if ($g.aheadCount -eq 0) { $g.unmergedCount = 0 }
+            else {
+                $cherry = Invoke-Git $Wt.path @('cherry', $DefaultRef, 'HEAD')
+                $merges = Invoke-Git $Wt.path @('rev-list', '--count', '--merges', "$DefaultRef..HEAD")
+                if ($cherry.Code -eq 0 -and $merges.Code -eq 0) {
+                    $g.unmergedCount = @($cherry.Out | Where-Object { $_ -like '+*' }).Count + [int]$merges.Out[0]
+                }
+            }
+        }
+        $g.onDefault = ((Invoke-Git $Wt.path @('merge-base', '--is-ancestor', 'HEAD', $DefaultRef)).Code -eq 0)
+    }
+    $lc = Invoke-Git $Wt.path @('log', '-1', '--format=%cI')
+    if ($lc.Code -eq 0 -and $lc.Out.Count) { $g.lastCommitAt = $lc.Out[0] }
+    $gd = Invoke-Git $Wt.path @('rev-parse', '--absolute-git-dir')
+    if ($gd.Code -eq 0 -and $gd.Out.Count) {
+        $idx = Join-Path $gd.Out[0] 'index'
+        if (Test-Path -LiteralPath $idx) { $g.lastIndexWriteAt = (Get-Item -LiteralPath $idx).LastWriteTime.ToString('o') }
+    }
+    return $g
+}
+
+# A session counts as living in a worktree when its cwd is inside it, or when the
+# worktree sits in that session's scratchpad (the path contains its session id).
+function Get-SessionsIn([string]$Path, $Sessions) {
+    $p = ConvertTo-NormPath $Path
+    @($Sessions | Where-Object { (Test-PathWithin $_.cwd $Path) -or ($_.sessionId -and $p.Contains($_.sessionId.ToLowerInvariant())) })
+}
+
+# The verdict rules. Order matters: anything that holds work or might be in use is
+# decided before the issue state is even looked at.
+function Get-WorktreeVerdict($E) {
+    if ($E.locked) { return @('keep', 'The worktree is locked.') }
+    if ($E.usedBy -and $E.usedBy.Count -gt 0) { return @('keep', "In use by $($E.usedBy -join ', ').") }
+    if ($E.liveSessions.Count -gt 0) {
+        $names = ($E.liveSessions | ForEach-Object { '"{0}" ({1})' -f $_.name, $_.status }) -join ', '
+        return @('keep', "A Claude session is open in it: $names.")
+    }
+    if ($null -eq $E.claimsKnown -or -not $E.claimsKnown) { return @('review', "Couldn't reach origin to check for claim branches.") }
+    if ($E.claim) { return @('keep', "Issue #$($E.issueNumber) has a live claim (claim/issue-$($E.issueNumber)).") }
+    if ($E.prunable -or -not $E.git.exists) { return @('safe', 'The directory is gone; only its worktree record is left to prune.') }
+    if ($null -eq $E.issueNumber) { return @('keep', 'Not tied to an issue (no issue-N branch or -N suffix).') }
+    if (-not $E.issue) { return @('review', "Couldn't read the state of #$($E.issueNumber).") }
+    if (-not $E.issue.closed) { return @('keep', "Issue #$($E.issueNumber) is $($E.issue.state.ToLower()).") }
+    if ($null -eq $E.git.dirtyCount) { return @('review', "Couldn't read git status.") }
+    if ($null -eq $E.git.unmergedCount) { return @('review', "Couldn't compare with $($E.defaultRef).") }
+    if ($E.git.dirtyCount -gt 0) { return @('review', "$($E.git.dirtyCount) uncommitted file(s).") }
+    if ($E.git.unmergedCount -gt 0) { return @('review', "$($E.git.unmergedCount) commit(s) not in $($E.defaultRef).") }
+    return @('safe', "#$($E.issueNumber) is closed; clean, nothing unmerged, no claim, no session.")
+}
+
+# ---------------------------------------------------------------- caches
+
+function Get-LastWrite([string]$Dir) {
+    $latest = (Get-Item -LiteralPath $Dir).LastWriteTime
+    foreach ($c in @(Get-ChildItem -LiteralPath $Dir -Force -ErrorAction SilentlyContinue)) {
+        if ($c.LastWriteTime -gt $latest) { $latest = $c.LastWriteTime }
+        if ($c.PSIsContainer) {
+            foreach ($cc in @(Get-ChildItem -LiteralPath $c.FullName -Force -ErrorAction SilentlyContinue)) {
+                if ($cc.LastWriteTime -gt $latest) { $latest = $cc.LastWriteTime }
+            }
+        }
+    }
+    return $latest
+}
+
+# A cache is in use when a running process (cargo, rustc, rust-analyzer...) names it
+# on its command line.
+function Get-ProcessesUsing($Table, [string]$Dir) {
+    $pattern = [regex]::Escape((ConvertTo-NormPath $Dir)) + '(?=$|[/"''\s;,])'
+    @($Table.All | Where-Object {
+        -not $Table.Self.ContainsKey([int]$_.ProcessId) -and $_.CommandLine -and
+        [regex]::IsMatch((ConvertTo-NormPath $_.CommandLine), $pattern)
+    } |
+        ForEach-Object { '{0} ({1})' -f $_.Name, $_.ProcessId })
+}
+
+function Get-CacheVerdict($E) {
+    if ($E.usedBy.Count -gt 0) { return @('keep', "In use by $($E.usedBy -join ', ').") }
+    if ($E.hoursSinceWrite -lt 24) { return @('review', ('Written {0:N0} h ago; it may still be in use.' -f $E.hoursSinceWrite)) }
+    return @('safe', ('A rebuildable cargo cache, last written {0:N0} days ago.' -f ($E.hoursSinceWrite / 24)))
+}
+
+# ---------------------------------------------------------------- plan helpers
+
+function Get-PlanHash($Items) {
+    $basis = ($Items | ForEach-Object { '{0}|{1}|{2}' -f $_.id, $_.verdict, $_.reason }) -join "`n"
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $bytes = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($basis))
+    return 'sha256:' + (($bytes | ForEach-Object { $_.ToString('x2') }) -join '')
+}
+
+function Format-Bytes($Bytes) {
+    if ($null -eq $Bytes) { return '?' }
+    if ($Bytes -ge 1GB) { return '{0:N1} GB' -f ($Bytes / 1GB) }
+    if ($Bytes -ge 1MB) { return '{0:N0} MB' -f ($Bytes / 1MB) }
+    return '{0:N0} KB' -f ($Bytes / 1KB)
+}

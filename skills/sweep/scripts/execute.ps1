@@ -1,0 +1,262 @@
+<#
+.SYNOPSIS
+  Sweep executor: removes only `safe` items from a SweepPlan, after re-checking each
+  one against live state.
+
+.DESCRIPTION
+  An item runs only if the plan marked it safe, its action isn't manual, and a fresh
+  check right now still says safe with the same HEAD. Worktrees go through
+  `git worktree remove` (never --force, never rm -rf) and `git worktree prune`.
+  Cargo caches, and the git-ignored target/ inside a worktree being removed, are
+  deleted in parallel. Desktop sessions are never touched; they're listed for the
+  user to close. It never runs `claude purge`.
+
+.EXAMPLE
+  powershell -NoProfile -ExecutionPolicy Bypass -File execute.ps1 -Plan plan.json -AllSafe -Report report.json
+  powershell -NoProfile -ExecutionPolicy Bypass -File execute.ps1 -Plan plan.json -Ids 'cache:c:/users/chris/dev/target-45' -DryRun
+#>
+param(
+    [Parameter(Mandatory = $true)][string]$Plan,
+    [string[]]$Ids,
+    [switch]$AllSafe,
+    [string]$Report,
+    [switch]$DryRun,
+    [int]$Throttle = 6
+)
+
+. (Join-Path $PSScriptRoot 'lib.ps1')
+$clock = [Diagnostics.Stopwatch]::StartNew()
+$startedAt = (Get-Date).ToString('o')
+$planObj = Get-Content -LiteralPath $Plan -Raw | ConvertFrom-Json
+if (-not $AllSafe -and -not $Ids) { throw 'Pass -AllSafe or -Ids.' }
+$all = @($planObj.items | ForEach-Object { $_ })
+function Say([string]$m, [string]$c = 'Gray') { Write-Host $m -ForegroundColor $c }
+
+
+# `-File` passes `-Ids a,b` as one string, so split on commas too.
+$Ids = @($Ids | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+$wanted = @($(if ($AllSafe) { $all | Where-Object { $_.verdict -eq 'safe' } } else { $all | Where-Object { $Ids -contains $_.id } }))
+if (-not $AllSafe) {
+    foreach ($id in $Ids) { if (-not ($all | Where-Object { $_.id -eq $id })) { Say "  ! not in the plan: $id" 'Red' } }
+}
+
+$results = New-Object System.Collections.ArrayList
+function Add-Result($Item, [string]$Outcome, [string]$Reason, [int64]$Ms = 0) {
+    [void]$results.Add([ordered]@{
+        id = $Item.id; kind = $Item.kind; label = $Item.label; path = $Item.path
+        outcome = $Outcome; reason = $Reason; sizeBytes = $Item.sizeBytes; ramBytes = $Item.ramBytes; ms = $Ms
+    })
+}
+
+# ---------------------------------------------------------------- phase 1: re-check
+
+$diskBefore = Get-DiskInfo $planObj.root
+$table = Get-ProcessTable
+$sessions = @(Get-ClaudeSessions $table)
+$repoCache = @{}; $claimCache = @{}; $issueCache = @{}; $wtCache = @{}
+
+function Get-Fresh([string]$RepoPath) {
+    $k = ConvertTo-NormPath $RepoPath
+    if (-not $repoCache.ContainsKey($k)) {
+        $info = Get-RepoInfo $RepoPath
+        if ($info.defaultRef -and -not $DryRun) {
+            [void](Invoke-Git $RepoPath @('fetch', '--quiet', 'origin', ($info.defaultRef -replace '^origin/', '')))
+        }
+        $repoCache[$k] = $info
+        $claimCache[$k] = Get-Claims $RepoPath
+        $wtCache[$k] = @(Get-Worktrees $RepoPath)
+    }
+    return $k
+}
+
+# Re-derives a worktree's verdict from live state. Returns $null when it is still safe,
+# or the reason it no longer is.
+function Test-WorktreeStillSafe($Item, [switch]$Quick) {
+    $ev = $Item.evidence
+    $k = Get-Fresh $ev.repoPath
+    if ($Quick) {
+        $claimCache[$k] = Get-Claims $ev.repoPath
+        $wtCache[$k] = @(Get-Worktrees $ev.repoPath)
+        $script:sessions = @(Get-ClaudeSessions (Get-ProcessTable))
+    }
+    $wt = $wtCache[$k] | Where-Object { (ConvertTo-NormPath $_.path) -eq (ConvertTo-NormPath $Item.path) } | Select-Object -First 1
+    if (-not $wt) { return 'It is no longer a worktree of its repo.' }
+    $info = $repoCache[$k]
+    $git = Get-WorktreeGit $wt $info.defaultRef
+    $n = Get-WorktreeIssueNumber $wt
+    if (-not $issueCache.ContainsKey("$k#$n") -and $n) {
+        $st = Get-IssueStates $info.owner $info.name @($n)
+        $issueCache["$k#$n"] = $(if ($st.ContainsKey($n)) { $st[$n] } else { $null })
+    }
+    $claims = $claimCache[$k]
+    $e = [pscustomobject]@{
+        locked = $wt.locked; prunable = $wt.prunable; git = $git; issueNumber = $n; issue = $issueCache["$k#$n"]
+        claimsKnown = ($null -ne $claims); claim = $(if ($claims -and $n -and $claims.ContainsKey($n)) { $claims[$n] } else { $null })
+        liveSessions = @(Get-SessionsIn $wt.path $script:sessions); defaultRef = $info.defaultRef
+        usedBy = @(Get-ProcessesUsing (Get-ProcessTable) $wt.path)
+    }
+    $vr = Get-WorktreeVerdict $e
+    if ($vr[0] -ne 'safe') { return "Now $($vr[0]): $($vr[1])" }
+    if ($Item.kind -eq 'worktree' -and $git.exists -and $wt.head -ne $ev.head) { return "HEAD moved since the plan ($($ev.head.Substring(0,8)) -> $($wt.head.Substring(0,8)))." }
+    return $null
+}
+
+function Test-CacheStillSafe($Item) {
+    $p = $Item.path
+    if ((ConvertTo-NormPath (Split-Path -Parent $p)) -ne (ConvertTo-NormPath $planObj.root) -or (Split-Path -Leaf $p) -notlike 'target-*') {
+        return 'Not a target-* folder directly under the root; refusing.'
+    }
+    if (-not (Test-Path -LiteralPath $p -PathType Container)) { return 'Already gone.' }
+    $e = [pscustomobject]@{ usedBy = @(Get-ProcessesUsing $table $p); hoursSinceWrite = ((Get-Date) - (Get-LastWrite $p)).TotalHours }
+    $vr = Get-CacheVerdict $e
+    if ($vr[0] -ne 'safe') { return "Now $($vr[0]): $($vr[1])" }
+    return $null
+}
+
+function Test-SessionStillSafe($Item) {
+    $s = $sessions | Where-Object { $_.sessionId -eq $Item.evidence.sessionId } | Select-Object -First 1
+    if (-not $s) { return 'The session has already ended.' }
+    if ($s.status -ne 'idle') { return "The session is $($s.status) now." }
+    if ($s.kind -eq 'interactive') { return 'A desktop session; close it in the Claude app.' }
+    return $null
+}
+
+Say ("SWEEP {0} - re-checking {1} item(s) against live state" -f $(if ($DryRun) { '(dry run)' } else { '' }), $wanted.Count) 'Cyan'
+$approved = New-Object System.Collections.ArrayList
+foreach ($i in $wanted) {
+    if ($i.verdict -ne 'safe') { Add-Result $i 'refused' "The plan marked it $($i.verdict): $($i.reason)"; continue }
+    if ($i.action.manual) { Add-Result $i 'manual' $i.action.note; continue }
+    $why = $(switch ($i.kind) {
+        'worktree'    { Test-WorktreeStillSafe $i }
+        'cargo-cache' { Test-CacheStillSafe $i }
+        'session'     { Test-SessionStillSafe $i }
+        default       { "Sweep doesn't execute $($i.kind) items." }
+    })
+    if ($why) { Add-Result $i 'skipped' $why; Say "  skip  $($i.label): $why" 'Yellow' }
+    else { [void]$approved.Add($i) }
+}
+Say ("  {0} still safe, {1} manual, {2} dropped" -f $approved.Count, @($results | Where-Object { $_.outcome -eq 'manual' }).Count, @($results | Where-Object { $_.outcome -ne 'manual' }).Count)
+
+if ($DryRun) {
+    foreach ($i in $approved) { Add-Result $i 'would-run' (($i.action.command | ForEach-Object { if ($_ -match '\s') { "'$_'" } else { $_ } }) -join ' ') }
+}
+else {
+    # ------------------------------------------------------------ phase 2: caches in parallel
+
+    $toDelete = New-Object System.Collections.ArrayList
+    foreach ($i in $approved) {
+        if ($i.kind -eq 'cargo-cache') { [void]$toDelete.Add($i.path) }
+        elseif ($i.kind -eq 'worktree' -and $i.action.type -eq 'worktree-remove') {
+            $t = Join-Path $i.path 'target'
+            if ((Test-Path -LiteralPath $t -PathType Container) -and (Invoke-Git $i.path @('check-ignore', '-q', 'target')).Code -eq 0) { [void]$toDelete.Add($t) }
+        }
+    }
+    Say ("  deleting {0} build cache folder(s), {1} at a time" -f $toDelete.Count, $Throttle)
+    $empty = Join-Path ([IO.Path]::GetTempPath()) ('sweep-empty-' + [guid]::NewGuid().ToString('N'))
+    [void](New-Item -ItemType Directory -Path $empty)
+    $pool = [runspacefactory]::CreateRunspacePool(1, $Throttle); $pool.Open()
+    $remover = {
+        param($dir, $empty)
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        & cmd.exe /c rd /s /q "$dir" 2>$null | Out-Null
+        if (Test-Path -LiteralPath $dir) {
+            # rd gives up on paths past MAX_PATH; robocopy /MIR against an empty folder doesn't.
+            & robocopy.exe $empty $dir /MIR /NFL /NDL /NJH /NJS /NP /R:0 /W:0 2>$null | Out-Null
+            & cmd.exe /c rd /s /q "$dir" 2>$null | Out-Null
+        }
+        [pscustomobject]@{ Path = $dir; Gone = -not (Test-Path -LiteralPath $dir); Ms = $sw.ElapsedMilliseconds }
+    }
+    $jobs = foreach ($d in $toDelete) {
+        $ps = [powershell]::Create(); $ps.RunspacePool = $pool
+        [void]$ps.AddScript($remover).AddArgument($d).AddArgument($empty)
+        [pscustomobject]@{ PS = $ps; H = $ps.BeginInvoke(); Path = $d }
+    }
+    $deleted = @{}
+    foreach ($j in @($jobs)) {
+        $r = @($j.PS.EndInvoke($j.H)) | Select-Object -First 1
+        $j.PS.Dispose()
+        $deleted[(ConvertTo-NormPath $j.Path)] = $r
+        Say ("    {0} {1} ({2:N0} s)" -f $(if ($r.Gone) { 'gone' } else { 'LEFT' }), $j.Path, ($r.Ms / 1000)) $(if ($r.Gone) { 'DarkGray' } else { 'Red' })
+    }
+    $pool.Close()
+    Remove-Item -LiteralPath $empty -Force
+
+    foreach ($i in @($approved | Where-Object { $_.kind -eq 'cargo-cache' })) {
+        $r = $deleted[(ConvertTo-NormPath $i.path)]
+        if ($r.Gone) { Add-Result $i 'done' 'Deleted.' $r.Ms } else { Add-Result $i 'failed' 'Some files could not be deleted (in use?).' $r.Ms }
+    }
+
+    # ------------------------------------------------------------ phase 3: worktrees, one at a time
+
+    $touched = @{}
+    foreach ($i in @($approved | Where-Object { $_.kind -eq 'worktree' })) {
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        $why = Test-WorktreeStillSafe $i -Quick
+        if ($why) { Add-Result $i 'skipped' $why $sw.ElapsedMilliseconds; Say "  skip  $($i.label): $why" 'Yellow'; continue }
+        $repoPath = $i.evidence.repoPath
+        $touched[(ConvertTo-NormPath $repoPath)] = $repoPath
+        if ($i.action.type -eq 'worktree-prune') { Add-Result $i 'done' 'Pruned.' $sw.ElapsedMilliseconds; continue }
+        $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+        $msg = (& git -C $repoPath worktree remove $i.path 2>&1 | ForEach-Object { "$_" }) -join ' '
+        $code = $LASTEXITCODE
+        $ErrorActionPreference = $prev
+        if ($code -eq 0 -and -not (Test-Path -LiteralPath $i.path)) { Add-Result $i 'done' 'git worktree remove' $sw.ElapsedMilliseconds; Say "  removed $($i.label)" 'Green' }
+        else { Add-Result $i 'failed' "git worktree remove: $msg" $sw.ElapsedMilliseconds; Say "  FAILED  $($i.label): $msg" 'Red' }
+    }
+    foreach ($rp in $touched.Values) { [void](Invoke-Git $rp @('worktree', 'prune')) }
+
+    # ------------------------------------------------------------ phase 4: background sessions
+
+    foreach ($i in @($approved | Where-Object { $_.kind -eq 'session' })) {
+        $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+        $msg = (& claude stop $i.evidence.sessionId 2>&1 | ForEach-Object { "$_" }) -join ' '
+        $code = $LASTEXITCODE
+        $ErrorActionPreference = $prev
+        if ($code -eq 0) { Add-Result $i 'done' 'claude stop' } else { Add-Result $i 'failed' "claude stop: $msg" }
+    }
+}
+
+# ---------------------------------------------------------------- report
+
+$diskAfter = Get-DiskInfo $planObj.root
+$done = @($results | Where-Object { $_.outcome -eq 'done' })
+$desktop = @($all | Where-Object { $_.kind -eq 'session' -and $_.verdict -eq 'safe' -and $_.action.manual })
+$reportObj = [ordered]@{
+    schema = 'signal.sweep.report/1'
+    planHash = $planObj.planHash
+    planGeneratedAt = $planObj.generatedAt
+    startedAt = $startedAt
+    finishedAt = (Get-Date).ToString('o')
+    durationMs = $clock.ElapsedMilliseconds
+    dryRun = [bool]$DryRun
+    disk = [ordered]@{ before = $diskBefore; after = $diskAfter }
+    freedBytes = [int64]($diskAfter.freeBytes - $diskBefore.freeBytes)
+    plannedBytes = [int64](($done | ForEach-Object { $_.sizeBytes } | Where-Object { $_ } | Measure-Object -Sum).Sum)
+    ramFreedBytes = [int64](($done | ForEach-Object { $_.ramBytes } | Where-Object { $_ } | Measure-Object -Sum).Sum)
+    counts = [ordered]@{
+        done = $done.Count
+        skipped = @($results | Where-Object { $_.outcome -eq 'skipped' }).Count
+        failed = @($results | Where-Object { $_.outcome -eq 'failed' }).Count
+        refused = @($results | Where-Object { $_.outcome -eq 'refused' }).Count
+        manual = @($results | Where-Object { $_.outcome -eq 'manual' }).Count
+        wouldRun = @($results | Where-Object { $_.outcome -eq 'would-run' }).Count
+    }
+    results = @($results)
+    closeInApp = @($desktop | ForEach-Object { [ordered]@{ sessionId = $_.evidence.sessionId; name = $_.label; ramBytes = $_.ramBytes; reason = $_.reason } })
+}
+$text = ConvertTo-Json -InputObject $reportObj -Depth 10
+if ($Report) { [IO.File]::WriteAllText($Report, $text, (New-Object System.Text.UTF8Encoding $false)) }
+
+Say ''
+if ($DryRun) {
+    Say ("  would run {0} ({1}), skipped {2}, refused {3}  |  {4:N0} s" -f $reportObj.counts.wouldRun, (Format-Bytes (($results | Where-Object { $_.outcome -eq 'would-run' } | ForEach-Object { $_.sizeBytes } | Where-Object { $_ } | Measure-Object -Sum).Sum)), $reportObj.counts.skipped, $reportObj.counts.refused, ($clock.ElapsedMilliseconds / 1000)) 'Cyan'
+} else {
+    Say ("  done {0}, skipped {1}, failed {2}, refused {3}  |  {4:N0} s" -f $reportObj.counts.done, $reportObj.counts.skipped, $reportObj.counts.failed, $reportObj.counts.refused, ($clock.ElapsedMilliseconds / 1000)) 'Cyan'
+    $sign = $(if ($reportObj.freedBytes -lt 0) { '-' } else { '+' })
+    Say ("  free on {0} {1} -> {2}  ({3}{4})" -f $diskAfter.drive, (Format-Bytes $diskBefore.freeBytes), (Format-Bytes $diskAfter.freeBytes), $sign, (Format-Bytes ([math]::Abs($reportObj.freedBytes)))) 'Green'
+}
+if ($desktop.Count) {
+    Say ("  close these {0} desktop session(s) in the Claude app ({1} RAM):" -f $desktop.Count, (Format-Bytes (($desktop | ForEach-Object { $_.ramBytes } | Measure-Object -Sum).Sum)))
+    foreach ($d in $desktop) { Say "    - $($d.label)" }
+}
+if ($Report) { Say "  report: $Report" }
