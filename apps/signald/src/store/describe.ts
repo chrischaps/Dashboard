@@ -51,5 +51,16 @@ export function describe(e: SignalEvent): Description {
       return { projectId: null, ref: e.sessionId, summary: `session ${e.sessionId} ended` };
     case 'note.added':
       return { projectId: e.note.projectId, ref: e.note.path, summary: `note: ${e.note.title}` };
+    // GitHub (#7)
+    case 'ci.runs': {
+      const latest = e.runs[0];
+      return {
+        projectId: e.projectId,
+        ref: latest?.url ?? e.projectId,
+        summary: latest
+          ? `CI ${latest.workflow} #${latest.runNumber} · ${latest.conclusion ?? latest.status}`
+          : 'no CI runs',
+      };
+    }
   }
 }

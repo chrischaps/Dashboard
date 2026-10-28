@@ -111,6 +111,31 @@ export const MIGRATIONS: readonly string[] = [
     payload     TEXT NOT NULL
   );
   `,
+
+  // >>> PLACEHOLDER for migration 2, which #6 (git collector) owns. It's a no-op here only so
+  // that #7's migration lands at version 3. When #6 and #7 are both in, replace this entry with
+  // #6's real migration 2. Never ship a database that has applied this placeholder. <<<
+  /* 2 */ `-- placeholder for #6 (git)`,
+
+  // Migration 3 (#7, GitHub collector): when an issue closed, for Landed today, and each
+  // project's latest CI runs on its default branch.
+  /* 3 */ `
+  ALTER TABLE issue ADD COLUMN closed_at TEXT;
+
+  CREATE TABLE ci_run (
+    project_id  TEXT NOT NULL,
+    id          INTEGER NOT NULL,
+    workflow    TEXT NOT NULL,
+    run_number  INTEGER NOT NULL,
+    status      TEXT NOT NULL,
+    conclusion  TEXT,
+    sha         TEXT NOT NULL,
+    url         TEXT NOT NULL,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    PRIMARY KEY (project_id, id)
+  );
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;
