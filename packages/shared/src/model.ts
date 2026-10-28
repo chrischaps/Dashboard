@@ -57,6 +57,8 @@ export interface Issue {
   claimedAt: string | null;
   /** When GitHub closed it, for Landed today (#7). Absent while it's open. */
   closedAt?: string | null;
+  /** When it was opened on GitHub, so Needs you (#12) can put the oldest first. */
+  createdAt?: string;
 }
 
 export type SessionStatus = 'working' | 'waiting' | 'idle' | 'done' | 'failed';

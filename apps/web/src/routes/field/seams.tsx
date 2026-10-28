@@ -1,4 +1,5 @@
 import type { ComponentType } from 'react';
+import { NeedsYou } from './NeedsYou';
 
 // The two places later M1 work plugs into the Field without touching its layout.
 
@@ -17,4 +18,6 @@ export function PaneTraces(props: { projectId: string }) {
  * #12 adds `{ key: 'needs-you', Pane: NeedsYou }`. Each renders a full-width `<Pane>` (no
  * `size`). While the list is empty the column isn't drawn and the Field takes the full width.
  */
-export const FIELD_SIDE: { key: string; Pane: ComponentType }[] = [];
+export const FIELD_SIDE: { key: string; Pane: ComponentType }[] = [
+  { key: 'needs-you', Pane: NeedsYou },
+];

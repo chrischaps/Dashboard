@@ -6,6 +6,7 @@ import { layoutField, pinFor, type Pin, type Rect } from './field/layout';
 import { fieldProjects, PANE_PX, type FieldProject } from './field/model';
 import { loadPins, loadView, savePins, saveView, type FieldView } from './field/prefs';
 import { ProjectPane } from './field/ProjectPane';
+import { needsYou } from './field/needs';
 import { FIELD_SIDE } from './field/seams';
 import './Field.css';
 
@@ -73,7 +74,8 @@ export function Field() {
       sessions: sessions.length,
       working: sessions.filter((s) => s.status === 'working').length,
       claims: issues.filter((i) => i.claimedBy).length,
-      needs: issues.filter((i) => i.labels.includes('needs-decision')).length,
+      // The same selector as the Needs you pane, so the header and the pane always agree.
+      needs: needsYou(state).length,
     };
   }, [state]);
 
