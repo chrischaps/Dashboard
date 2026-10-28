@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useSignal } from '../../store/signal';
 import { Pane } from '../../ui/Pane';
 import { Button, Chip } from '../../ui/primitives';
-import { openIssueFocus } from './issue-focus';
+import { useOpenIssueFocus } from './issue-focus';
 import { needsYou, waited, type Decision } from './needs';
 import './NeedsYou.css';
 
@@ -18,6 +18,7 @@ export function NeedsYou() {
   const [now, setNow] = useState(() => Date.now());
   const [all, setAll] = useState(false);
   const decisions = useMemo(() => needsYou(state, now), [state, now]);
+  const openIssueFocus = useOpenIssueFocus();
 
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now()), 60_000);
@@ -54,7 +55,6 @@ export function NeedsYou() {
             <Button
               variant="attention"
               className="needs-decide"
-              disabled={!lead.href}
               onClick={() => openIssueFocus(lead)}
             >
               Decide
@@ -74,12 +74,12 @@ export function NeedsYou() {
 }
 
 function Row({ decision: d, oldest }: { decision: Decision; oldest: number }) {
+  const openIssueFocus = useOpenIssueFocus();
   return (
     <li>
       <button
         type="button"
         className="needs-row"
-        disabled={!d.href}
         onClick={() => openIssueFocus(d)}
         aria-label={`Decide ${d.projectName} #${d.issue.n}: ${d.issue.title}, waiting ${waited(d.days)}`}
       >

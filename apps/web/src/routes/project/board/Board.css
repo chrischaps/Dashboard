@@ -1,0 +1,128 @@
+/* The Board tab (#14, mock-up D-Project): four lanes, Working · Claimed · Landed today · Decide. */
+
+.board {
+  --board-live: var(--live);
+  --board-signal: var(--signal);
+  --board-landed: var(--muted);
+  --board-attention: var(--attention);
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 18px;
+  align-items: start;
+}
+
+@media (max-width: 1100px) {
+  .board {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .board {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* The lane's own color on its title rule and count, so each lane reads at a glance. */
+.board-lane .pane-number,
+.board-lane .pane-title {
+  color: var(--lane);
+}
+.board-lane[data-tone='signal'] .pane-title {
+  color: var(--ice);
+}
+
+.board-cards {
+  list-style: none;
+  margin: 0;
+  padding: 6px 0 0;
+  border-top: 1px solid var(--edge-faint);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.board-empty {
+  padding-top: 6px;
+  border-top: 1px solid var(--edge-faint);
+}
+
+.board-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-left: 2px solid var(--lane);
+  background: var(--glass-tint);
+  color: var(--text);
+  text-decoration: none;
+  font-size: var(--fs-small);
+  line-height: 1.4;
+  transition:
+    background 160ms var(--ease),
+    transform 160ms var(--ease);
+}
+
+a.board-card-body:hover,
+a.board-card-body:focus-visible {
+  background: rgb(92 225 255 / 0.1);
+  color: var(--bright);
+  transform: translateX(2px);
+}
+
+a.board-card-body:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 0;
+}
+
+.board-card[data-tone='landed'] .board-card-body {
+  color: var(--text-soft);
+}
+
+.board-card-head {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  min-width: 0;
+}
+
+.board-n {
+  color: var(--lane);
+  font-variant-numeric: tabular-nums;
+  flex: none;
+}
+.board-card[data-tone='landed'] .board-n {
+  color: var(--muted);
+}
+.board-card[data-tone='attention'] .board-n {
+  color: var(--attention-ink);
+}
+
+.board-card-title {
+  min-width: 0;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
+
+.board-card-note {
+  font-size: var(--fs-label);
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+
+.board-here {
+  color: var(--live);
+}
+
+.board-elsewhere {
+  color: var(--ice);
+}
+
+/* A session that isn't working steps back a little, so the busy ones lead the lane. */
+.board-card[data-quiet] .board-card-body {
+  color: var(--text-soft);
+  border-left-color: rgb(182 255 92 / 0.45);
+}

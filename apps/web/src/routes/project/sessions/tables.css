@@ -1,0 +1,118 @@
+/* The Sessions, Worktrees and CI tabs (#16): Glass tables, after mock-up D-Project. */
+
+.ptable-wrap {
+  overflow-x: auto;
+  margin: 0 -4px;
+}
+
+.ptable {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-body);
+  font-variant-numeric: tabular-nums;
+}
+
+.ptable th {
+  font-weight: 400;
+  text-align: left;
+  font-size: var(--fs-label);
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
+  color: var(--muted);
+  padding: 8px 10px;
+  border-bottom: 1px solid rgb(92 225 255 / 0.25);
+  white-space: nowrap;
+}
+
+.ptable td {
+  padding: 10px;
+  border-bottom: 1px solid rgb(92 225 255 / 0.1);
+  vertical-align: top;
+  color: var(--text);
+}
+
+.ptable tr:hover td {
+  background: rgb(92 225 255 / 0.04);
+}
+
+/* Work that exists only here, or a failed run: an amber wash, as the mock-up's hot rows. */
+.ptable tr[data-flag='dirty'] td {
+  background: rgb(255 159 67 / 0.1);
+}
+.ptable tr[data-flag='dirty'] td:first-child {
+  box-shadow: inset 2px 0 0 var(--attention);
+}
+.ptable tr[data-flag='unmerged'] td:first-child {
+  box-shadow: inset 2px 0 0 var(--signal);
+}
+.ptable tr[data-flag='stale'] td {
+  color: var(--text-soft);
+}
+
+.ptable-main {
+  color: var(--ice);
+  min-width: 14ch;
+}
+
+.ptable-num {
+  white-space: nowrap;
+}
+
+.ptable-path {
+  white-space: nowrap;
+}
+
+.ptable a {
+  color: var(--signal);
+  text-decoration: none;
+}
+.ptable a:hover,
+.ptable a:focus-visible {
+  color: var(--ice);
+  text-decoration: underline;
+}
+
+.ptable-more {
+  align-self: flex-start;
+  color: var(--signal);
+  text-decoration: none;
+}
+
+/* A second line under a cell's main text: "main checkout", "● 1 session". */
+.pnote {
+  display: block;
+  margin-top: 3px;
+  font-size: var(--fs-label);
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+.pnote[data-tone='live'] {
+  color: var(--live);
+}
+
+.pstate {
+  white-space: nowrap;
+}
+.pstate[data-tone='live'] {
+  color: var(--live);
+}
+.pstate[data-tone='attention'] {
+  color: var(--attention-ink);
+}
+.pstate[data-tone='signal'] {
+  color: var(--signal);
+}
+.pstate[data-tone='muted'] {
+  color: var(--muted);
+}
+
+.pissue {
+  display: inline-flex;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.pempty {
+  color: var(--text-soft);
+  padding: 8px 0;
+}
