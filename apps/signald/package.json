@@ -12,7 +12,8 @@
     "test": "vitest run",
     "repaint": "node --import tsx scripts/repaint.ts",
     "registry": "node --import tsx scripts/registry.ts",
-    "git": "node --import tsx scripts/git.ts"
+    "git": "node --import tsx scripts/git.ts",
+    "claims": "node --import tsx scripts/claims.ts"
   },
   "dependencies": {
     "@hono/node-server": "^2.1.5",
