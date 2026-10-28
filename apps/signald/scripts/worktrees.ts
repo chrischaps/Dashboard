@@ -107,6 +107,8 @@ const throttled = await walkingPass('walking, throttled (default)', 2);
 const unthrottled = process.argv.includes('--unthrottled')
   ? await walkingPass('walking, no naps', 0)
   : null;
+// Idle once more at the end, so warm-up in the first pass doesn't flatter the walking ones.
+const idleAgain = await pass('disk worker idle, again', () => false);
 
 await stopGit();
 store.close();
@@ -120,7 +122,9 @@ const stats = (xs: number[]) => {
     max: s.at(-1)!,
   };
 };
-const passes = [idle, throttled.result, unthrottled?.result].filter((p): p is Pass => !!p);
+const passes = [idle, throttled.result, unthrottled?.result, idleAgain].filter(
+  (p): p is Pass => !!p,
+);
 for (const p of passes) {
   const t = stats(p.times);
   console.log(
