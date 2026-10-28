@@ -1,0 +1,187 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { KeyboardEvent, MouseEvent } from 'react';
+import { useNavigate, useSearchParams } from 'react-router';
+import { useSignal } from '../../store/signal';
+import { Pane } from '../../ui/Pane';
+import { age, ciLabel } from '../field/model';
+import { projectHeader, tabCounts } from './model';
+import { ISSUE_PARAM, parseIssueParam, projectPath, type ProjectTabKey } from './route';
+import { IssueFocusSlot, PROJECT_TABS } from './seams';
+
+/**
+ * One project, pulled forward (DESIGN.md §4, mock-up `D-Project`): the header (name, branch,
+ * CI, last commit, worktrees), the tab bar, then the tab's body from `PROJECT_TABS`. Issue
+ * focus sits over all of it while `?issue=N` is set.
+ */
+export function ProjectShell({
+  projectId,
+  tab,
+  onClose,
+  closing,
+}: {
+  projectId: string;
+  tab: ProjectTabKey;
+  onClose: () => void;
+  closing: boolean;
+}) {
+  const navigate = useNavigate();
+  const state = useSignal((s) => s.state);
+  const link = useSignal((s) => s.link);
+  const [now] = useState(() => Date.now());
+  const head = useMemo(() => projectHeader(state, projectId, now), [state, projectId, now]);
+  const counts = useMemo(() => tabCounts(state, projectId), [state, projectId]);
+  const [params, setParams] = useSearchParams();
+  const issue = parseIssueParam(params.get(ISSUE_PARAM));
+  const tabs = useRef<HTMLDivElement>(null);
+
+  const closeIssue = () =>
+    setParams(
+      (p) => {
+        p.delete(ISSUE_PARAM);
+        return p;
+      },
+      { replace: true },
+    );
+
+  // Esc steps back one layer: Issue focus first, then the shell itself.
+  useEffect(() => {
+    if (closing) return;
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented || isTyping(e.target)) return;
+      e.preventDefault();
+      if (issue !== null) closeIssue();
+      else onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+
+  // Land on the open tab, so the arrow keys work straight away.
+  useEffect(() => {
+    tabs.current
+      ?.querySelector<HTMLElement>('[aria-selected="true"]')
+      ?.focus({ preventScroll: true });
+    // Only when the shell (or its project) opens, not on every tab change.
+  }, [projectId]);
+
+  const go = (key: ProjectTabKey) => void navigate(projectPath(projectId, key), { replace: true });
+
+  // Tabs: ← → (and Home / End) move and select; Tab leaves the bar for the body.
+  const onTabKey = (e: KeyboardEvent<HTMLDivElement>) => {
+    const i = PROJECT_TABS.findIndex((t) => t.key === tab);
+    const n = PROJECT_TABS.length;
+    const to =
+      e.key === 'ArrowRight'
+        ? (i + 1) % n
+        : e.key === 'ArrowLeft'
+          ? (i - 1 + n) % n
+          : e.key === 'Home'
+            ? 0
+            : e.key === 'End'
+              ? n - 1
+              : -1;
+    if (to < 0) return;
+    e.preventDefault();
+    const next = PROJECT_TABS[to]!;
+    go(next.key);
+    tabs.current?.querySelector<HTMLElement>(`#pshell-tab-${next.key}`)?.focus();
+  };
+
+  const toField = (e: MouseEvent) => {
+    if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    onClose();
+  };
+
+  const ci = head && ciLabel(head.ci);
+  const current = PROJECT_TABS.find((t) => t.key === tab) ?? PROJECT_TABS[0]!;
+  const Body = current.Tab;
+
+  return (
+    <div className="pshell">
+      <header className="pshell-head">
+        <a href="/" className="wordmark pshell-home" onClick={toField}>
+          SIGNAL
+        </a>
+        <span className="pshell-slash" aria-hidden="true">
+          /
+        </span>
+        <h1 className="pshell-name">{head?.name ?? projectId}</h1>
+        {head && (
+          <span className="label pshell-meta">
+            {[
+              head.branch,
+              ci?.text,
+              head.touchedAt && `last touch ${age(head.days)}`,
+              `${head.worktrees} ${head.worktrees === 1 ? 'worktree' : 'worktrees'}`,
+            ]
+              .filter(Boolean)
+              .join(' · ')}
+          </span>
+        )}
+        <span className="pshell-gap" />
+        {head && head.needs > 0 && <span className="pshell-needs">◆ {head.needs} need you</span>}
+        {head?.href && (
+          <a className="label pshell-out" href={head.href} target="_blank" rel="noreferrer">
+            github ↗
+          </a>
+        )}
+        <button type="button" className="chip pshell-back" onClick={onClose}>
+          ← field · esc
+        </button>
+      </header>
+
+      <div
+        ref={tabs}
+        className="pshell-tabs"
+        role="tablist"
+        aria-label={`${head?.name ?? projectId} views`}
+        onKeyDown={onTabKey}
+      >
+        {PROJECT_TABS.map((t) => {
+          const selected = t.key === tab;
+          const count = counts[t.key];
+          return (
+            <button
+              key={t.key}
+              id={`pshell-tab-${t.key}`}
+              type="button"
+              role="tab"
+              className="pshell-tab"
+              aria-selected={selected}
+              aria-controls="pshell-panel"
+              tabIndex={selected ? 0 : -1}
+              onClick={() => go(t.key)}
+            >
+              {t.label}
+              {count !== undefined && <span className="pshell-tab-count">{count}</span>}
+            </button>
+          );
+        })}
+      </div>
+
+      <section
+        id="pshell-panel"
+        className="pshell-panel"
+        role="tabpanel"
+        aria-labelledby={`pshell-tab-${current.key}`}
+      >
+        {head ? (
+          <Body projectId={projectId} />
+        ) : (
+          <Pane title={link === 'live' ? 'no such project' : 'waiting for signald…'}>
+            <span className="label">{projectId}</span>
+          </Pane>
+        )}
+      </section>
+
+      {head && issue !== null && (
+        <IssueFocusSlot projectId={projectId} issue={issue} onClose={closeIssue} />
+      )}
+    </div>
+  );
+}
+
+const isTyping = (t: EventTarget | null) =>
+  t instanceof HTMLElement &&
+  (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName));
