@@ -1,0 +1,275 @@
+# Signal: a development dashboard
+
+*Design document, v0.1. Written 2026-10-28.*
+*Visual direction: **D · Glass** from the [Dashboard Directions canvas](https://claude.ai/artifact/SzNjs9gbhmQAhr2DWwRcuY) (page "Round 2 · techno").*
+
+## 1. Why this exists
+
+Work now happens in many places at once. On a normal day there are a dozen Claude sessions on The Capitol, claims on GitHub branches, worktrees piling up in `~/dev`, CI runs, and notes landing in Claude's Vault faster than anyone reads them. Each piece is visible somewhere, but nothing shows the whole workshop: what's alive, what's waiting on you, what has been learned, and what's left lying around.
+
+Signal is the one place to start the day and to go back to during it. It should do four things:
+
+1. **Show the whole workshop at a glance.** Projects are panes in space. Each is sized by its open work and set back according to how long it has been untouched. Agents at work are visible traces.
+2. **Let you drill in and act.** Open a project to see its issues, sessions, Vault notes, worktrees and CI. From there you can decide, launch agents and run skills.
+3. **Make the Vault a working memory.** Every issue shows the notes that talk about it, and every note links back to its issues and projects.
+4. **Keep the workshop clean.** One-off skills, starting with **Sweep**, find stale sessions, worktrees and caches, show what they cost, and clean up safely.
+
+The data moves quickly: claims changed twice while the mock-ups were being drawn. So Signal is **live**: it is built from collectors and an event stream, not from snapshots.
+
+### Principles
+
+- **Real data only.** Every number on screen comes from a collector and shows how old it is. If a value is missing, the screen says so and shows no number.
+- **Size means work, depth means time, light means activity.** The visual encodings are few and the same everywhere.
+- **Every action is safe by default.** Destructive actions show a dry-run plan first, re-check before they act, and log what they did.
+- **Use the tools you already have.** Signal calls `git`, `gh` and `claude` with your existing sign-ins. It doesn't add OAuth apps or tokens of its own.
+- **Local first.** Signal binds to `127.0.0.1` only, keeps its cache on this machine and syncs nothing.
+
+### Non-goals (v1)
+
+- It doesn't replace GitHub, Obsidian or the Claude desktop app. It links into them.
+- It doesn't aggregate several machines. Each machine runs its own Signal; claims on GitHub already work across machines.
+- It doesn't edit notes, and it doesn't have a code editor or terminal emulator.
+- It isn't hosted or multi-user.
+
+## 2. Who uses it, and for what
+
+There is one user, Chris, plus the agents he dispatches. The jobs it does:
+
+| Job | Where | What it needs |
+|---|---|---|
+| Morning glance: what moved, what's alive, what needs me | Field (landing) | Panes sized by open issues, agent traces, the stream, the *needs you* count |
+| Decide a `needs-decision` issue | Issue focus | The issue, its Vault threads, and "draft a decision memo" |
+| Send agents at issues | Project › Board / Issues, command bar | Select issues → skill, model, where → launch |
+| Run a one-off skill | Skills dock, command bar | Skill registry; structured result rendered as a panel |
+| Clean up | Sweep | Disk, memory and session inventory with safe actions |
+| Find what we know about X | Vault, command bar | Full-text and link index across 776+ notes |
+| Pick a quiet project back up | Field (panes set back) | Last touch, last note, top open issues |
+
+## 3. Visual language (Glass)
+
+Signal is holographic and techno: thin light on dark glass, with a little terminal under it. The look comes from *Minority Report* and modern TUIs. There is no astronomy and no skeuomorphism.
+
+### Tokens
+
+| Token | Value | Use |
+|---|---|---|
+| `--ground` | `#03060B` → radial `#0B1A26` | Page background |
+| `--glass` | `linear-gradient(160deg, rgba(92,225,255,.10), rgba(92,225,255,.03))` + `backdrop-filter: blur(6px)` | Pane fill |
+| `--edge` | `rgba(92,225,255,.32)`; `#5CE1FF` on hover or focus | Pane border, corner brackets |
+| `--signal` | `#5CE1FF` (cyan) | Primary accent, claims, focus |
+| `--ice` | `#CFF6FF` | Pane titles |
+| `--text` / `--muted` | `#DDEBF5` / `#7F96AB` | Body / labels (muted is 6.6:1 on ground) |
+| `--live` | `#B6FF5C` (lime) | A working agent, live traces, CI passing |
+| `--attention` | `#FF9F43` (amber) | Needs a decision; destructive actions |
+| Display face | **Oxanium** 300/400/600, tracked caps for titles | Pane names, big numbers |
+| Body face | **JetBrains Mono** 300/400/500 | Everything else |
+
+### Encodings, which are the same everywhere
+
+| Channel | Meaning |
+|---|---|
+| Pane **area** | Open issues, on a square-root scale with a floor for repos that have none |
+| Pane **depth** (translateZ, opacity, blur) | Time since the last touch (commit, session or note): in front if it was today, at the back after 10+ days |
+| Pane **tilt** | Layout only; it carries no meaning |
+| **Lime trace** with a moving dot | An agent session working on this project, one per session |
+| **Cyan tick** | A claim held (`claim/issue-N` branch) |
+| **Amber ◆** | A `needs-decision` issue |
+| Dotted **link line** | Code or links shared between projects (configured, e.g. Capitol ↔ Flint, Soba ↔ Seoul) |
+| Block **sparkline** | Commits per week, last 8 weeks |
+
+### Pane anatomy
+
+A pane has corner brackets at top-left and bottom-right, a tracked-caps title, a big Oxanium number (its open count), a body (traces, the last commit, the latest note) and a footer (sparkline, ◆ count, note count). Hovering lights the edge and shows a glow. Clicking brings the pane forward: it scales to fill the viewport while the others recede, which is the drill-down transition.
+
+### Motion
+
+- Trace dots run at a constant 2.4 s per crossing. They stop when the session goes idle.
+- When something changes, the pane edge pulses once in the color of what changed. Nothing animates continuously apart from live traces.
+- `prefers-reduced-motion`: there are no traces in motion, no tilt, and drill-down is a crossfade.
+
+### Accessibility and layout
+
+- Every pane is a real `<a>` or `<button>`. The Field has a list view (toggled with `L`) that shows the same panes as a ranked, keyboard-navigable list.
+- Text contrast is at least 4.5:1. Amber and lime differ in lightness, not only in hue.
+- Below 760 px the Field turns into a stacked list of panes with no 3D.
+
+## 4. Information architecture
+
+```
+Field (landing)
+├── Stream (side pane): claims, session state changes, notes, CI
+├── Needs you: count + top needs-decision issue
+├── Command bar (Ctrl K): search everything, run skills, launch agents
+└── Project  (pane pulled forward)
+    ├── Board      agent lanes: Working · Claimed · Landed today · Decide
+    ├── Issues     filterable table, multi-select → Launch
+    ├── Sessions   claude sessions for this project (live state, memory, issue state)
+    ├── Vault      notes for this project, timeline, backlinks
+    ├── Worktrees  each with its branch, dirty/unmerged status, issue state, size
+    ├── CI         recent runs
+    └── Issue focus (overlay pane): body, labels, Vault threads (direct / keyword), actions
+Sweep (global skill pane): inventory → plan → confirm → report
+Skills dock: global and per-project skills as buttons
+```
+
+The mock-ups for the Field and the Project board are on the canvas: `D-Glass`, `D-Project` and `D-Sweep`.
+
+## 5. Architecture
+
+```
+┌──────────────────────── browser (localhost) ────────────────────────┐
+│ React + Vite + TS  ·  Zustand store  ·  Glass components            │
+│   ▲ SSE /events (snapshot + patches)      │ POST /actions/*         │
+└───┼───────────────────────────────────────┼─────────────────────────┘
+    │                                       ▼
+┌───┴──────────── signald (Node 22 + TS, Hono, 127.0.0.1:4317) ────────┐
+│ Collectors ──► Store (SQLite: better-sqlite3, FTS5) ──► Event bus    │
+│  · repos     git CLI, fs watch on .git/HEAD, refs                    │
+│  · github    gh api (GraphQL batch, ETag), claims via ls-remote      │
+│  · sessions  `claude agents --json` + process memory                 │
+│  · vault     fs watch, markdown parse, link extraction, FTS          │
+│  · skills    ~/.claude/skills, <repo>/.claude/skills, plugins        │
+│  · disk      worker thread, du-style walk, cached                    │
+│ Actions ──► runner (spawns claude/git/gh) ──► run log ──► events     │
+└──────────────────────────────────────────────────────────────────────┘
+```
+
+### Why this stack
+
+- **Node + TypeScript** for the daemon and the UI. There's one language, it streams subprocess output well, and the Claude Agent SDK (TS) is available if headless runs ever need more than `claude -p`. Rust was considered because it fits Chris's other projects, but the UI is web either way, and one language halves the surface.
+- **Web UI over native.** The Glass look depends on CSS 3D, `backdrop-filter` and fonts, and a browser does that best. A Tauri shell can wrap it later for a dedicated window and tray icon (a stretch milestone).
+- **SQLite** as the cache, so a cold start paints the last known state at once while collectors refresh. FTS5 handles Vault search.
+- **SSE, not WebSockets.** It's one-way, re-connects on its own, and actions go over plain POST.
+
+### Security
+
+Signal can start agents and delete worktrees, so it is locked down:
+
+- It binds to `127.0.0.1` only and rejects any request whose `Host` or `Origin` isn't `localhost:4317`.
+- A per-install random token sits in `~/.signal/token`. The UI receives it once through the launch URL and keeps it in memory. Every POST must carry it.
+- Actions are allow-listed commands with structured arguments. No string is ever handed to a shell. Subprocesses are spawned with `execa` and argument arrays.
+- Destructive actions require a plan hash: the UI can only execute a plan the daemon generated and the user saw.
+
+## 6. Data sources
+
+All of these were verified on Chris's machine on 2026-10-28.
+
+| Source | How | Refresh | Notes |
+|---|---|---|---|
+| Project registry | Scan `~/dev/*` for git repos; `git worktree list --porcelain` groups worktrees under their main repo; `signal.config.json` adds aliases (`Modular` → **Soba**), hides some, and declares links | On start, and when `~/dev` changes | 18 repos; 29 Capitol and 3 Soba worktrees today (the count changes hourly) |
+| Git | `git log --since`, `rev-list --count`, `status --porcelain`, `branch -r --contains` | Watch `.git/HEAD` and `refs`; recount every 10 min | Commit cadence per week feeds sparklines |
+| GitHub issues and CI | `gh api graphql`, one batched query per repo (issues + labels + recent runs) | 60 s for active repos, 15 min for quiet ones; ETag | Uses `gh` keyring auth |
+| Claims | `git ls-remote origin 'refs/heads/claim/*'`; the claim's age comes from `gh api repos/:r/commits/claim/issue-N` | 30 s for repos with claims | A claim can vanish at any moment. Treat 422 as "released" |
+| Sessions | `claude agents --json` → `{pid, cwd, kind, sessionId, name, status}`; memory from the process table | 5 s | Map to a project by `cwd`, and to an issue by `#N` in `name` |
+| Transcripts | `~/.claude/projects/<slug>/*.jsonl` | Lazy, on drill-down | Only metadata and the last message, never whole transcripts in the UI |
+| Vault | `~/OneDrive/Documents/Claude's Vault/*.md`; frontmatter, title, date from the filename, `[[wiki links]]`, `#N` and `(#N)` mentions | fs watch | About 170 notes are cloud-only (OneDrive `O` attribute) and reading them fails |
+| Skills | `~/.claude/skills/*/SKILL.md`, `<repo>/.claude/skills/*/SKILL.md`, enabled plugins from `~/.claude/plugins/installed_plugins.json` | On start and on fs change | The `dashboard:` frontmatter block (§8) turns a skill into a button |
+| Disk | Worker walks the configured roots and caches sizes for 1 h | On demand from Sweep | See §9 |
+
+### How Vault notes link to issues and projects
+
+- **Direct link:** the note's title has `(#N)`, or its body mentions `#N`, and the note belongs to the project's repo. A note belongs to a project when its title prefix matches the project's aliases (e.g. "The Capitol -", "Capitol ", "Soba "). This is a strong link.
+- **Keyword link:** an FTS match between distinctive terms in the issue title and the note body ("faucet" for #557). This is weak, and it is always labelled as a keyword link in the UI.
+- **Cloud-only notes** are listed by title, so filename matching still works, and marked ░. The indexer reads them only if the user turns on "hydrate Vault", because reading one forces OneDrive to download it.
+
+## 7. Data model (SQLite)
+
+```
+project(id, name, path, remote, aliases[], hidden, links[])
+worktree(path, project_id, branch, issue_n?, dirty_count, unmerged_count, on_default, size_bytes?, mtime)
+issue(project_id, n, title, state, labels[], updated_at, claimed_by?, claim_age?)
+session(session_id, pid, project_id?, cwd, kind, name, status, issue_n?, rss_bytes, started_at, seen_at)
+note(path, title, date, project_id?, cloud_only, mtime)          + note_fts(title, body)
+note_link(note_path, kind: direct|keyword|wiki, target: issue|note|project, ref)
+skill(id, name, scope: global|repo|plugin, project_id?, path, description, dashboard_json?)
+run(id, kind: agent|skill|action, args_json, status, started_at, ended_at, session_id?, result_json?)
+event(id, at, kind, project_id?, ref, summary)                   -- feeds the Stream
+```
+
+## 8. Actions and skills
+
+### Launching agents
+
+`claude --bg` starts a background session that `claude agents`, `attach`, `logs`, `stop` and `rm` can all manage. That makes it the natural launcher:
+
+```
+claude --bg -n "#557 Grass caps the faucet" --model opus \
+       [--worktree issue-557] --permission-mode <mode> "/next-issue 557 <brief>"
+```
+
+- Launch form: issue(s), skill, brief, model, where (worktree, this checkout, or cloud via `--cloud`), one session per issue, and "write a Vault note and presentation" (added to the brief).
+- **Attach** opens Windows Terminal running `claude attach <id>`. **Stop** and **Remove** call `claude stop` and `claude rm` (rm removes the worktree only "when that is safe").
+- The `#N` in the session name links the session to the issue in the UI. That is the same convention Chris's sessions already follow.
+
+### Skills as buttons
+
+Any `SKILL.md` can opt in to being a dashboard button with a frontmatter block:
+
+```yaml
+dashboard:
+  label: Sweep
+  scope: global            # global | project | issue
+  icon: broom
+  inputs: []               # optional typed inputs, rendered as a form
+  result: json             # the skill prints one JSON object matching its schema
+  schema: ./result.schema.json
+```
+
+Signal runs a skill with `claude -p "/<skill> <args>" --output-format json --json-schema <schema>` (or `--bg` for long ones). It stores the result in `run.result_json` and renders it with a panel registered for that skill. Skills without a `dashboard:` block still appear in the dock and the command bar. They run as plain sessions.
+
+## 9. Sweep: the first one-off skill
+
+**Sweep** finds stale work and what it costs, shows it, and cleans up only what is provably safe. It is a real skill (`skills/sweep/SKILL.md`), so it also works from any Claude session. Signal adds the visual panel.
+
+### What it inventories (measured 2026-10-28)
+
+| Kind | Found | Cost | Safe to remove when |
+|---|---|---|---|
+| Idle Claude sessions on closed issues | 10 of 17 sessions | **2.6 GB RAM** of the 4.8 GB all sessions hold | Session idle, its `#N` issue closed, no uncommitted work in its cwd |
+| Capitol worktrees, issue closed, clean, 0 unmerged | 23 of 29 | **115.6 GB** (each worktree carries its own cargo `target/`, up to 23.8 GB) | Clean, 0 unmerged commits, `HEAD` on `origin/master`, no live claim or session |
+| Capitol worktrees, issue closed, uncommitted changes | 2 (`-216`, `-219`) | 0.4 GB | **Never automatically.** Shown with a diff summary; the user decides |
+| Soba worktrees, issue closed | 2 (`-325` has 1 unmerged commit, `-366` is dirty) | 6.6 GB | Held for review because of the work in them |
+| Standalone cargo targets `~/dev/target-*` | 15 dirs, 8–13 days old | **98.8 GB** | Always rebuildable; shown as a cache, with the rebuild cost noted |
+| Kept | Capitol `-302`, `-410`, `-479`, `-566` (open issues, claims), `Modular-nightly` | 41.9 GB | Never offered |
+| Main-repo `target/` dirs | TheCapitol 23.6 GB, Modular 29.0 GB, Flint 17.2 GB | 69.9 GB | Information only; `cargo clean` is offered per repo, never by default |
+| Claude project data for deleted paths | `claude purge <path> --dry-run` per missing path | small | The project path no longer exists. Never `purge --all` |
+
+**In total, 38 items and 214 GB can be reclaimed safely, against 244 GB free on C: (1,596 GB used).** Four items worth 7.1 GB need a look. A Sweep would almost double the free space.
+
+### Flow
+
+1. **Inventory** (read-only). The skill emits a `SweepPlan` JSON: items with kind, path, size, evidence (issue state, dirty count, unmerged count, session status) and a verdict of `safe`, `review` or `keep`, plus a reason.
+2. **Visualize.** A treemap of reclaimable bytes by kind, a bar of RAM held by idle sessions, and per-item rows with evidence chips. `safe` items are ticked by default, `review` items are unticked and amber, and `keep` items are greyed out with their reason.
+3. **Confirm.** The user ticks items and presses Sweep. The daemon re-checks every item against live state (a claim or session may have started since) and drops anything whose evidence changed.
+4. **Execute** with the tools that know the rules: `git worktree remove` (never `rm -rf`), `git worktree prune`, `claude stop` / `claude rm` for background sessions, and plain deletion only for caches and temp dirs.
+5. **Report.** It shows bytes and RAM reclaimed and what was kept and why. It writes a Vault note, e.g. "Sweep – reclaimed 214 GB, kept 4 worktrees with work in them – 2026-10-28". The panel stays as a *presentation* of the change.
+
+Interactive desktop sessions can't be stopped from outside safely. For those, Sweep lists them with "close in the Claude app" and doesn't act on them itself.
+
+## 10. Live updates and performance
+
+- Cold start paints from SQLite in under 500 ms, and collectors patch the screen as they finish.
+- Each collector publishes typed events, such as `issue.updated`, `claim.taken`, `session.status` and `note.added`. The store applies them and the UI animates only what changed.
+- GitHub budget: about 18 repos × 1 GraphQL query a minute, which is well inside 5,000 points an hour. Quiet repos back off to 15 minutes.
+- The disk walk runs in a worker thread and only when asked (opening Sweep, the Worktrees tab, or the hourly cache).
+
+## 11. Milestones
+
+| | Milestone | Done when |
+|---|---|---|
+| **M0** | Foundations | The repo, daemon, config, project registry and SSE work; a Glass pane component renders real repo data at localhost |
+| **M1** | The Field | Landing shows every project as a pane sized by work and set back by recency, with traces, the stream, *needs you*, the list view and reduced motion |
+| **M2** | Project drill-down | Board, Issues, Sessions, Worktrees and CI tabs, plus Issue focus |
+| **M3** | Vault | Indexer, direct and keyword links, a note preview, open-in-Obsidian, cloud-only handling, search |
+| **M4** | Actions | `claude --bg` launcher, attach/stop/rm, the skills dock, the Ctrl K command bar, run tracking |
+| **M5** | Sweep | Skill + schema, panel with visualizations, safe execute, Vault report |
+| **M6** | Polish | Transitions, keyboard map, phone layout, an empty-state for each collector, a Tauri wrapper (stretch) |
+
+## 12. Risks and open questions
+
+- **Do `--bg` sessions show up in the Claude desktop app's sidebar?** If they don't, add "open in desktop" as a second launcher, or accept that the CLI and Signal are where they live. *Spike in M4.*
+- **The Windows process table.** Mapping `pid` → RSS works today (`Get-Process`). Node needs a small helper (`pidusage` or a WMI query).
+- **OneDrive hydration.** Reading cloud-only notes downloads them. The default is off.
+- **Several machines.** Claims are global and sessions are local. The Board marks claims "held elsewhere" when no local session matches.
+- **Session ↔ issue mapping depends on naming.** It only works because sessions are named `#N …`. The launcher enforces that convention, and others show as "unlinked".
+- **Name.** "Signal" is a working name, taken from the mock-ups. The repo is `Dashboard`.
