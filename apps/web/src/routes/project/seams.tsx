@@ -1,9 +1,12 @@
 import type { ComponentType } from 'react';
-import { Board } from './board/Board';
 import { TabPlaceholder } from './Placeholder';
+import { Board } from './board/Board';
+import { CiTab } from './ci/CiTab';
 import { IssueFocus } from './focus/IssueFocus';
-import type { ProjectTabKey } from './route';
 import { IssuesTab } from './issues/IssuesTab';
+import type { ProjectTabKey } from './route';
+import { SessionsTab } from './sessions/SessionsTab';
+import { WorktreesTab } from './worktrees/WorktreesTab';
 
 // Where M2 and M3 plug into the project shell without touching its layout (#13). Each later
 // ticket changes its own line here and adds its own files; the shell, the tab bar, the URLs
@@ -25,14 +28,8 @@ export const PROJECT_TABS: ProjectTab[] = [
   { key: 'board', label: 'Board', Tab: Board },
   /** #15: the filterable issue table, multi-select → Launch (`useIssueSelection`, for #22). */
   { key: 'issues', label: 'Issues', Tab: IssuesTab },
-  /** #16 replaces: claude sessions for this project, live state, memory, issue state. */
-  {
-    key: 'sessions',
-    label: 'Sessions',
-    Tab: (p) => (
-      <TabPlaceholder {...p} ticket={16} what="Claude sessions: live state, memory, issue state" />
-    ),
-  },
+  /** #16: claude sessions for this project, live state, memory, issue state. */
+  { key: 'sessions', label: 'Sessions', Tab: SessionsTab },
   /** #20 (M3) replaces: notes for this project, a timeline and backlinks. */
   {
     key: 'vault',
@@ -41,24 +38,10 @@ export const PROJECT_TABS: ProjectTab[] = [
       <TabPlaceholder {...p} ticket={20} what="Notes for this project, timeline, backlinks" />
     ),
   },
-  /** #16 replaces: each worktree with its branch, dirty/unmerged status, issue state, size. */
-  {
-    key: 'worktrees',
-    label: 'Worktrees',
-    Tab: (p) => (
-      <TabPlaceholder
-        {...p}
-        ticket={16}
-        what="Each worktree: branch, dirty / unmerged, issue state, size"
-      />
-    ),
-  },
-  /** #16 replaces: recent CI runs. */
-  {
-    key: 'ci',
-    label: 'CI',
-    Tab: (p) => <TabPlaceholder {...p} ticket={16} what="Recent CI runs" />,
-  },
+  /** #16: each worktree with its branch, dirty/unmerged status, issue state, size. */
+  { key: 'worktrees', label: 'Worktrees', Tab: WorktreesTab },
+  /** #16: recent CI runs. */
+  { key: 'ci', label: 'CI', Tab: CiTab },
 ];
 
 /**

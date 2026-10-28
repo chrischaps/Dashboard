@@ -29,6 +29,8 @@ export interface Services {
   events?: EventsOptions;
   /** Issue focus (#17): one issue in full. Defaults to asking `gh` about the store's projects. */
   issues?: IssueDetails;
+  // Worktrees (#16): the disk worker, behind POST /api/worktrees/sizes.
+  sizes?: { requestSizes(projectId: string): number };
 }
 
 export function createApp(config: Config, services: Services = {}): Hono {
@@ -59,6 +61,14 @@ export function createApp(config: Config, services: Services = {}): Hono {
     const { owner, repo, n } = c.req.param();
     const found = await issues.get(`${owner}/${repo}`, Number(n));
     return found.ok ? c.json(found.detail) : c.json({ error: found.error }, found.status);
+  });
+  // Worktrees (#16): the Worktrees tab asks for its project's sizes when it opens. A POST, so
+  // it needs the token; the sizes arrive over /events as the walks finish.
+  api.post('/worktrees/sizes', async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { projectId?: unknown } | null;
+    if (typeof body?.projectId !== 'string') return c.json({ error: 'projectId is required' }, 400);
+    const queued = services.sizes?.requestSizes(body.projectId) ?? 0;
+    return c.json({ queued }, 202);
   });
   app.route('/api', api);
 
