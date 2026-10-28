@@ -3,6 +3,7 @@ import { Pane } from '../../ui/Pane';
 import { Sparkline } from '../../ui/primitives';
 import { age, ciLabel, type FieldProject } from './model';
 import { usePanePulse } from './pulse';
+import { projectPath } from '../project/route';
 import { PaneTraces } from './seams';
 
 /**
@@ -62,5 +63,6 @@ export function ProjectPane({
     className: ['field-pane', pulse.className].filter(Boolean).join(' '),
     style: pulse.style,
   };
-  return p.href ? <Pane {...common} href={p.href} /> : <Pane {...common} />;
+  // Clicking pulls the pane forward into its project shell (#13).
+  return <Pane {...common} to={projectPath(p.id)} />;
 }

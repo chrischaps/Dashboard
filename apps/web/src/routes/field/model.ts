@@ -14,7 +14,7 @@ export const PANE_PX: Record<PaneSize, { w: number; h: number }> = {
 export interface FieldProject {
   id: string;
   name: string;
-  /** Where its pane goes when clicked: GitHub for now, the project shell with #13. */
+  /** Its page on GitHub; the project shell's header links to it. Its pane opens the shell. */
   href: string | null;
   open: number;
   /** Open issues labelled `needs-decision`. */

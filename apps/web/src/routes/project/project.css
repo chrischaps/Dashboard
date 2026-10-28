@@ -1,0 +1,244 @@
+/* The project shell (DESIGN.md §4, mock-up D-Project) and the pull-forward that brings it. */
+
+/* --- The Field behind: it recedes while a project is forward ----------------------------- */
+
+.pf-behind {
+  --t-pull: 460ms;
+  transition:
+    transform var(--t-pull) var(--ease),
+    opacity var(--t-pull) var(--ease);
+}
+
+.pf-behind[data-receded] {
+  transform: scale(0.92);
+  opacity: 0.16;
+}
+
+/* The pane that came forward leaves a gap: it *is* the shell now. */
+[data-pulled] {
+  visibility: hidden;
+}
+
+/* --- The layers over it: scrim, the glass that grew from the pane, the words -------------- */
+
+.pf {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+}
+
+.pf-scrim {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(
+    ellipse at 50% 20%,
+    rgb(11 26 38 / 0.82) 0%,
+    rgb(5 10 17 / 0.9) 55%,
+    rgb(3 6 11 / 0.94) 100%
+  );
+}
+
+.pf-frame {
+  position: fixed;
+  inset: 0;
+  background: var(--glass);
+  border: 1px solid var(--edge);
+  backdrop-filter: blur(var(--glass-blur));
+}
+
+.pf-frame::before,
+.pf-frame::after {
+  content: '';
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  border: 0 solid var(--edge-lit);
+}
+.pf-frame::before {
+  left: -1px;
+  top: -1px;
+  border-width: 2px 0 0 2px;
+}
+.pf-frame::after {
+  right: -1px;
+  bottom: -1px;
+  border-width: 0 2px 2px 0;
+}
+
+.pf-content {
+  position: absolute;
+  inset: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* Reduced motion: a crossfade. Nothing scales, behind or in front (§3, Motion). */
+@media (prefers-reduced-motion: reduce) {
+  .pf-behind {
+    --t-pull: 200ms;
+  }
+  .pf-behind[data-receded] {
+    transform: none;
+  }
+}
+[data-motion='reduce'] .pf-behind {
+  --t-pull: 200ms;
+}
+[data-motion='reduce'] .pf-behind[data-receded] {
+  transform: none;
+}
+
+/* --- The shell --------------------------------------------------------------------------- */
+
+.pshell {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+  padding: 18px 24px 24px;
+}
+
+.pshell-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin-bottom: 4px;
+}
+
+.pshell-home {
+  color: var(--muted);
+}
+.pshell-home:hover {
+  color: var(--ice);
+}
+
+.pshell-slash {
+  color: #3c5368;
+}
+
+.pshell-name {
+  margin: 0;
+  font-family: var(--face-display);
+  font-weight: 600;
+  font-size: 22px;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--bright);
+}
+
+.pshell-gap {
+  flex: 1;
+}
+
+.pshell-needs {
+  font-size: var(--fs-small);
+  color: var(--attention);
+}
+
+.pshell-out {
+  color: var(--muted);
+  text-decoration: none;
+}
+.pshell-out:hover {
+  color: var(--ice);
+}
+
+.pshell-back {
+  font-family: var(--face-body);
+}
+
+/* Tabs: Oxanium caps, the open one underlined in signal. 44 px tall for touch. */
+.pshell-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 22px;
+  margin-bottom: 14px;
+  border-bottom: 1px solid var(--edge-faint);
+}
+
+.pshell-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 10px 2px;
+  font: inherit;
+  font-family: var(--face-display);
+  font-size: 12px;
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
+  color: var(--muted);
+  background: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  cursor: pointer;
+  transition:
+    color var(--t-hover) var(--ease),
+    border-color var(--t-hover) var(--ease);
+}
+.pshell-tab:hover {
+  color: var(--text);
+}
+.pshell-tab[aria-selected='true'] {
+  color: var(--ice);
+  border-bottom-color: var(--signal);
+}
+.pshell-tab:focus-visible {
+  outline-offset: 2px;
+}
+
+.pshell-tab-count {
+  font-weight: 300;
+  font-variant-numeric: tabular-nums;
+}
+
+.pshell-panel {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.pshell-placeholder {
+  min-height: 220px;
+}
+
+/* --- Issue focus (#17) sits over the shell ------------------------------------------------ */
+
+.pshell-focus {
+  position: fixed;
+  inset: 0;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgb(3 6 11 / 0.7);
+}
+
+.pshell-focus > .pane {
+  width: min(640px, 100%);
+  min-height: 220px;
+  background: var(--ground-mid);
+}
+
+.pshell-focus-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  margin-top: 8px;
+}
+
+@media (max-width: 760px) {
+  .pshell {
+    padding: 14px 16px 20px;
+  }
+  .pshell-name {
+    font-size: 18px;
+  }
+  .pshell-tabs {
+    gap: 14px;
+  }
+}

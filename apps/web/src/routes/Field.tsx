@@ -27,6 +27,7 @@ export function Field() {
   const narrow = useMedia('(max-width: 760px)');
   const [view, setView] = useState<FieldView>(loadView);
   const [pins, setPins] = useState<Record<string, Pin>>(loadPins);
+  const root = useRef<HTMLDivElement>(null);
 
   // Ages and depths drift with the clock, not only with events.
   useEffect(() => {
@@ -48,6 +49,8 @@ export function Field() {
     const onKey = (e: globalThis.KeyboardEvent) => {
       if (e.key !== 'l' && e.key !== 'L') return;
       if (e.ctrlKey || e.metaKey || e.altKey || isTyping(e.target)) return;
+      // Behind a pulled-forward project the Field is inert, and its keys are the shell's.
+      if (root.current?.closest('[inert]')) return;
       e.preventDefault();
       toggle();
     };
@@ -82,7 +85,7 @@ export function Field() {
   const list = narrow || view === 'list';
 
   return (
-    <div className="field-view">
+    <div className="field-view" ref={root}>
       <div className="field-bar">
         <span className="label">
           // workspace · {projects.length} projects · {counts.open} open · {counts.sessions}{' '}
@@ -200,7 +203,6 @@ function Stage({
 
   const onPointerDown = (id: string) => (e: PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
-    e.currentTarget.setPointerCapture(e.pointerId);
     dragged.current = false;
     setDrag({ id, pointer: e.pointerId, x0: e.clientX, y0: e.clientY, dx: 0, dy: 0, moved: false });
   };
@@ -208,7 +210,11 @@ function Stage({
     if (!drag || e.pointerId !== drag.pointer) return;
     const dx = e.clientX - drag.x0;
     const dy = e.clientY - drag.y0;
-    setDrag({ ...drag, dx, dy, moved: drag.moved || Math.hypot(dx, dy) > 4 });
+    const moved = drag.moved || Math.hypot(dx, dy) > 4;
+    // Capture only once it's a drag: capturing on press would retarget the click to the slot,
+    // and the pane's link would never open.
+    if (moved && !drag.moved) e.currentTarget.setPointerCapture(e.pointerId);
+    setDrag({ ...drag, dx, dy, moved });
   };
   const onPointerUp = (e: PointerEvent<HTMLDivElement>) => {
     if (!drag || e.pointerId !== drag.pointer) return;
@@ -277,6 +283,7 @@ function Stage({
             <div
               key={p.id}
               className="field-slot"
+              data-project-pane={p.id}
               data-dragging={live || undefined}
               data-pinned={pins[p.id] ? true : undefined}
               style={{
@@ -333,7 +340,7 @@ function ProjectList({ projects }: { projects: FieldProject[] }) {
   return (
     <ol className="field-list" aria-label="Projects, busiest first" onKeyDown={onKeyDown}>
       {projects.map((p) => (
-        <li key={p.id}>
+        <li key={p.id} data-project-pane={p.id}>
           <ProjectPane project={p} fill />
         </li>
       ))}
