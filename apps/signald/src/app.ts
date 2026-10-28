@@ -26,6 +26,8 @@ export interface Services {
   /** Defaults to an empty in-memory store, which is what tests want; main.ts opens the real one. */
   store?: Store;
   events?: EventsOptions;
+  // Worktrees (#16): the disk worker, behind POST /api/worktrees/sizes.
+  sizes?: { requestSizes(projectId: string): number };
 }
 
 export function createApp(config: Config, services: Services = {}): Hono {
@@ -49,6 +51,14 @@ export function createApp(config: Config, services: Services = {}): Hono {
       uptimeMs: Date.now() - startedAt,
     }),
   );
+  // Worktrees (#16): the Worktrees tab asks for its project's sizes when it opens. A POST, so
+  // it needs the token; the sizes arrive over /events as the walks finish.
+  api.post('/worktrees/sizes', async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { projectId?: unknown } | null;
+    if (typeof body?.projectId !== 'string') return c.json({ error: 'projectId is required' }, 400);
+    const queued = services.sizes?.requestSizes(body.projectId) ?? 0;
+    return c.json({ queued }, 202);
+  });
   app.route('/api', api);
 
   // 3. Live updates: a snapshot, then patches.

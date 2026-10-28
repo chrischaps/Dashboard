@@ -6,6 +6,7 @@ import { gitCollector } from './collectors/git.js';
 import { githubCollector } from './collectors/github.js';
 import { registryCollector } from './collectors/registry.js';
 import { sessionsCollector } from './collectors/sessions.js';
+import { worktreesCollector } from './collectors/worktrees.js';
 import { startCollectors, type Collector } from './collectors/collector.js';
 import { loadConfig } from './config.js';
 import { Store } from './store/store.js';
@@ -15,7 +16,9 @@ const config = loadConfig();
 const opening = performance.now();
 const store = Store.open({ path: config.dbPath });
 const openMs = performance.now() - opening;
-const app = createApp(config, { store });
+// Worktrees (#16): one collector, shared with the API so the Worktrees tab can ask for sizes.
+const worktrees = worktreesCollector();
+const app = createApp(config, { store, sizes: worktrees });
 
 const collectors: Collector[] = config.fake
   ? [fakeCollector()]
@@ -25,6 +28,7 @@ const collectors: Collector[] = config.fake
       claimsCollector(),
       sessionsCollector(),
       githubCollector(),
+      worktrees,
     ];
 const stopCollectors = await startCollectors(store, collectors);
 
