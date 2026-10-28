@@ -1,0 +1,50 @@
+import type { Issue, Note, Project, Session, StreamEntry, Worktree } from './model.ts';
+
+/**
+ * Everything a collector can tell the store (DESIGN.md §10). Each one is applied to SQLite,
+ * logged to the `event` table with an id, and sent to every `/events` client as a patch.
+ * Add a kind here, then handle it in signald's store and in `reduce()`; the compiler
+ * points at every switch that's missing it.
+ */
+export type SignalEvent =
+  | { kind: 'project.upserted'; project: Project }
+  | { kind: 'project.removed'; id: string }
+  | { kind: 'worktree.upserted'; worktree: Worktree }
+  | { kind: 'worktree.removed'; path: string }
+  | { kind: 'issue.updated'; issue: Issue }
+  | { kind: 'claim.taken'; projectId: string; n: number; by: string; at: string }
+  | { kind: 'claim.released'; projectId: string; n: number }
+  | { kind: 'session.status'; session: Session }
+  | { kind: 'session.ended'; sessionId: string }
+  | { kind: 'note.added'; note: Note };
+
+export type SignalEventKind = SignalEvent['kind'];
+
+/** A logged event: its Stream row plus the event itself. The SSE `id:` is `entry.id`. */
+export interface Patch {
+  entry: StreamEntry;
+  event: SignalEvent;
+}
+
+/** The whole picture, as `/events` sends it on connect. `cursor` is the last applied event id. */
+export interface Snapshot {
+  cursor: number;
+  projects: Record<string, Project>;
+  worktrees: Record<string, Worktree>;
+  issues: Record<string, Issue>;
+  sessions: Record<string, Session>;
+  notes: Record<string, Note>;
+  /** The most recent Stream rows, newest first. */
+  stream: StreamEntry[];
+}
+
+/** The named SSE events on `GET /events`. */
+export type SseEventName = 'snapshot' | 'patch' | 'heartbeat';
+
+export interface Heartbeat {
+  at: string;
+  cursor: number;
+}
+
+/** How many Stream rows a snapshot carries and the UI keeps. */
+export const STREAM_WINDOW = 200;

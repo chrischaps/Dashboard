@@ -5,6 +5,8 @@ import { serveStatic } from '@hono/node-server/serve-static';
 import { proxy } from 'hono/proxy';
 import type { Health } from '@signal/shared';
 import type { Config } from './config.js';
+import { eventsRoute, type EventsOptions } from './events.js';
+import { Store } from './store/store.js';
 
 const VERSION = '0.0.0';
 
@@ -19,11 +21,20 @@ const VERSION = '0.0.0';
  *
  * Tests call it directly with `app.request()`; main.ts hands it to the Node server.
  */
-export function createApp(config: Config): Hono {
+export interface Services {
+  /** Defaults to an empty in-memory store, which is what tests want; main.ts opens the real one. */
+  store?: Store;
+  events?: EventsOptions;
+}
+
+export function createApp(config: Config, services: Services = {}): Hono {
+  const store = services.store ?? Store.open({ path: ':memory:' });
   const app = new Hono();
   const startedAt = Date.now();
 
   // 1. Middleware goes here.
+  //    #2: /events must pass the token check too. EventSource can't set headers, so the UI
+  //    will have to send the token as a query parameter (or cookie) on that one route.
 
   // 2. API routes.
   const api = new Hono();
@@ -37,6 +48,9 @@ export function createApp(config: Config): Hono {
     }),
   );
   app.route('/api', api);
+
+  // 3. Live updates: a snapshot, then patches.
+  app.route('/events', eventsRoute(store, services.events));
 
   // 4. The UI. Keep this last: it answers every path the routes above don't.
   if (config.mode === 'dev') {

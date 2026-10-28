@@ -1,5 +1,5 @@
 import { mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { Health } from '@signal/shared';
@@ -17,6 +17,16 @@ describe('createApp', () => {
 
   it('defaults to production mode', () => {
     expect(loadConfig([]).mode).toBe('production');
+  });
+
+  it('keeps the store under ~/.signal unless told otherwise', () => {
+    expect(loadConfig([], {}).dbPath).toBe(join(homedir(), '.signal', 'signal.db'));
+    expect(loadConfig(['--fake'], {}).dbPath).toBe(join(homedir(), '.signal', 'signal-fake.db'));
+    expect(loadConfig([], { SIGNAL_DB: 'x.db' }).dbPath).toBe('x.db');
+    expect(loadConfig(['--db', 'y.db', '--port', '4400'], { SIGNAL_DB: 'x.db' })).toMatchObject({
+      dbPath: 'y.db',
+      port: 4400,
+    });
   });
 
   it('serves the built UI, with client routes falling back to index.html', async () => {

@@ -1,5 +1,6 @@
 import { SIGNAL_PORT } from '@signal/shared';
 import { useHealth } from '../useHealth';
+import { Pulse } from './Pulse';
 
 /** The landing page. For now it only proves the line from browser to daemon is live. */
 export function Field() {
@@ -19,6 +20,7 @@ export function Field() {
         <p className="lede">
           Served through the daemon on 127.0.0.1:{SIGNAL_PORT}. The Field arrives with M1.
         </p>
+        <Pulse />
       </div>
     </section>
   );

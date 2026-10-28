@@ -1,0 +1,166 @@
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { emptySnapshot, reduce, type Issue, type Patch, type SignalEvent } from '@signal/shared';
+import { MIGRATIONS, SCHEMA_VERSION } from './migrations.js';
+import { Store } from './store.js';
+
+const issue = (n: number, title = `Issue ${n}`): Issue => ({
+  projectId: 'p',
+  n,
+  title,
+  state: 'open',
+  labels: ['a'],
+  updatedAt: '2026-10-28T00:00:00.000Z',
+  claimedBy: null,
+  claimedAt: null,
+});
+
+const tempDb = () => join(mkdtempSync(join(tmpdir(), 'signal-store-')), 'signal.db');
+
+describe('Store', () => {
+  it('migrates a fresh database to the latest schema', () => {
+    const store = Store.open({ path: ':memory:' });
+    expect(store.db.pragma('user_version', { simple: true })).toBe(SCHEMA_VERSION);
+    expect(SCHEMA_VERSION).toBe(MIGRATIONS.length);
+    const tables = store.db
+      .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name`)
+      .pluck()
+      .all();
+    for (const t of ['project', 'worktree', 'issue', 'session', 'note', 'note_fts', 'note_link']) {
+      expect(tables).toContain(t);
+    }
+    for (const t of ['skill', 'run', 'event']) expect(tables).toContain(t);
+  });
+
+  it('refuses a database from a newer signald', () => {
+    const path = tempDb();
+    Store.open({ path }).close();
+    const db = Store.open({ path });
+    db.db.pragma(`user_version = ${SCHEMA_VERSION + 1}`);
+    db.close();
+    expect(() => Store.open({ path })).toThrow(/newer than this signald/);
+  });
+
+  it('applies events, logs them and tells subscribers', () => {
+    const store = Store.open({ path: ':memory:' });
+    const seen: Patch[] = [];
+    store.subscribe((p) => seen.push(p));
+
+    store.publish({ kind: 'issue.updated', issue: issue(1) });
+    store.publish({ kind: 'claim.taken', projectId: 'p', n: 1, by: 'me', at: '2026-10-28T01:00Z' });
+
+    expect(seen.map((p) => p.entry.id)).toEqual([1, 2]);
+    expect(seen[1]!.entry.summary).toBe('#1 claimed by me');
+    const snap = store.snapshot();
+    expect(snap.cursor).toBe(2);
+    expect(snap.issues['p#1']).toMatchObject({ claimedBy: 'me', labels: ['a'] });
+    expect(snap.stream.map((s) => s.kind)).toEqual(['claim.taken', 'issue.updated']);
+  });
+
+  it('agrees with the shared reducer: snapshot + patches = a fresh snapshot', () => {
+    const store = Store.open({ path: ':memory:' });
+    const before = store.snapshot();
+    const events: SignalEvent[] = [
+      { kind: 'issue.updated', issue: issue(1) },
+      { kind: 'issue.updated', issue: issue(2) },
+      { kind: 'claim.taken', projectId: 'p', n: 2, by: 'x', at: '2026-10-28T01:00Z' },
+      { kind: 'claim.released', projectId: 'p', n: 2 },
+      { kind: 'claim.taken', projectId: 'p', n: 9, by: 'ghost', at: '2026-10-28T01:00Z' },
+      {
+        kind: 'project.upserted',
+        project: {
+          id: 'p',
+          name: 'P',
+          path: '/p',
+          remote: null,
+          aliases: ['Pea'],
+          hidden: true,
+          links: ['x'],
+        },
+      },
+      {
+        kind: 'worktree.upserted',
+        worktree: {
+          path: '/p/wt',
+          projectId: 'p',
+          branch: 'b',
+          issueN: 1,
+          dirtyCount: 2,
+          unmergedCount: 0,
+          onDefault: false,
+          sizeBytes: null,
+          mtime: null,
+        },
+      },
+      {
+        kind: 'session.status',
+        session: {
+          sessionId: 's',
+          pid: 4,
+          projectId: 'p',
+          cwd: '/p',
+          kind: 'local',
+          name: 'n',
+          status: 'working',
+          issueN: 1,
+          rssBytes: 10,
+          startedAt: 'a',
+          seenAt: 'b',
+        },
+      },
+      {
+        kind: 'note.added',
+        note: {
+          path: 'n.md',
+          title: 'N',
+          date: null,
+          projectId: null,
+          cloudOnly: true,
+          mtime: 'm',
+        },
+      },
+      { kind: 'session.ended', sessionId: 's' },
+      { kind: 'worktree.removed', path: '/p/wt' },
+    ];
+    const patches = store.publishAll(events);
+    const replayed = patches.reduce(reduce, before);
+    expect(replayed).toEqual(store.snapshot());
+    expect(reduce(replayed, patches[0]!)).toBe(replayed); // replays are ignored
+    expect(before).toEqual(emptySnapshot());
+  });
+
+  it('bridges a Last-Event-ID gap, or says it cannot', () => {
+    const store = Store.open({ path: ':memory:', retain: 3 });
+    for (let n = 1; n <= 300; n++) store.publish({ kind: 'issue.updated', issue: issue(n) });
+    // Pruning runs every 256 events and keeps the last `retain`.
+    expect(store.since(299)!.map((p) => p.entry.id)).toEqual([300]);
+    expect(store.since(300)).toEqual([]);
+    expect(store.since(1)).toBeNull();
+    expect(store.since(301)).toBeNull();
+  });
+
+  it('keeps everything across a restart, and repaints well under 500 ms', () => {
+    const path = tempDb();
+    const first = Store.open({ path });
+    first.publishAll(
+      Array.from({ length: 500 }, (_, i): SignalEvent => ({
+        kind: 'issue.updated',
+        issue: issue(i + 1),
+      })),
+    );
+    const before = first.snapshot();
+    first.close();
+
+    const t0 = performance.now();
+    const second = Store.open({ path });
+    const after = second.snapshot();
+    const ms = performance.now() - t0;
+    expect(after).toEqual(before);
+    expect(ms).toBeLessThan(500);
+    second.publish({ kind: 'issue.updated', issue: issue(1, 'renamed') });
+    expect(second.cursor()).toBe(501);
+    second.close();
+  });
+});
