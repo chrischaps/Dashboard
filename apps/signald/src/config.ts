@@ -2,6 +2,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SIGNAL_HOST, SIGNAL_PORT, VITE_DEV_PORT } from '@signal/shared';
+import { DEFAULT_SHARED_CONFIG_PATH } from './registry/config.js';
 import { loadOrCreateToken } from './security.js';
 
 export type Mode = 'dev' | 'production';
@@ -21,6 +22,11 @@ export interface Config {
   home: string;
   /** The per-install token from `<home>/token`, created on first run (#2). */
   token: string;
+  /**
+   * The shared `signal.config.json` (#4): the repo root by default, so both machines get it with
+   * the code. `--config <path>` or SIGNAL_CONFIG overrides it.
+   */
+  sharedConfigPath: string;
 }
 
 export function loadConfig(
@@ -45,5 +51,6 @@ export function loadConfig(
     fake,
     home,
     token: loadOrCreateToken(join(home, 'token')),
+    sharedConfigPath: flag('--config') ?? env.SIGNAL_CONFIG ?? DEFAULT_SHARED_CONFIG_PATH,
   };
 }

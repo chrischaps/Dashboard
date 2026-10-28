@@ -1,6 +1,7 @@
 import { serve } from '@hono/node-server';
 import { createApp } from './app.js';
 import { fakeCollector } from './collectors/fake.js';
+import { registryCollector } from './collectors/registry.js';
 import { startCollectors, type Collector } from './collectors/collector.js';
 import { loadConfig } from './config.js';
 import { Store } from './store/store.js';
@@ -12,7 +13,9 @@ const store = Store.open({ path: config.dbPath });
 const openMs = performance.now() - opening;
 const app = createApp(config, { store });
 
-const collectors: Collector[] = config.fake ? [fakeCollector()] : [];
+const collectors: Collector[] = config.fake
+  ? [fakeCollector()]
+  : [registryCollector({ home: config.home, sharedConfigPath: config.sharedConfigPath })];
 const stopCollectors = await startCollectors(store, collectors);
 
 const server = serve(
