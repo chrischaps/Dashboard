@@ -66,6 +66,13 @@ function applyEvent(s: Snapshot, e: SignalEvent): Snapshot {
     // GitHub (#7)
     case 'ci.runs':
       return { ...s, ci: { ...s.ci, [e.projectId]: e.runs } };
+    // Vault (#18)
+    case 'notes.synced': {
+      const notes = { ...s.notes };
+      for (const path of e.removed) delete notes[path];
+      for (const note of e.upserted) notes[note.path] = note;
+      return { ...s, notes };
+    }
   }
 }
 

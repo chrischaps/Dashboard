@@ -24,6 +24,12 @@ export interface RegistryConfig {
   /** Repos that share code. Each pair is linked both ways. */
   links: [string, string][];
   projects: Record<string, ProjectConfig>;
+  /**
+   * Read cloud-only Vault notes too (#18). Off by default: reading a OneDrive cloud-only file
+   * downloads it, so with this off those notes are listed by title and their bodies are left
+   * alone. A per-machine choice, so it belongs in `config.local.json`.
+   */
+  hydrateVault: boolean;
 }
 
 export interface ProjectConfig {
@@ -37,7 +43,14 @@ export interface ProjectConfig {
 export type ConfigLayer = Partial<RegistryConfig>;
 
 export type ConfigField = keyof RegistryConfig;
-export const CONFIG_FIELDS: ConfigField[] = ['roots', 'vault', 'hidden', 'links', 'projects'];
+export const CONFIG_FIELDS: ConfigField[] = [
+  'roots',
+  'vault',
+  'hidden',
+  'links',
+  'projects',
+  'hydrateVault',
+];
 
 /** Where the merged config's values came from. */
 export type ConfigSource = 'built-in' | 'shared' | 'local' | 'shared+local';
@@ -49,6 +62,7 @@ export const BUILT_IN_CONFIG: RegistryConfig = {
   hidden: [],
   links: [],
   projects: {},
+  hydrateVault: false,
 };
 
 /** What a fresh machine's `config.local.json` starts as. */
@@ -98,6 +112,10 @@ export function validateConfigLayer(input: unknown): Validated {
     else layer.vault = input.vault;
   }
   if (input.hidden !== undefined) layer.hidden = strings(input.hidden, 'hidden');
+  if (input.hydrateVault !== undefined) {
+    if (typeof input.hydrateVault !== 'boolean') errors.push('hydrateVault must be true or false');
+    else layer.hydrateVault = input.hydrateVault;
+  }
 
   if (input.links !== undefined) {
     if (!Array.isArray(input.links)) errors.push('links must be an array of [a, b] pairs');
@@ -161,7 +179,7 @@ export function mergeConfig(
     ConfigField,
     ConfigSource
   >;
-  for (const field of ['roots', 'vault', 'hidden', 'links'] as const) {
+  for (const field of ['roots', 'vault', 'hidden', 'links', 'hydrateVault'] as const) {
     if (local[field] !== undefined) {
       Object.assign(config, { [field]: local[field] });
       sources[field] = 'local';

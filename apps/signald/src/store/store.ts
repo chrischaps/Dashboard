@@ -253,6 +253,18 @@ export class Store {
       case 'git.removed':
         this.stmt('DELETE FROM git_state WHERE project_id = ?').run(e.projectId);
         return;
+      // Vault (#18). note_fts, note_link and the rest belong to the Vault index (vault/index.ts).
+      case 'notes.synced': {
+        const remove = this.stmt('DELETE FROM note WHERE path = ?');
+        for (const path of e.removed) remove.run(path);
+        const upsert = this.stmt(
+          `INSERT OR REPLACE INTO note (path, title, date, project_id, cloud_only, mtime)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        );
+        for (const n of e.upserted)
+          upsert.run(n.path, n.title, n.date, n.projectId, +n.cloudOnly, n.mtime);
+        return;
+      }
       // GitHub (#7)
       case 'ci.runs': {
         this.stmt('DELETE FROM ci_run WHERE project_id = ?').run(e.projectId);

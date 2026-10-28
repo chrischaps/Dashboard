@@ -162,7 +162,7 @@ All of these were verified on Chris's machine on 2026-10-28.
 | Claims | `git ls-remote origin 'refs/heads/claim/*'`; the claim's age comes from `gh api repos/:r/commits/claim/issue-N` | 30 s for repos with claims | A claim can vanish at any moment. Treat 422 as "released" |
 | Sessions | `claude agents --json` → `{pid, cwd, kind, sessionId, name, status}`; memory from the process table | 5 s | Map to a project by `cwd`, and to an issue by `#N` in `name` |
 | Transcripts | `~/.claude/projects/<slug>/*.jsonl` | Lazy, on drill-down | Only metadata and the last message, never whole transcripts in the UI |
-| Vault | `~/OneDrive/Documents/Claude's Vault/*.md`; frontmatter, title, date from the filename, `[[wiki links]]`, `#N` and `(#N)` mentions | fs watch | About 170 notes are cloud-only (OneDrive `O` attribute) and reading them fails |
+| Vault | `~/OneDrive/Documents/Claude's Vault/*.md`; frontmatter, title, date from the filename, `[[wiki links]]`, `#N` and `(#N)` mentions | fs watch | About 170 notes are cloud-only (OneDrive `O` attribute) and reading them fails. On #18's run: 852 notes, 0 cloud-only; one PowerShell call reads every file's attributes in about 140 ms without opening any |
 | Skills | `~/.claude/skills/*/SKILL.md`, `<repo>/.claude/skills/*/SKILL.md`, enabled plugins from `~/.claude/plugins/installed_plugins.json` | On start and on fs change | The `dashboard:` frontmatter block (§8) turns a skill into a button |
 | Disk | Worker walks the configured roots and caches sizes for 1 h | On demand from Sweep | See §9 |
 

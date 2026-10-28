@@ -30,7 +30,12 @@ export type SignalEvent =
   | { kind: 'git.updated'; git: GitState }
   | { kind: 'git.removed'; projectId: string }
   // GitHub (#7): a project's latest CI runs, replacing the ones it had.
-  | { kind: 'ci.runs'; projectId: string; runs: CiRun[] };
+  | { kind: 'ci.runs'; projectId: string; runs: CiRun[] }
+  // Vault (#18): notes that changed without being new (edited, renamed, re-assigned to a project,
+  // gone cloud-only) and notes that are gone, in one batch. A first index of the whole Vault
+  // lands as one of these too, so the Stream isn't flooded; `note.added` is for notes that
+  // appear while signald is watching.
+  | { kind: 'notes.synced'; upserted: Note[]; removed: string[] };
 
 export type SignalEventKind = SignalEvent['kind'];
 

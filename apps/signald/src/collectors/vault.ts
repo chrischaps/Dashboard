@@ -1,0 +1,362 @@
+import { existsSync, watch, type FSWatcher } from 'node:fs';
+import { readdir, readFile, stat } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import type { Note, SignalEvent, Snapshot } from '@signal/shared';
+import { expandRoot, loadRegistryConfig } from '../registry/config.js';
+import { isCloudOnly, readAttributes, slashes, type AttributeReader } from '../vault/attributes.js';
+import type { IndexedMeta, IndexedNote, VaultIndex } from '../vault/index.js';
+import { fromFilename, parseNote } from '../vault/parse.js';
+import { prefixKey, prefixesOf, projectOf, type Prefix } from '../vault/projects.js';
+import type { Collector } from './collector.js';
+
+export interface VaultOptions {
+  /** Signal's home, for `config.local.json` (the Vault path and `hydrateVault`). */
+  home: string;
+  sharedConfigPath?: string;
+  /** Overrides the config files, for tests. */
+  config?: { vault: string; hydrateVault: boolean };
+  index: VaultIndex;
+  /** Which files are cloud-only. PowerShell on Windows; tests pass their own. */
+  attributes?: AttributeReader;
+  /** Reads a note's text. Tests count the calls to prove cloud-only notes are never opened. */
+  read?: (path: string) => Promise<string>;
+  userHome?: string;
+  /** How long a burst of fs events settles before the Vault is reconciled. */
+  debounceMs?: number;
+  /** A full reconcile on a timer, for whatever no watcher saw. */
+  rescanMs?: number;
+  /** How often to check whether the projects' prefixes changed. */
+  prefixCheckMs?: number;
+  log?: (message: string) => void;
+}
+
+/** What one reconcile did, for the log and for the tests. */
+export interface VaultPass {
+  files: number;
+  cloudOnly: number;
+  /** Notes whose text was read this pass. */
+  read: number;
+  added: number;
+  updated: number;
+  removed: number;
+  ms: number;
+}
+
+/**
+ * The Vault (DESIGN.md §6, #18): every note's title, date, project and links, and the bodies of
+ * the ones on disk, kept current by an fs watch.
+ *
+ * Each pass lists the folder, asks which files are cloud-only (one batched call, no file
+ * opened), and reads only notes whose size or mtime moved. A cloud-only note is listed from its
+ * filename and never opened unless `hydrateVault` is on. Notes that appear while watching are
+ * `note.added`, which the Stream shows; everything else (the first index, edits, renames,
+ * deletes, a note changing project) is one `notes.synced` per pass.
+ *
+ * It only reads the Vault. It never writes, moves or touches a file there.
+ */
+export function vaultCollector(options: VaultOptions): Collector {
+  const log = options.log ?? ((message) => console.log(`vault: ${message}`));
+  const attributes = options.attributes ?? readAttributes;
+  const read = options.read ?? ((path) => readFile(path, 'utf8'));
+  return {
+    name: 'vault',
+    async start(ctx) {
+      const settings = options.config ?? readSettings(options.home, options.sharedConfigPath);
+      const dir = expandRoot(settings.vault, options.userHome);
+      if (!existsSync(dir)) {
+        log(`no Vault at ${dir}; set "vault" in config.local.json`);
+        return () => {};
+      }
+      let prefixes = prefixesOf(Object.values(ctx.snapshot().projects));
+      let watcher: FSWatcher | undefined;
+      let timer: NodeJS.Timeout | undefined;
+      let running: Promise<void> | undefined;
+      let again = false;
+      let first = true;
+      let stopped = false;
+
+      const pass = async () => {
+        if (running) {
+          again = true;
+          return running;
+        }
+        running = (async () => {
+          do {
+            again = false;
+            prefixes = prefixesOf(Object.values(ctx.snapshot().projects));
+            const result = await reconcile({
+              dir,
+              hydrate: settings.hydrateVault,
+              prefixes,
+              snapshot: ctx.snapshot(),
+              index: options.index,
+              attributes,
+              read,
+              announce: !first,
+              publish: (events) => ctx.publish(...events),
+              log,
+            });
+            if (stopped) return;
+            if (result && (first || result.added + result.updated + result.removed > 0))
+              log(describePass(result, dir, settings.hydrateVault));
+            if (result) first = false;
+          } while (again && !stopped);
+        })()
+          .catch((err) => log(`pass failed: ${(err as Error).message}`))
+          .finally(() => (running = undefined));
+        return running;
+      };
+      const schedule = () => {
+        clearTimeout(timer);
+        timer = setTimeout(() => void pass(), options.debounceMs ?? 250);
+      };
+
+      // The first pass runs in the background, so the daemon doesn't wait for the Vault to serve.
+      void pass();
+      try {
+        // Recursive watching is native on Windows and macOS, and on Linux since Node 20.
+        watcher = watch(dir, { recursive: true }, (_event, file) => {
+          if (file === null || /\.md$/i.test(file) || !/\.\w+$/.test(file)) schedule();
+        });
+        watcher.on('error', (err) => log(`watch failed: ${err.message}`));
+      } catch (err) {
+        log(`can't watch ${dir}: ${(err as Error).message}; rescanning on a timer only`);
+      }
+      const rescan = setInterval(() => void pass(), options.rescanMs ?? 10 * 60_000);
+      // The registry may name projects after the first pass, or change their prefixes.
+      const prefixCheck = setInterval(() => {
+        const next = prefixesOf(Object.values(ctx.snapshot().projects));
+        if (prefixKey(next) !== prefixKey(prefixes)) void pass();
+      }, options.prefixCheckMs ?? 5_000);
+
+      return async () => {
+        stopped = true;
+        clearTimeout(timer);
+        clearInterval(rescan);
+        clearInterval(prefixCheck);
+        watcher?.close();
+        await running;
+      };
+    },
+  };
+}
+
+interface ReconcileInput {
+  dir: string;
+  hydrate: boolean;
+  prefixes: readonly Prefix[];
+  snapshot: Snapshot;
+  index: VaultIndex;
+  attributes: AttributeReader;
+  read: (path: string) => Promise<string>;
+  /** Publish new notes as `note.added` (watching) rather than in the batch (first pass). */
+  announce: boolean;
+  publish: (events: SignalEvent[]) => void;
+  log: (message: string) => void;
+}
+
+/**
+ * One pass over the Vault: list, classify, read what changed, then write the index and publish.
+ * Returns null, having changed nothing, when it can't tell which files are cloud-only.
+ */
+export async function reconcile(input: ReconcileInput): Promise<VaultPass | null> {
+  const started = performance.now();
+  const dir = slashes(resolve(input.dir));
+  const files = await listNotes(dir);
+  const attrs = await input.attributes(dir);
+  if (attrs === null) {
+    // Without attributes a read might download a note, so this pass reads nothing.
+    input.log('could not read file attributes; skipping this pass so nothing is downloaded');
+    return null;
+  }
+  const known = input.index.meta();
+  const before = input.snapshot.notes;
+
+  const indexed: (IndexedNote | undefined)[] = [];
+  const notes: (Note | undefined)[] = [];
+  const reassigned: string[] = [];
+  const sizes = new Map<string, number>();
+  let cloudOnly = 0;
+  let readCount = 0;
+  // Sixteen files at a time; results land at their file's position, so the order is the
+  // folder's whatever finishes first.
+  await eachLimit(files, 16, async (file, i) => {
+    const st = await stat(file).catch(() => null);
+    if (!st) return;
+    sizes.set(file, st.size);
+    const cloud = isCloudOnly(attrs.get(file));
+    if (cloud) cloudOnly++;
+    const openIt = !cloud || input.hydrate;
+    const meta = known.get(file);
+    const unchanged = meta !== undefined && sameFile(meta, st.size, st.mtimeMs, cloud, openIt);
+
+    let title: string;
+    let date: string | null;
+    if (unchanged && before[file]) ({ title, date } = before[file]);
+    else if (openIt) {
+      let text: string;
+      try {
+        text = await input.read(file);
+      } catch (err) {
+        input.log(`can't read ${file}: ${(err as Error).message}`);
+        return;
+      }
+      readCount++;
+      const parsed = parseNote(file, text);
+      ({ title, date } = parsed);
+      indexed[i] = {
+        path: file,
+        title,
+        body: parsed.body,
+        bodyIndexed: true,
+        cloudOnly: cloud,
+        size: st.size,
+        mtimeMs: st.mtimeMs,
+        frontmatter: parsed.frontmatter,
+        wikiLinks: parsed.wikiLinks,
+        mentions: parsed.mentions,
+      };
+    } else {
+      // Cloud-only and not hydrating: the filename is all there is, and it is enough to list.
+      const facts = fromFilename(file);
+      ({ title, date } = facts);
+      if (!unchanged)
+        indexed[i] = {
+          path: file,
+          title,
+          body: '',
+          bodyIndexed: false,
+          cloudOnly: true,
+          size: st.size,
+          mtimeMs: st.mtimeMs,
+          frontmatter: null,
+          wikiLinks: [],
+          mentions: facts.mentions,
+        };
+    }
+    const note: Note = {
+      path: file,
+      title,
+      date,
+      projectId: projectOf(title, input.prefixes),
+      cloudOnly: cloud,
+      mtime: new Date(st.mtimeMs).toISOString(),
+    };
+    const prior = before[file];
+    if (!prior || !sameNote(prior, note)) notes[i] = note;
+    if (prior && unchanged && prior.projectId !== note.projectId) reassigned.push(file);
+  });
+
+  const present = new Set(files);
+  const gone = [...new Set([...Object.keys(before), ...known.keys()])].filter(
+    (p) => !present.has(p),
+  );
+
+  // A rename shows as one note gone and one new with the same size in the same pass: that's
+  // the same note, so it isn't announced as new.
+  const goneSizes = new Map<number, number>();
+  for (const p of gone) {
+    const size = known.get(p)?.size;
+    if (size !== undefined) goneSizes.set(size, (goneSizes.get(size) ?? 0) + 1);
+  }
+  const fresh: Note[] = [];
+  const synced: Note[] = [];
+  for (const note of notes) {
+    if (!note) continue;
+    const isNew = !before[note.path] && !known.has(note.path);
+    const size = sizes.get(note.path);
+    const renamed = isNew && size !== undefined && (goneSizes.get(size) ?? 0) > 0;
+    if (renamed) goneSizes.set(size, goneSizes.get(size)! - 1);
+    (isNew && input.announce && !renamed ? fresh : synced).push(note);
+  }
+
+  input.index.write(indexed.filter((n) => n !== undefined));
+  input.index.remove(gone);
+  input.index.rederive(reassigned);
+  const events: SignalEvent[] = [];
+  if (synced.length > 0 || gone.length > 0)
+    events.push({ kind: 'notes.synced', upserted: synced, removed: gone });
+  for (const note of fresh) events.push({ kind: 'note.added', note });
+  if (events.length > 0) input.publish(events);
+
+  return {
+    files: files.length,
+    cloudOnly,
+    read: readCount,
+    added: fresh.length,
+    updated: synced.length,
+    removed: gone.length,
+    ms: Math.round(performance.now() - started),
+  };
+}
+
+/** Every `.md` under `dir`, skipping dot folders (`.obsidian`, `.trash`), with `/` separators. */
+export async function listNotes(folder: string): Promise<string[]> {
+  const dir = slashes(resolve(folder));
+  const entries = await readdir(dir, { recursive: true, withFileTypes: true });
+  return entries
+    .filter((e) => e.isFile() && /\.md$/i.test(e.name))
+    .map((e) => slashes(join(e.parentPath, e.name)))
+    .filter(
+      (p) =>
+        !p
+          .slice(dir.length)
+          .split('/')
+          .some((part) => part.startsWith('.')),
+    )
+    .sort();
+}
+
+/** Runs `fn` over `items`, at most `limit` at once. */
+async function eachLimit<T>(
+  items: readonly T[],
+  limit: number,
+  fn: (item: T, i: number) => Promise<void>,
+): Promise<void> {
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next++;
+      await fn(items[i]!, i);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+}
+
+function sameFile(
+  meta: IndexedMeta,
+  size: number,
+  mtimeMs: number,
+  cloud: boolean,
+  openIt: boolean,
+): boolean {
+  return (
+    meta.size === size &&
+    meta.mtimeMs === mtimeMs &&
+    meta.cloudOnly === cloud &&
+    meta.bodyIndexed === openIt
+  );
+}
+
+function sameNote(a: Note, b: Note): boolean {
+  return (
+    a.title === b.title &&
+    a.date === b.date &&
+    a.projectId === b.projectId &&
+    a.cloudOnly === b.cloudOnly &&
+    a.mtime === b.mtime
+  );
+}
+
+function describePass(p: VaultPass, dir: string, hydrate: boolean): string {
+  const cloud = hydrate ? 'hydrating' : 'bodies left alone';
+  return (
+    `${p.files} notes in ${dir} (${p.cloudOnly} cloud-only, ${cloud}); read ${p.read}, ` +
+    `${p.added} new, ${p.updated} updated, ${p.removed} removed in ${p.ms} ms`
+  );
+}
+
+function readSettings(home: string, sharedPath?: string): { vault: string; hydrateVault: boolean } {
+  const { config } = loadRegistryConfig(home, sharedPath);
+  return { vault: config.vault, hydrateVault: config.hydrateVault };
+}

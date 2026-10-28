@@ -8,6 +8,8 @@ import type { Config } from './config.js';
 import { eventsRoute, type EventsOptions } from './events.js';
 import { Store } from './store/store.js';
 import { issueDetails, type IssueDetails } from './collectors/github/issue.js';
+import { ROUTES, type RouteDeps } from './routes/index.js';
+import { vaultQuery, type VaultQuery } from './vault/query.js';
 import { guardHostAndOrigin, requireToken, requireTokenToAct, withoutToken } from './security.js';
 
 const VERSION = '0.0.0';
@@ -17,7 +19,7 @@ const VERSION = '0.0.0';
  * in this order:
  *
  *   1. middleware   (security: Host/Origin checks and the token, #2)
- *   2. /api/*       JSON routes
+ *   2. /api/*       JSON routes, one module per feature: see `routes/index.ts` to add some
  *   3. /events      SSE (#3)
  *   4. the UI       proxied from Vite in dev, served from apps/web/dist in production
  *
@@ -31,6 +33,8 @@ export interface Services {
   issues?: IssueDetails;
   // Worktrees (#16): the disk worker, behind POST /api/worktrees/sizes.
   sizes?: { requestSizes(projectId: string): number };
+  /** The Vault index (#18). Defaults to reading the store's own tables, unhydrated. */
+  vault?: VaultQuery;
 }
 
 export function createApp(config: Config, services: Services = {}): Hono {
@@ -54,22 +58,15 @@ export function createApp(config: Config, services: Services = {}): Hono {
       uptimeMs: Date.now() - startedAt,
     }),
   );
-  // Issue focus (#17): the body and comment count of one issue, fetched when it's focused.
-  // A read, but of the user's GitHub through their own sign-in, so it needs the token too.
-  const issues = services.issues ?? issueDetails({ snapshot: () => store.snapshot() });
-  api.get('/issue/:owner/:repo/:n{[0-9]+}', requireToken(config.token), async (c) => {
-    const { owner, repo, n } = c.req.param();
-    const found = await issues.get(`${owner}/${repo}`, Number(n));
-    return found.ok ? c.json(found.detail) : c.json({ error: found.error }, found.status);
-  });
-  // Worktrees (#16): the Worktrees tab asks for its project's sizes when it opens. A POST, so
-  // it needs the token; the sizes arrive over /events as the walks finish.
-  api.post('/worktrees/sizes', async (c) => {
-    const body = (await c.req.json().catch(() => null)) as { projectId?: unknown } | null;
-    if (typeof body?.projectId !== 'string') return c.json({ error: 'projectId is required' }, 400);
-    const queued = services.sizes?.requestSizes(body.projectId) ?? 0;
-    return c.json({ queued }, 202);
-  });
+  const deps: RouteDeps = {
+    config,
+    store,
+    requireToken: requireToken(config.token),
+    issues: services.issues ?? issueDetails({ snapshot: () => store.snapshot() }),
+    sizes: services.sizes,
+    vault: services.vault ?? vaultQuery(store.db, { hydrate: false }),
+  };
+  for (const mount of ROUTES) mount(api, deps);
   app.route('/api', api);
 
   // 3. Live updates: a snapshot, then patches.

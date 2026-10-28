@@ -11,6 +11,14 @@ import { WorktreesTab } from './worktrees/WorktreesTab';
 // Where M2 and M3 plug into the project shell without touching its layout (#13). Each later
 // ticket changes its own line here and adds its own files; the shell, the tab bar, the URLs
 // and the pull-forward stay as they are.
+//
+// The Vault (#18 left this for #20): the tab's list needs no fetch. `state.notes` holds every
+// note (title, date, projectId, cloudOnly), so `Object.values(state.notes)` filtered by
+// `projectId` is the project's notes, and patches keep it live (`note.added` for a new note,
+// `notes.synced` for edits, renames and deletes). A cloud-only note (`cloudOnly`) is listed
+// by title and marked ░; its body isn't indexed unless `hydrateVault` is on. Bodies and search
+// come from the daemon: #20 mounts them in `apps/signald/src/routes/vault.ts` over
+// `apps/signald/src/vault/query.ts` (`noteBody`, `search`). The `vault` entry below stays #20's.
 
 export interface ProjectTab {
   key: ProjectTabKey;
