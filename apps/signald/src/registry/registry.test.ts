@@ -250,6 +250,9 @@ describe('parsing', () => {
     expect(
       issueNumber({ path: '/x/wt/m0-4-registry-e01b4a', branch: 'claude/m0-4-registry-e01b4a' }),
     ).toBe(null);
+    expect(
+      issueNumber({ path: '/x/wt/m0-3-store-253489', branch: 'claude/m0-3-store-253489' }),
+    ).toBe(null);
     expect(issueNumber({ path: '/x/Modular-nightly', branch: null })).toBe(null);
   });
 

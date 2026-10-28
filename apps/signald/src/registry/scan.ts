@@ -180,12 +180,13 @@ export function parsePorcelain(stdout: string): PorcelainWorktree[] {
 
 /**
  * The issue a worktree is for: `issue-325` or `issue/325` in the branch, else a trailing number
- * on the folder (`TheCapitol-410`). Other numbers in a branch, like `m0-3`, aren't issues.
+ * of up to five digits on the folder (`TheCapitol-410`). Other numbers in a branch, like `m0-3`,
+ * aren't issues, and neither is a session worktree's random suffix (`m0-3-store-253489`).
  */
 export function issueNumber(entry: Pick<PorcelainWorktree, 'path' | 'branch'>): number | null {
   const fromBranch = entry.branch?.match(/(?:^|\/)issue[-/_]?(\d+)/i);
   if (fromBranch) return Number(fromBranch[1]);
-  const fromFolder = basename(entry.path).match(/-(\d+)$/);
+  const fromFolder = basename(entry.path).match(/-(\d{1,5})$/);
   return fromFolder ? Number(fromFolder[1]) : null;
 }
 
