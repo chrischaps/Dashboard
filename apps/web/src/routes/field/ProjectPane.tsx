@@ -1,0 +1,63 @@
+import type { ReactNode } from 'react';
+import { Pane } from '../../ui/Pane';
+import { Sparkline } from '../../ui/primitives';
+import { age, ciLabel, type FieldProject } from './model';
+import { PaneTraces } from './seams';
+
+/**
+ * One project on the Field (DESIGN.md §3, Pane anatomy): name, branch · CI · age, the open
+ * count, the traces slot, the last commit, then the sparkline, ◆ count and notes. The smallest
+ * panes keep only the name and the age. Without `fill` the pane takes its size from its work.
+ */
+export function ProjectPane({
+  project: p,
+  tilt = 0,
+  fill = false,
+}: {
+  project: FieldProject;
+  tilt?: number;
+  fill?: boolean;
+}) {
+  const size = fill ? undefined : p.size;
+  const tiny = size === 'xs';
+  const ci = ciLabel(p.ci);
+  const when = age(p.days);
+
+  const meta: ReactNode = tiny ? (
+    when
+  ) : (
+    <span className="field-meta">
+      {p.branch && size !== 's' && <span className="field-branch">{p.branch}</span>}
+      {ci && <span data-tone={ci.tone}>{ci.text}</span>}
+      <span>{when}</span>
+    </span>
+  );
+
+  const footer: ReactNode = tiny ? undefined : (
+    <>
+      {p.weekly.length > 0 && <Sparkline values={p.weekly} />}
+      {p.needs > 0 && size !== 's' && <span className="field-needs">◆ {p.needs} need you</span>}
+      {p.notes > 0 && size !== 's' && <span>{p.notes} notes</span>}
+    </>
+  );
+
+  const body = tiny ? undefined : (
+    <>
+      <PaneTraces projectId={p.id} />
+      {p.lastSubject && <span className="field-subject">{p.lastSubject}</span>}
+    </>
+  );
+
+  const common = {
+    title: p.name,
+    meta,
+    count: tiny ? undefined : p.open,
+    size,
+    depth: p.depth,
+    tilt,
+    footer,
+    children: body,
+    className: 'field-pane',
+  };
+  return p.href ? <Pane {...common} href={p.href} /> : <Pane {...common} />;
+}

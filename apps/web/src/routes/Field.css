@@ -1,0 +1,215 @@
+/* The Field (DESIGN.md §3, §4): panes in space over a floor grid, with an optional side column. */
+
+.field-view {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 0 24px 24px;
+}
+
+/* --- The bar: what the workshop holds, the line's state, the list toggle ---------------- */
+
+.field-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 18px;
+  min-height: 44px;
+}
+
+.field-bar-gap {
+  flex: 1;
+}
+
+.field-stat {
+  font-size: var(--fs-small);
+}
+.field-stat[data-tone='live'] {
+  color: var(--live);
+}
+.field-stat[data-tone='signal'] {
+  color: var(--signal);
+}
+.field-stat[data-tone='attention'] {
+  color: var(--attention);
+}
+
+.field-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-label);
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.field-link[data-link='live'] {
+  color: var(--live);
+}
+.field-link[data-link='live'] .dot {
+  background: var(--live);
+  box-shadow: 0 0 10px var(--live);
+}
+.field-link[data-link='offline'] {
+  color: var(--attention-ink);
+}
+.field-link[data-link='offline'] .dot {
+  background: var(--attention);
+}
+
+.field-layout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 16px;
+}
+
+/* The named place for panes beside the Field: Stream (#11) and Needs you (#12). */
+.field-side {
+  flex: 1 1 300px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.field-empty {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  min-height: 560px;
+  margin: 0;
+}
+
+/* --- The stage: free-form panes ---------------------------------------------------------- */
+
+.field-stage {
+  position: relative;
+  flex: 999 1 680px;
+  min-width: 0;
+  min-height: 560px;
+  overflow: hidden;
+}
+
+.field-links {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.field-links line {
+  stroke: rgb(92 225 255 / 0.4);
+  stroke-width: 1.5;
+  stroke-dasharray: 0 7;
+  stroke-linecap: round;
+}
+
+.field-slot {
+  position: absolute;
+  display: flex;
+  touch-action: none;
+  user-select: none;
+  transition:
+    left var(--t-settle) var(--ease),
+    top var(--t-settle) var(--ease);
+}
+
+.field-slot > .pane {
+  flex: 1;
+}
+
+.field-slot[data-dragging] {
+  cursor: grabbing;
+  transition: none;
+}
+
+.field-slot[data-dragging] .pane-frame {
+  border-color: var(--edge-lit);
+  box-shadow: var(--glow);
+}
+
+.field-legend {
+  position: absolute;
+  left: 4px;
+  bottom: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  letter-spacing: 0.04em;
+  text-transform: none;
+}
+
+.field-legend [data-tone='live'] {
+  color: var(--live);
+}
+
+/* --- Inside a project pane --------------------------------------------------------------- */
+
+.field-meta {
+  display: flex;
+  gap: 0 6px;
+  white-space: nowrap;
+}
+.field-meta > span {
+  flex: none;
+}
+/* A long branch gives way first, so CI and the age always show. */
+.field-meta > .field-branch {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.field-meta > span + span::before {
+  content: '·';
+  margin-right: 6px;
+  color: var(--muted);
+}
+.field-meta [data-tone='live'] {
+  color: var(--live);
+}
+.field-meta [data-tone='attention'] {
+  color: var(--attention-ink);
+}
+
+.field-subject {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
+
+.pane[data-size='s'] .field-subject {
+  -webkit-line-clamp: 1;
+  line-clamp: 1;
+}
+
+.field-needs {
+  color: var(--attention);
+}
+
+/* --- The list: same panes, ranked -------------------------------------------------------- */
+
+.field-list {
+  flex: 999 1 680px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* Rows stay flush: depth still fades the glass, but nothing is pushed back. */
+.field-list .pane[data-depth] {
+  --z: 0px;
+  width: 100%;
+}
+
+@media (max-width: 760px) {
+  .field-view {
+    padding: 0 16px 16px;
+  }
+}
