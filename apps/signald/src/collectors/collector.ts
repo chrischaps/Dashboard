@@ -1,0 +1,45 @@
+import type { SignalEvent } from '@signal/shared';
+import type { Store } from '../store/store.js';
+
+/**
+ * What a collector gets: a way to publish, and a read of what the store already holds so it
+ * can skip events that change nothing. It never touches SQLite directly.
+ */
+export interface CollectorContext {
+  /** Applies events in one transaction and streams them to every client. */
+  publish(...events: SignalEvent[]): void;
+  /** The store's current picture, e.g. to diff a fresh scan against. */
+  snapshot: Store['snapshot'];
+}
+
+/**
+ * A source of events (DESIGN.md §6): the project registry, git, GitHub, sessions, the Vault.
+ * `start` begins its work and returns how to stop it.
+ */
+export interface Collector {
+  name: string;
+  start(ctx: CollectorContext): Stop | Promise<Stop>;
+}
+
+export type Stop = () => void | Promise<void>;
+
+export function contextFor(store: Store, name: string): CollectorContext {
+  return {
+    publish: (...events) => {
+      try {
+        store.publishAll(events);
+      } catch (err) {
+        console.error(`collector ${name}: publish failed`, err);
+      }
+    },
+    snapshot: () => store.snapshot(),
+  };
+}
+
+/** Starts every collector against the store. Returns one function that stops them all. */
+export async function startCollectors(store: Store, collectors: Collector[]): Promise<Stop> {
+  const stops = await Promise.all(collectors.map((c) => c.start(contextFor(store, c.name))));
+  return async () => {
+    await Promise.all(stops.map((stop) => stop()));
+  };
+}

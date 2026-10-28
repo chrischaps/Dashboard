@@ -22,6 +22,20 @@ describe('createApp', () => {
     expect(loadConfig([]).mode).toBe('production');
   });
 
+  it('keeps the store in the Signal home unless told otherwise', () => {
+    const home = mkdtempSync(join(tmpdir(), 'signal-home-'));
+    const env = { SIGNAL_HOME: home };
+    expect(loadConfig([], env).dbPath).toBe(join(home, 'signal.db'));
+    expect(loadConfig(['--fake'], env).dbPath).toBe(join(home, 'signal-fake.db'));
+    expect(loadConfig([], { ...env, SIGNAL_DB: 'x.db' }).dbPath).toBe('x.db');
+    expect(
+      loadConfig(['--db', 'y.db', '--port', '4400'], { ...env, SIGNAL_DB: 'x.db' }),
+    ).toMatchObject({
+      dbPath: 'y.db',
+      port: 4400,
+    });
+  });
+
   it('serves the built UI, with client routes falling back to index.html', async () => {
     const webDist = mkdtempSync(join(tmpdir(), 'signal-web-'));
     writeFileSync(join(webDist, 'index.html'), '<title>Signal</title>');

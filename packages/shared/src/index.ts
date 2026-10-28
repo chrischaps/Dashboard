@@ -1,4 +1,9 @@
-// Shared between signald and the web UI. The typed event schema lands here with #3.
+// Shared between signald and the web UI: constants, the §7 model and the typed event schema.
+// Imports here use .ts: vite.config.ts loads this package with plain Node, which needs them.
+
+export * from './model.ts';
+export * from './events.ts';
+export * from './reduce.ts';
 
 /** signald listens here, on 127.0.0.1 only (DESIGN.md §5). */
 export const SIGNAL_HOST = '127.0.0.1';
