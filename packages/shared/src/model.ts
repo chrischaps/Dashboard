@@ -1,0 +1,76 @@
+// The entities of DESIGN.md §7, as the daemon stores them and the UI holds them.
+// Timestamps are ISO-8601 strings; sizes are bytes.
+
+export interface Project {
+  id: string;
+  name: string;
+  path: string;
+  remote: string | null;
+  aliases: string[];
+  hidden: boolean;
+  links: string[];
+}
+
+export interface Worktree {
+  path: string;
+  projectId: string;
+  branch: string | null;
+  issueN: number | null;
+  dirtyCount: number;
+  unmergedCount: number;
+  onDefault: boolean;
+  sizeBytes: number | null;
+  mtime: string | null;
+}
+
+export type IssueState = 'open' | 'closed';
+
+export interface Issue {
+  projectId: string;
+  n: number;
+  title: string;
+  state: IssueState;
+  labels: string[];
+  updatedAt: string;
+  claimedBy: string | null;
+  /** When the claim branch was pushed. §7 calls this claim_age; the age is derived from it. */
+  claimedAt: string | null;
+}
+
+export type SessionStatus = 'working' | 'waiting' | 'idle' | 'done' | 'failed';
+
+export interface Session {
+  sessionId: string;
+  pid: number | null;
+  projectId: string | null;
+  cwd: string;
+  kind: string;
+  name: string;
+  status: SessionStatus;
+  issueN: number | null;
+  rssBytes: number;
+  startedAt: string;
+  seenAt: string;
+}
+
+export interface Note {
+  path: string;
+  title: string;
+  date: string | null;
+  projectId: string | null;
+  cloudOnly: boolean;
+  mtime: string;
+}
+
+/** One row of the `event` table: the Stream, and the log `/events` resumes from. */
+export interface StreamEntry {
+  id: number;
+  at: string;
+  kind: string;
+  projectId: string | null;
+  ref: string;
+  summary: string;
+}
+
+/** Issues are keyed by project and number, e.g. `dashboard#3`. */
+export const issueKey = (projectId: string, n: number): string => `${projectId}#${n}`;

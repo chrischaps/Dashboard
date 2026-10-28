@@ -6,17 +6,23 @@
   "type": "module",
   "scripts": {
     "dev": "node --watch --import tsx src/main.ts --dev",
+    "dev:fake": "node --watch --import tsx src/main.ts --dev --fake",
     "start": "node --import tsx src/main.ts",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "repaint": "node --import tsx scripts/repaint.ts",
+    "registry": "node --import tsx scripts/registry.ts"
   },
   "dependencies": {
     "@hono/node-server": "^2.1.5",
     "@signal/shared": "workspace:^",
+    "better-sqlite3": "^13.0.3",
+    "execa": "^9",
     "hono": "^4.13.14",
     "tsx": "^4.23.15"
   },
   "devDependencies": {
+    "@types/better-sqlite3": "^9.6.0",
     "@types/node": "^22",
     "typescript": "~6.0.3",
     "vitest": "^5"

@@ -1,0 +1,55 @@
+import type { SignalEvent } from '@signal/shared';
+
+export interface Description {
+  projectId: string | null;
+  /** What the event is about: an issue key, a path, a session id. */
+  ref: string;
+  /** One line for the Stream. */
+  summary: string;
+}
+
+/** Turns an event into its Stream row. */
+export function describe(e: SignalEvent): Description {
+  switch (e.kind) {
+    case 'project.upserted':
+      return {
+        projectId: e.project.id,
+        ref: e.project.id,
+        summary: `${e.project.name} is tracked`,
+      };
+    case 'project.removed':
+      return { projectId: e.id, ref: e.id, summary: `${e.id} is no longer tracked` };
+    case 'worktree.upserted':
+      return {
+        projectId: e.worktree.projectId,
+        ref: e.worktree.path,
+        summary: `worktree ${e.worktree.branch ?? '(detached)'} · ${e.worktree.dirtyCount} dirty`,
+      };
+    case 'worktree.removed':
+      return { projectId: null, ref: e.path, summary: `worktree removed: ${e.path}` };
+    case 'issue.updated':
+      return {
+        projectId: e.issue.projectId,
+        ref: `${e.issue.projectId}#${e.issue.n}`,
+        summary: `#${e.issue.n} ${e.issue.title} · ${e.issue.state}`,
+      };
+    case 'claim.taken':
+      return {
+        projectId: e.projectId,
+        ref: `${e.projectId}#${e.n}`,
+        summary: `#${e.n} claimed by ${e.by}`,
+      };
+    case 'claim.released':
+      return { projectId: e.projectId, ref: `${e.projectId}#${e.n}`, summary: `#${e.n} released` };
+    case 'session.status':
+      return {
+        projectId: e.session.projectId,
+        ref: e.session.sessionId,
+        summary: `${e.session.name} is ${e.session.status}`,
+      };
+    case 'session.ended':
+      return { projectId: null, ref: e.sessionId, summary: `session ${e.sessionId} ended` };
+    case 'note.added':
+      return { projectId: e.note.projectId, ref: e.note.path, summary: `note: ${e.note.title}` };
+  }
+}

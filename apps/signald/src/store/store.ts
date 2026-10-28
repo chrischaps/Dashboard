@@ -1,0 +1,324 @@
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+import Database from 'better-sqlite3';
+import {
+  STREAM_WINDOW,
+  issueKey,
+  type Issue,
+  type Note,
+  type Patch,
+  type Project,
+  type Session,
+  type SignalEvent,
+  type Snapshot,
+  type StreamEntry,
+  type Worktree,
+} from '@signal/shared';
+import { EventBus } from './bus.js';
+import { describe } from './describe.js';
+import { migrate } from './migrations.js';
+
+export interface StoreOptions {
+  /** A file path, or ':memory:' for tests. */
+  path: string;
+  /** How many events the log keeps for Last-Event-ID resumes. */
+  retain?: number;
+  now?: () => Date;
+}
+
+/**
+ * The daemon's state, in SQLite (DESIGN.md §5, §7). Collectors call `publish()`; it writes the
+ * change and its Stream row in one transaction, then hands the resulting patch to every
+ * subscriber. `snapshot()` reads the whole picture back, which is what a cold start paints.
+ */
+export class Store {
+  private readonly bus = new EventBus<Patch>();
+  private readonly retain: number;
+  private readonly now: () => Date;
+  private sincePrune = 0;
+
+  static open(options: StoreOptions): Store {
+    if (options.path !== ':memory:') mkdirSync(dirname(options.path), { recursive: true });
+    const db = new Database(options.path);
+    db.pragma('journal_mode = WAL');
+    db.pragma('synchronous = NORMAL');
+    migrate(db);
+    return new Store(db, options);
+  }
+
+  private constructor(
+    readonly db: Database.Database,
+    options: StoreOptions,
+  ) {
+    this.retain = options.retain ?? 10_000;
+    this.now = options.now ?? (() => new Date());
+  }
+
+  /** Applies one event. Returns the patch that subscribers received. */
+  publish(event: SignalEvent): Patch {
+    return this.publishAll([event])[0]!;
+  }
+
+  /** Applies several events in one transaction, so a collector's batch lands all at once. */
+  publishAll(events: readonly SignalEvent[]): Patch[] {
+    const patches = this.db.transaction(() => events.map((e) => this.write(e)))();
+    this.sincePrune += patches.length;
+    if (this.sincePrune >= 256) this.prune();
+    for (const patch of patches) this.bus.emit(patch);
+    return patches;
+  }
+
+  subscribe(listener: (patch: Patch) => void): () => void {
+    return this.bus.subscribe(listener);
+  }
+
+  /** The id of the last logged event, 0 if there are none. */
+  cursor(): number {
+    return (this.stmt('SELECT coalesce(max(id), 0) AS id FROM event').get() as { id: number }).id;
+  }
+
+  snapshot(): Snapshot {
+    // One read transaction, so the cursor matches the rows.
+    return this.db.transaction(() => ({
+      cursor: this.cursor(),
+      projects: keyBy(this.all('SELECT * FROM project').map(toProject), (p) => p.id),
+      worktrees: keyBy(this.all('SELECT * FROM worktree').map(toWorktree), (w) => w.path),
+      issues: keyBy(this.all('SELECT * FROM issue').map(toIssue), (i) =>
+        issueKey(i.projectId, i.n),
+      ),
+      sessions: keyBy(this.all('SELECT * FROM session').map(toSession), (s) => s.sessionId),
+      notes: keyBy(this.all('SELECT * FROM note').map(toNote), (n) => n.path),
+      stream: this.stmt(
+        'SELECT id, at, kind, project_id, ref, summary FROM event ORDER BY id DESC LIMIT ?',
+      )
+        .all(STREAM_WINDOW)
+        .map((row) => toStreamEntry(row as Row)),
+    }))();
+  }
+
+  /**
+   * The patches after `cursor`, oldest first, or null when the log can't bridge the gap
+   * (it was pruned past that point, or the cursor is from another database). Null means
+   * "send a snapshot instead".
+   */
+  since(cursor: number): Patch[] | null {
+    const { lo, hi } = this.stmt('SELECT min(id) AS lo, max(id) AS hi FROM event').get() as {
+      lo: number | null;
+      hi: number | null;
+    };
+    if (cursor < 0 || cursor > (hi ?? 0)) return null;
+    if (lo !== null && cursor < lo - 1) return null;
+    return this.stmt('SELECT * FROM event WHERE id > ? ORDER BY id')
+      .all(cursor)
+      .map((row) => ({
+        entry: toStreamEntry(row as Row),
+        event: JSON.parse((row as Row).payload as string) as SignalEvent,
+      }));
+  }
+
+  close(): void {
+    this.db.close();
+  }
+
+  private write(event: SignalEvent): Patch {
+    this.applyToTables(event);
+    const at = this.now().toISOString();
+    const d = describe(event);
+    const id = Number(
+      this.stmt(
+        'INSERT INTO event (at, kind, project_id, ref, summary, payload) VALUES (?, ?, ?, ?, ?, ?)',
+      ).run(at, event.kind, d.projectId, d.ref, d.summary, JSON.stringify(event)).lastInsertRowid,
+    );
+    return { entry: { id, at, kind: event.kind, ...d }, event };
+  }
+
+  private applyToTables(e: SignalEvent): void {
+    switch (e.kind) {
+      case 'project.upserted': {
+        const p = e.project;
+        this.stmt(
+          `INSERT OR REPLACE INTO project (id, name, path, remote, aliases, hidden, links)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        ).run(p.id, p.name, p.path, p.remote, json(p.aliases), +p.hidden, json(p.links));
+        return;
+      }
+      case 'project.removed':
+        this.stmt('DELETE FROM project WHERE id = ?').run(e.id);
+        return;
+      case 'worktree.upserted': {
+        const w = e.worktree;
+        this.stmt(
+          `INSERT OR REPLACE INTO worktree (path, project_id, branch, issue_n, dirty_count,
+             unmerged_count, on_default, size_bytes, mtime) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).run(
+          w.path,
+          w.projectId,
+          w.branch,
+          w.issueN,
+          w.dirtyCount,
+          w.unmergedCount,
+          +w.onDefault,
+          w.sizeBytes,
+          w.mtime,
+        );
+        return;
+      }
+      case 'worktree.removed':
+        this.stmt('DELETE FROM worktree WHERE path = ?').run(e.path);
+        return;
+      case 'issue.updated': {
+        const i = e.issue;
+        this.stmt(
+          `INSERT OR REPLACE INTO issue (project_id, n, title, state, labels, updated_at,
+             claimed_by, claimed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).run(
+          i.projectId,
+          i.n,
+          i.title,
+          i.state,
+          json(i.labels),
+          i.updatedAt,
+          i.claimedBy,
+          i.claimedAt,
+        );
+        return;
+      }
+      case 'claim.taken':
+        this.stmt(
+          'UPDATE issue SET claimed_by = ?, claimed_at = ? WHERE project_id = ? AND n = ?',
+        ).run(e.by, e.at, e.projectId, e.n);
+        return;
+      case 'claim.released':
+        this.stmt(
+          'UPDATE issue SET claimed_by = NULL, claimed_at = NULL WHERE project_id = ? AND n = ?',
+        ).run(e.projectId, e.n);
+        return;
+      case 'session.status': {
+        const s = e.session;
+        this.stmt(
+          `INSERT OR REPLACE INTO session (session_id, pid, project_id, cwd, kind, name, status,
+             issue_n, rss_bytes, started_at, seen_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).run(
+          s.sessionId,
+          s.pid,
+          s.projectId,
+          s.cwd,
+          s.kind,
+          s.name,
+          s.status,
+          s.issueN,
+          s.rssBytes,
+          s.startedAt,
+          s.seenAt,
+        );
+        return;
+      }
+      case 'session.ended':
+        this.stmt('DELETE FROM session WHERE session_id = ?').run(e.sessionId);
+        return;
+      case 'note.added': {
+        const n = e.note;
+        this.stmt(
+          `INSERT OR REPLACE INTO note (path, title, date, project_id, cloud_only, mtime)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        ).run(n.path, n.title, n.date, n.projectId, +n.cloudOnly, n.mtime);
+        return;
+      }
+    }
+  }
+
+  private prune(): void {
+    this.sincePrune = 0;
+    this.stmt('DELETE FROM event WHERE id <= (SELECT max(id) FROM event) - ?').run(this.retain);
+  }
+
+  private readonly statements = new Map<string, Database.Statement>();
+  private stmt(sql: string): Database.Statement {
+    let s = this.statements.get(sql);
+    if (!s) {
+      s = this.db.prepare(sql);
+      this.statements.set(sql, s);
+    }
+    return s;
+  }
+
+  private all(sql: string): Row[] {
+    return this.stmt(sql).all() as Row[];
+  }
+}
+
+type Row = Record<string, unknown>;
+
+const json = (value: unknown) => JSON.stringify(value);
+const str = (v: unknown) => v as string;
+const strOrNull = (v: unknown) => (v ?? null) as string | null;
+const numOrNull = (v: unknown) => (v ?? null) as number | null;
+
+function keyBy<T>(items: T[], key: (item: T) => string): Record<string, T> {
+  return Object.fromEntries(items.map((item) => [key(item), item]));
+}
+
+const toProject = (r: Row): Project => ({
+  id: str(r.id),
+  name: str(r.name),
+  path: str(r.path),
+  remote: strOrNull(r.remote),
+  aliases: JSON.parse(str(r.aliases)) as string[],
+  hidden: r.hidden === 1,
+  links: JSON.parse(str(r.links)) as string[],
+});
+
+const toWorktree = (r: Row): Worktree => ({
+  path: str(r.path),
+  projectId: str(r.project_id),
+  branch: strOrNull(r.branch),
+  issueN: numOrNull(r.issue_n),
+  dirtyCount: r.dirty_count as number,
+  unmergedCount: r.unmerged_count as number,
+  onDefault: r.on_default === 1,
+  sizeBytes: numOrNull(r.size_bytes),
+  mtime: strOrNull(r.mtime),
+});
+
+const toIssue = (r: Row): Issue => ({
+  projectId: str(r.project_id),
+  n: r.n as number,
+  title: str(r.title),
+  state: r.state as Issue['state'],
+  labels: JSON.parse(str(r.labels)) as string[],
+  updatedAt: str(r.updated_at),
+  claimedBy: strOrNull(r.claimed_by),
+  claimedAt: strOrNull(r.claimed_at),
+});
+
+const toSession = (r: Row): Session => ({
+  sessionId: str(r.session_id),
+  pid: numOrNull(r.pid),
+  projectId: strOrNull(r.project_id),
+  cwd: str(r.cwd),
+  kind: str(r.kind),
+  name: str(r.name),
+  status: r.status as Session['status'],
+  issueN: numOrNull(r.issue_n),
+  rssBytes: r.rss_bytes as number,
+  startedAt: str(r.started_at),
+  seenAt: str(r.seen_at),
+});
+
+const toNote = (r: Row): Note => ({
+  path: str(r.path),
+  title: str(r.title),
+  date: strOrNull(r.date),
+  projectId: strOrNull(r.project_id),
+  cloudOnly: r.cloud_only === 1,
+  mtime: str(r.mtime),
+});
+
+const toStreamEntry = (r: Row): StreamEntry => ({
+  id: r.id as number,
+  at: str(r.at),
+  kind: str(r.kind),
+  projectId: strOrNull(r.project_id),
+  ref: str(r.ref),
+  summary: str(r.summary),
+});

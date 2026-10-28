@@ -7,6 +7,20 @@
       "runtimeArgs": ["dev"],
       "port": 4317,
       "url": "http://127.0.0.1:4317"
+    },
+    {
+      "name": "signal-fake",
+      "runtimeExecutable": "pnpm",
+      "runtimeArgs": ["dev:fake"],
+      "port": 4317,
+      "url": "http://127.0.0.1:4317"
+    },
+    {
+      "name": "signald-fake-4318",
+      "runtimeExecutable": "pnpm",
+      "runtimeArgs": ["--filter", "@signal/signald", "start", "--fake", "--port", "4318"],
+      "port": 4318,
+      "url": "http://127.0.0.1:4318"
     }
   ]
 }

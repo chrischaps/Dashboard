@@ -1,0 +1,67 @@
+import { STREAM_WINDOW, type Patch, type SignalEvent, type Snapshot } from './events.ts';
+import { issueKey } from './model.ts';
+
+export const emptySnapshot = (): Snapshot => ({
+  cursor: 0,
+  projects: {},
+  worktrees: {},
+  issues: {},
+  sessions: {},
+  notes: {},
+  stream: [],
+});
+
+/**
+ * Applies a patch to a snapshot and returns a new one; the inputs are not touched. It mirrors
+ * what signald's store does in SQLite, so a client that applies every patch to the snapshot it
+ * was sent ends up with what a fresh snapshot would show. Patches at or below the cursor are
+ * ignored, which makes replays after a reconnect harmless.
+ */
+export function reduce(state: Snapshot, patch: Patch): Snapshot {
+  if (patch.entry.id <= state.cursor) return state;
+  const next: Snapshot = {
+    ...applyEvent(state, patch.event),
+    cursor: patch.entry.id,
+    stream: [patch.entry, ...state.stream].slice(0, STREAM_WINDOW),
+  };
+  return next;
+}
+
+function applyEvent(s: Snapshot, e: SignalEvent): Snapshot {
+  switch (e.kind) {
+    case 'project.upserted':
+      return { ...s, projects: { ...s.projects, [e.project.id]: e.project } };
+    case 'project.removed':
+      return { ...s, projects: without(s.projects, e.id) };
+    case 'worktree.upserted':
+      return { ...s, worktrees: { ...s.worktrees, [e.worktree.path]: e.worktree } };
+    case 'worktree.removed':
+      return { ...s, worktrees: without(s.worktrees, e.path) };
+    case 'issue.updated':
+      return { ...s, issues: { ...s.issues, [issueKey(e.issue.projectId, e.issue.n)]: e.issue } };
+    case 'claim.taken':
+    case 'claim.released': {
+      const key = issueKey(e.projectId, e.n);
+      const issue = s.issues[key];
+      if (!issue) return s;
+      const claim =
+        e.kind === 'claim.taken'
+          ? { claimedBy: e.by, claimedAt: e.at }
+          : { claimedBy: null, claimedAt: null };
+      return { ...s, issues: { ...s.issues, [key]: { ...issue, ...claim } } };
+    }
+    case 'session.status':
+      return { ...s, sessions: { ...s.sessions, [e.session.sessionId]: e.session } };
+    case 'session.ended':
+      return { ...s, sessions: without(s.sessions, e.sessionId) };
+    case 'note.added':
+      return { ...s, notes: { ...s.notes, [e.note.path]: e.note } };
+  }
+}
+
+function without<T>(record: Record<string, T>, key: string): Record<string, T> {
+  if (!(key in record)) return record;
+  const copy = { ...record };
+  delete copy[key];
+  return copy;
+}
