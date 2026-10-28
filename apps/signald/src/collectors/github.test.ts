@@ -183,6 +183,35 @@ describe('github collector', () => {
     expect(issues['a/b#2']!.state).toBe('closed');
   });
 
+  it('carries when an issue was opened, and fills it in on issues stored without it', async () => {
+    const node = {
+      ...issueNode(1, undefined, ['needs-decision']),
+      createdAt: '2026-10-01T00:00:00Z',
+    };
+    const { store, poller } = setup(() => ok({ open: [node] }));
+    store.publishAll([
+      { kind: 'project.upserted', project: project('a/b') },
+      // As #7 stored it, before migration 4: same title, labels and updatedAt, no createdAt.
+      {
+        kind: 'issue.updated',
+        issue: {
+          projectId: 'a/b',
+          n: 1,
+          title: 'Issue 1',
+          state: 'open',
+          labels: ['needs-decision'],
+          updatedAt: '2026-10-20T00:00:00Z',
+          claimedBy: null,
+          claimedAt: null,
+        },
+      },
+    ]);
+    const before = store.cursor();
+    await poller.tick();
+    expect(store.cursor()).toBe(before + 1);
+    expect(store.snapshot().issues['a/b#1']!.createdAt).toBe('2026-10-01T00:00:00Z');
+  });
+
   it('only asks about shown projects with a GitHub remote, and only reads', async () => {
     const { store, calls, poller } = setup(() => ok({ open: [] }));
     store.publishAll([

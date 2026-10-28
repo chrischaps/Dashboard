@@ -57,7 +57,7 @@ ${fragments()}`;
 
 function fragments(): string {
   return `
-fragment Fields on Issue { number title updatedAt labels(first: 30) { nodes { name } } }
+fragment Fields on Issue { number title createdAt updatedAt labels(first: 30) { nodes { name } } }
 fragment Page on IssueConnection {
   totalCount
   pageInfo { hasNextPage endCursor }
@@ -68,6 +68,7 @@ fragment Page on IssueConnection {
 interface IssueNode {
   number: number;
   title: string;
+  createdAt?: string;
   updatedAt: string;
   closedAt?: string | null;
   labels: { nodes: { name: string }[] };
@@ -119,6 +120,7 @@ export function toIssue(projectId: string, node: IssueNode, state: Issue['state'
     state,
     labels: node.labels.nodes.map((l) => l.name),
     updatedAt: node.updatedAt,
+    ...(node.createdAt ? { createdAt: node.createdAt } : {}),
     claimedBy: null,
     claimedAt: null,
     ...(state === 'closed' && node.closedAt ? { closedAt: node.closedAt } : {}),

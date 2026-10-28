@@ -277,6 +277,7 @@ function sameIssue(a: Issue | undefined, b: Issue): boolean {
     a.state === b.state &&
     a.updatedAt === b.updatedAt &&
     (a.closedAt ?? null) === (b.closedAt ?? null) &&
+    a.createdAt === b.createdAt &&
     JSON.stringify(a.labels) === JSON.stringify(b.labels)
   );
 }

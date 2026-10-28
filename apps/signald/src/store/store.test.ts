@@ -141,6 +141,21 @@ describe('Store', () => {
     expect(store.since(301)).toBeNull();
   });
 
+  it('keeps when an issue was opened across a restart (migration 4)', () => {
+    const path = tempDb();
+    const first = Store.open({ path });
+    first.publishAll([
+      { kind: 'issue.updated', issue: { ...issue(1), createdAt: '2026-10-01T00:00:00.000Z' } },
+      { kind: 'issue.updated', issue: issue(2) },
+    ]);
+    first.close();
+    const second = Store.open({ path });
+    const issues = second.snapshot().issues;
+    expect(issues['p#1']!.createdAt).toBe('2026-10-01T00:00:00.000Z');
+    expect('createdAt' in issues['p#2']!).toBe(false);
+    second.close();
+  });
+
   it('keeps everything across a restart, and repaints well under 500 ms', () => {
     const path = tempDb();
     const first = Store.open({ path });

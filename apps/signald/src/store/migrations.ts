@@ -143,6 +143,12 @@ export const MIGRATIONS: readonly string[] = [
     PRIMARY KEY (project_id, id)
   );
   `,
+
+  // Migration 4 (#12, Needs you): when an issue was opened, so the oldest decision comes first.
+  // Rows from before it stay NULL until the next poll, which fills them in.
+  /* 4 */ `
+  ALTER TABLE issue ADD COLUMN created_at TEXT;
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;
