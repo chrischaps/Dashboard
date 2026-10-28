@@ -4,12 +4,25 @@
   "title": "SweepPlan",
   "description": "The read-only inventory Sweep produces: every stale session, worktree and build cache it found, with evidence and a verdict. $defs.SweepReport describes what execute.ps1 writes after a sweep.",
   "type": "object",
-  "required": ["schema", "generatedAt", "host", "root", "planHash", "disk", "totals", "items", "warnings"],
+  "required": [
+    "schema",
+    "generatedAt",
+    "host",
+    "root",
+    "planHash",
+    "disk",
+    "totals",
+    "items",
+    "warnings"
+  ],
   "properties": {
     "schema": { "const": "signal.sweep.plan/1" },
     "generatedAt": { "type": "string", "format": "date-time" },
     "host": { "type": "string" },
-    "root": { "type": "string", "description": "The folder scanned for repos and target-* caches, e.g. C:\\Users\\chris\\dev." },
+    "root": {
+      "type": "string",
+      "description": "The folder scanned for repos and target-* caches, e.g. C:\\Users\\chris\\dev."
+    },
     "durationMs": { "type": "integer", "minimum": 0 },
     "planHash": {
       "type": "string",
@@ -46,7 +59,11 @@
             ]
           }
         },
-        "sessionRamBytes": { "type": "integer", "minimum": 0, "description": "RAM held by all live sessions (each pid plus its children)." },
+        "sessionRamBytes": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "RAM held by all live sessions (each pid plus its children)."
+        },
         "executable": {
           "type": "object",
           "description": "The safe items Sweep itself can run (manual ones, such as desktop sessions, excluded).",
@@ -98,9 +115,26 @@
       "type": "object",
       "required": ["type", "manual", "command", "note"],
       "properties": {
-        "type": { "enum": ["worktree-remove", "worktree-prune", "delete-dir", "claude-stop", "close-in-app", "cargo-clean", "claude-purge"] },
-        "manual": { "type": "boolean", "description": "True when Sweep never runs it; the user does it themselves." },
-        "command": { "type": "array", "items": { "type": "string" }, "description": "The argv that would run, never a shell string." },
+        "type": {
+          "enum": [
+            "worktree-remove",
+            "worktree-prune",
+            "delete-dir",
+            "claude-stop",
+            "close-in-app",
+            "cargo-clean",
+            "claude-purge"
+          ]
+        },
+        "manual": {
+          "type": "boolean",
+          "description": "True when Sweep never runs it; the user does it themselves."
+        },
+        "command": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "The argv that would run, never a shell string."
+        },
         "note": { "type": "string" }
       }
     },
@@ -118,7 +152,10 @@
         "issue": { "$ref": "#/$defs/Issue" },
         "sizeBytes": { "type": ["integer", "null"], "minimum": 0 },
         "ramBytes": { "type": ["integer", "null"], "minimum": 0 },
-        "evidence": { "type": "object", "description": "The facts behind the verdict; the fields depend on kind (see the allOf below)." },
+        "evidence": {
+          "type": "object",
+          "description": "The facts behind the verdict; the fields depend on kind (see the allOf below)."
+        },
         "action": { "$ref": "#/$defs/Action" }
       },
       "allOf": [
@@ -127,13 +164,40 @@
           "then": {
             "properties": {
               "evidence": {
-                "required": ["repoPath", "branch", "head", "detached", "locked", "prunable", "exists", "issueNumber", "defaultRef",
-                             "dirtyCount", "dirtySample", "aheadCount", "unmergedCount", "onDefault", "claimsKnown", "claim", "usedBy", "liveSessions"],
+                "required": [
+                  "repoPath",
+                  "branch",
+                  "head",
+                  "detached",
+                  "locked",
+                  "prunable",
+                  "exists",
+                  "issueNumber",
+                  "defaultRef",
+                  "dirtyCount",
+                  "dirtySample",
+                  "aheadCount",
+                  "unmergedCount",
+                  "onDefault",
+                  "claimsKnown",
+                  "claim",
+                  "usedBy",
+                  "liveSessions"
+                ],
                 "properties": {
                   "dirtyCount": { "type": ["integer", "null"] },
-                  "unmergedCount": { "type": ["integer", "null"], "description": "Commits whose patch isn't in defaultRef, plus merge commits." },
-                  "aheadCount": { "type": ["integer", "null"], "description": "Raw rev-list count of defaultRef..HEAD." },
-                  "claim": { "type": ["string", "null"], "description": "SHA of claim/issue-N on origin, if live." },
+                  "unmergedCount": {
+                    "type": ["integer", "null"],
+                    "description": "Commits whose patch isn't in defaultRef, plus merge commits."
+                  },
+                  "aheadCount": {
+                    "type": ["integer", "null"],
+                    "description": "Raw rev-list count of defaultRef..HEAD."
+                  },
+                  "claim": {
+                    "type": ["string", "null"],
+                    "description": "SHA of claim/issue-N on origin, if live."
+                  },
                   "liveSessions": { "type": "array", "items": { "type": "object" } }
                 }
               }
@@ -141,7 +205,9 @@
           }
         },
         {
-          "if": { "properties": { "kind": { "const": "worktree" }, "verdict": { "const": "safe" } } },
+          "if": {
+            "properties": { "kind": { "const": "worktree" }, "verdict": { "const": "safe" } }
+          },
           "then": {
             "description": "The invariant: a safe worktree has no uncommitted or unmerged work, no claim and nothing in it.",
             "properties": {
@@ -170,25 +236,49 @@
             "properties": {
               "evidence": {
                 "required": ["pid", "sessionId", "kind", "status", "rssBytes", "treeRssBytes"],
-                "properties": { "status": { "type": "string" }, "idleHours": { "type": ["number", "null"] } }
+                "properties": {
+                  "status": { "type": "string" },
+                  "idleHours": { "type": ["number", "null"] }
+                }
               }
             }
           }
         },
         {
           "if": { "properties": { "kind": { "const": "cargo-cache" } } },
-          "then": { "properties": { "evidence": { "required": ["lastWriteAt", "hoursSinceWrite", "usedBy"] } } }
+          "then": {
+            "properties": {
+              "evidence": { "required": ["lastWriteAt", "hoursSinceWrite", "usedBy"] }
+            }
+          }
         },
         {
           "if": { "properties": { "kind": { "enum": ["repo-target", "claude-data"] } } },
-          "then": { "properties": { "verdict": { "enum": ["keep", "review"] }, "action": { "properties": { "manual": { "const": true } } } } }
+          "then": {
+            "properties": {
+              "verdict": { "enum": ["keep", "review"] },
+              "action": { "properties": { "manual": { "const": true } } }
+            }
+          }
         }
       ]
     },
 
     "SweepReport": {
       "type": "object",
-      "required": ["schema", "planHash", "startedAt", "finishedAt", "dryRun", "disk", "freedBytes", "plannedBytes", "counts", "results", "closeInApp"],
+      "required": [
+        "schema",
+        "planHash",
+        "startedAt",
+        "finishedAt",
+        "dryRun",
+        "disk",
+        "freedBytes",
+        "plannedBytes",
+        "counts",
+        "results",
+        "closeInApp"
+      ],
       "properties": {
         "schema": { "const": "signal.sweep.report/1" },
         "planHash": { "type": "string" },
@@ -200,10 +290,19 @@
         "disk": {
           "type": "object",
           "required": ["before", "after"],
-          "properties": { "before": { "$ref": "#/$defs/Disk" }, "after": { "$ref": "#/$defs/Disk" } }
+          "properties": {
+            "before": { "$ref": "#/$defs/Disk" },
+            "after": { "$ref": "#/$defs/Disk" }
+          }
         },
-        "freedBytes": { "type": "integer", "description": "Free space after minus before, as the drive reports it." },
-        "plannedBytes": { "type": "integer", "description": "Sum of the plan's sizes for the items that were done." },
+        "freedBytes": {
+          "type": "integer",
+          "description": "Free space after minus before, as the drive reports it."
+        },
+        "plannedBytes": {
+          "type": "integer",
+          "description": "Sum of the plan's sizes for the items that were done."
+        },
         "ramFreedBytes": { "type": "integer" },
         "counts": { "type": "object", "additionalProperties": { "type": "integer" } },
         "results": {
@@ -216,7 +315,9 @@
               "kind": { "type": "string" },
               "label": { "type": "string" },
               "path": { "type": "string" },
-              "outcome": { "enum": ["done", "skipped", "failed", "refused", "manual", "would-run"] },
+              "outcome": {
+                "enum": ["done", "skipped", "failed", "refused", "manual", "would-run"]
+              },
               "reason": { "type": "string" },
               "sizeBytes": { "type": ["integer", "null"] },
               "ramBytes": { "type": ["integer", "null"] },

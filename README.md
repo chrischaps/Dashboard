@@ -6,6 +6,29 @@ A local, live dashboard of the whole workshop. It shows every project as a pane 
 - Ticket plan: [docs/TICKETS.md](docs/TICKETS.md)
 - Mock-ups: [Dashboard Directions canvas](https://claude.ai/artifact/SzNjs9gbhmQAhr2DWwRcuY), page "Round 2 · techno", row D (Glass)
 
-The dashboard itself is still being planned. The first piece works today without it:
+## Getting started
+
+Needs Node 22+ and pnpm 9 (`npm i -g pnpm@9`, or `corepack enable` where corepack exists).
+
+```bash
+pnpm install
+pnpm dev     # signald on http://127.0.0.1:4317, proxying the Vite dev server on :5173
+pnpm start   # builds the UI, then signald serves it from apps/web/dist
+```
+
+`pnpm lint`, `pnpm format:check`, `pnpm typecheck` and `pnpm test` are what CI runs.
+
+## Layout
+
+| Path              | What it is                                                                                                   |
+| ----------------- | ------------------------------------------------------------------------------------------------------------ |
+| `apps/signald`    | The daemon (Node + Hono). `src/app.ts` exports `createApp()`, the one place middleware and routes are added. |
+| `apps/web`        | The UI (React + Vite + TS). `src/router.tsx` lists every route.                                              |
+| `packages/shared` | Types and constants shared by both: the port, `Health`, and (from #3) the event schema.                      |
+| `skills/sweep`    | The Sweep skill (#27), which works today from any Claude session. See below.                                 |
+
+## Skills
+
+The first piece works today without the dashboard:
 
 - **[Sweep](skills/sweep/SKILL.md)** (#27), a Claude Code skill that inventories idle sessions on closed issues, stale worktrees and cargo caches, gives each one a safe / review / keep verdict with its evidence, and removes only the safe ones after re-checking them. Install it by copying `skills/sweep` to `~/.claude/skills/sweep`, then ask any session to "run sweep". Its plan matches [`result.schema.json`](skills/sweep/result.schema.json), which the Sweep panel (#28) will render.

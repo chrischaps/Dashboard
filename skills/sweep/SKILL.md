@@ -16,11 +16,11 @@ Sweep finds stale work and what it costs, shows it with evidence, and cleans up 
 
 It runs on Windows (it uses `robocopy`, `Get-CimInstance` and Windows PowerShell 5.1). The scripts are in this skill's folder, next to this file:
 
-| Script | Does |
-|---|---|
+| Script                  | Does                                                                                                                                             |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `scripts/inventory.ps1` | Builds the `SweepPlan` (see `result.schema.json`) and prints a summary. Read-only: no `git fetch`, no writes except the `-Out` file. About 20 s. |
-| `scripts/execute.ps1` | Takes a plan and runs only its `safe`, non-manual items, after re-checking each. Writes a `SweepReport`. |
-| `scripts/lib.ps1` | The probes and verdict rules both share. |
+| `scripts/execute.ps1`   | Takes a plan and runs only its `safe`, non-manual items, after re-checking each. Writes a `SweepReport`.                                         |
+| `scripts/lib.ps1`       | The probes and verdict rules both share.                                                                                                         |
 
 Run them with `powershell -NoProfile -ExecutionPolicy Bypass -File "<this folder>\scripts\<script>.ps1" ...`.
 
@@ -38,13 +38,13 @@ Folders are sized with parallel `robocopy <dir> NULL /L /S /BYTES /NFL /NDL /NJH
 
 `lib.ps1` holds the rules. Anything that holds work or might be in use is decided before the issue state is looked at:
 
-| Kind | `keep` | `review` | `safe` |
-|---|---|---|---|
-| worktree | locked; a process or Claude session is in it; live claim; issue open; not tied to an issue | uncommitted files; unmerged commits; issue state, git state or claims can't be read | issue closed, clean, 0 unmerged, no claim, no session, no process; or its folder is already gone (prune) |
-| cargo cache | a process names it | written in the last 24 h | otherwise (it's rebuildable) |
-| session | busy; no `#N`; issue open | uncommitted files in its own worktree; issue state unknown | idle and its issue is closed |
-| repo `target/` | always (information only) | | |
-| Claude data | `purge` would resolve to another project | path is gone | never |
+| Kind           | `keep`                                                                                     | `review`                                                                            | `safe`                                                                                                   |
+| -------------- | ------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| worktree       | locked; a process or Claude session is in it; live claim; issue open; not tied to an issue | uncommitted files; unmerged commits; issue state, git state or claims can't be read | issue closed, clean, 0 unmerged, no claim, no session, no process; or its folder is already gone (prune) |
+| cargo cache    | a process names it                                                                         | written in the last 24 h                                                            | otherwise (it's rebuildable)                                                                             |
+| session        | busy; no `#N`; issue open                                                                  | uncommitted files in its own worktree; issue state unknown                          | idle and its issue is closed                                                                             |
+| repo `target/` | always (information only)                                                                  |                                                                                     |                                                                                                          |
+| Claude data    | `purge` would resolve to another project                                                   | path is gone                                                                        | never                                                                                                    |
 
 **Desktop sessions are never closed by Sweep.** A safe interactive session gets the `close-in-app` action, and the user closes it in the Claude app. Only background (`claude --bg`) sessions can be stopped, with `claude stop`.
 

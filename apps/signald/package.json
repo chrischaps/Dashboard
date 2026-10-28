@@ -1,0 +1,24 @@
+{
+  "name": "@signal/signald",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The Signal daemon: collectors, store, actions, and the UI server on 127.0.0.1:4317.",
+  "type": "module",
+  "scripts": {
+    "dev": "node --watch --import tsx src/main.ts --dev",
+    "start": "node --import tsx src/main.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@hono/node-server": "^2.1.5",
+    "@signal/shared": "workspace:^",
+    "hono": "^4.13.14",
+    "tsx": "^4.23.15"
+  },
+  "devDependencies": {
+    "@types/node": "^22",
+    "typescript": "~6.0.3",
+    "vitest": "^5"
+  }
+}
