@@ -1,5 +1,13 @@
-import type { GitState, Issue, Note, Project, Session, StreamEntry, Worktree } from './model.ts';
-import type { CiRun, Issue, Note, Project, Session, StreamEntry, Worktree } from './model.ts';
+import type {
+  CiRun,
+  GitState,
+  Issue,
+  Note,
+  Project,
+  Session,
+  StreamEntry,
+  Worktree,
+} from './model.ts';
 
 /**
  * Everything a collector can tell the store (DESIGN.md §10). Each one is applied to SQLite,
@@ -20,7 +28,7 @@ export type SignalEvent =
   | { kind: 'note.added'; note: Note }
   // Git (#6)
   | { kind: 'git.updated'; git: GitState }
-  | { kind: 'git.removed'; projectId: string };
+  | { kind: 'git.removed'; projectId: string }
   // GitHub (#7): a project's latest CI runs, replacing the ones it had.
   | { kind: 'ci.runs'; projectId: string; runs: CiRun[] };
 

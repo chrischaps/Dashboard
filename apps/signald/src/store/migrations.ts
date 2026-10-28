@@ -121,11 +121,8 @@ export const MIGRATIONS: readonly string[] = [
     dirty_count          INTEGER NOT NULL DEFAULT 0,
     weekly               TEXT NOT NULL DEFAULT '[]',
     weeks_from           TEXT NOT NULL
-
-  // >>> PLACEHOLDER for migration 2, which #6 (git collector) owns. It's a no-op here only so
-  // that #7's migration lands at version 3. When #6 and #7 are both in, replace this entry with
-  // #6's real migration 2. Never ship a database that has applied this placeholder. <<<
-  /* 2 */ `-- placeholder for #6 (git)`,
+  );
+  `,
 
   // Migration 3 (#7, GitHub collector): when an issue closed, for Landed today, and each
   // project's latest CI runs on its default branch.
