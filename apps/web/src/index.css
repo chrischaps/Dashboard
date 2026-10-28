@@ -1,0 +1,118 @@
+/* Placeholder styling until the Glass tokens land (#5). */
+:root {
+  font-family: ui-monospace, 'Cascadia Code', 'JetBrains Mono', Consolas, monospace;
+  color: #cfe8ef;
+  background: #05080c;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: radial-gradient(ellipse at 50% 120%, #0d2a33 0%, #05080c 60%);
+}
+
+a {
+  color: #6ee7f9;
+}
+
+.shell {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+}
+
+.shell-bar {
+  padding: 16px 24px;
+  border-bottom: 1px solid rgb(110 231 249 / 0.12);
+}
+
+.wordmark {
+  letter-spacing: 0.4em;
+  font-size: 12px;
+  color: #6ee7f9;
+}
+
+.shell-main {
+  flex: 1;
+  display: flex;
+}
+
+.field {
+  position: relative;
+  flex: 1;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  perspective: 600px;
+}
+
+.floor {
+  position: absolute;
+  inset: 45% -50% -40%;
+  background-image:
+    linear-gradient(rgb(110 231 249 / 0.14) 1px, transparent 1px),
+    linear-gradient(90deg, rgb(110 231 249 / 0.14) 1px, transparent 1px);
+  background-size: 48px 48px;
+  transform: rotateX(62deg);
+  transform-origin: top;
+  mask-image: linear-gradient(to bottom, transparent, black 30%, black 70%, transparent);
+}
+
+.carrier {
+  position: relative;
+  padding: 32px 40px;
+  max-width: 560px;
+  border: 1px solid rgb(110 231 249 / 0.25);
+  background: rgb(8 20 26 / 0.55);
+  backdrop-filter: blur(8px);
+}
+
+.carrier h1 {
+  margin: 12px 0 8px;
+  font-size: clamp(24px, 5vw, 40px);
+  font-weight: 500;
+  color: #f2fbfd;
+}
+
+.lede {
+  margin: 0;
+  color: #8fb3bd;
+  line-height: 1.6;
+}
+
+.status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 12px;
+  color: #8fb3bd;
+}
+
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #4b5d63;
+}
+
+.status.live .dot {
+  background: #b6f36a;
+  box-shadow: 0 0 10px #b6f36a;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .status.live .dot {
+    animation: pulse 2s ease-in-out infinite;
+  }
+}
+
+@keyframes pulse {
+  50% {
+    opacity: 0.4;
+  }
+}

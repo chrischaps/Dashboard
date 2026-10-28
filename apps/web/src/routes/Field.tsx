@@ -1,0 +1,25 @@
+import { SIGNAL_PORT } from '@signal/shared';
+import { useHealth } from '../useHealth';
+
+/** The landing page. For now it only proves the line from browser to daemon is live. */
+export function Field() {
+  const health = useHealth();
+
+  return (
+    <section className="field">
+      <div className="floor" aria-hidden="true" />
+      <div className="carrier">
+        <p className={health ? 'status live' : 'status'}>
+          <span className="dot" aria-hidden="true" />
+          {health
+            ? `signald · ${health.mode} · up ${Math.round(health.uptimeMs / 1000)}s`
+            : 'waiting for signald…'}
+        </p>
+        <h1>The line is open.</h1>
+        <p className="lede">
+          Served through the daemon on 127.0.0.1:{SIGNAL_PORT}. The Field arrives with M1.
+        </p>
+      </div>
+    </section>
+  );
+}
