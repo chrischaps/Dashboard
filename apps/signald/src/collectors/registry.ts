@@ -1,0 +1,196 @@
+import { existsSync, watch, type FSWatcher } from 'node:fs';
+import type { SignalEvent, Snapshot, Worktree } from '@signal/shared';
+import {
+  REGISTRY_CONFIG_FILE,
+  expandRoot,
+  loadRegistryConfig,
+  type RegistryConfig,
+} from '../registry/config.js';
+import { key, listDirs, scanRegistry, type RegistryScan } from '../registry/scan.js';
+import type { Collector } from './collector.js';
+
+export interface RegistryOptions {
+  /** Signal's home, where `signal.config.json` lives. */
+  home: string;
+  /** Overrides the file, for tests. */
+  config?: RegistryConfig;
+  /** Where `~` in a root points. */
+  userHome?: string;
+  /** How long to let a burst of fs events settle before rescanning. */
+  debounceMs?: number;
+  /** A full rescan on a timer, for what no watcher sees (a branch switch, a missed event). */
+  rescanMs?: number;
+  log?: (message: string) => void;
+}
+
+/**
+ * The project registry (DESIGN.md §6, #4): scans the roots, publishes projects and worktrees,
+ * and keeps them current. It watches each root for folders coming and going and each repo's
+ * `.git/worktrees` for worktrees added anywhere, including `.claude/worktrees` inside a repo.
+ */
+export function registryCollector(options: RegistryOptions): Collector {
+  const log = options.log ?? ((message) => console.log(`registry: ${message}`));
+  return {
+    name: 'registry',
+    async start(ctx) {
+      let config = options.config ?? readConfig(options.home, log);
+      const watchers = new Map<string, FSWatcher>();
+      const listings = new Map<string, string>();
+      let timer: NodeJS.Timeout | undefined;
+      let scanning: Promise<void> | undefined;
+      let again = false;
+      let stopped = false;
+
+      const rescan = async () => {
+        if (scanning) {
+          again = true;
+          return scanning;
+        }
+        scanning = (async () => {
+          do {
+            again = false;
+            const scan = await scanRegistry(config, options.userHome);
+            if (stopped) return;
+            const events = diffRegistry(ctx.snapshot(), scan, rootsOf(config, options.userHome));
+            if (events.length > 0) ctx.publish(...events);
+            syncWatchers(scan);
+          } while (again && !stopped);
+        })().finally(() => (scanning = undefined));
+        return scanning;
+      };
+      const schedule = () => {
+        clearTimeout(timer);
+        timer = setTimeout(() => void rescan(), options.debounceMs ?? 150);
+      };
+
+      // A folder listing only matters when its names change; a commit inside a worktree also
+      // touches `.git/worktrees/<name>`, and that shouldn't cost a rescan.
+      const onChange = (dir: string) => () => {
+        const names = listDirs(dir).join('\n');
+        if (listings.get(dir) === names) return;
+        listings.set(dir, names);
+        schedule();
+      };
+      const watchDir = (dir: string) => {
+        if (watchers.has(dir) || !existsSync(dir)) return;
+        try {
+          const watcher = watch(dir, onChange(dir));
+          watcher.on('error', () => {
+            watcher.close();
+            watchers.delete(dir);
+            schedule();
+          });
+          watchers.set(dir, watcher);
+          listings.set(dir, listDirs(dir).join('\n'));
+        } catch (err) {
+          log(`can't watch ${dir}: ${(err as Error).message}`);
+        }
+      };
+      const syncWatchers = (scan: RegistryScan) => {
+        const wanted = new Set(rootsOf(config, options.userHome));
+        for (const project of scan.projects) {
+          // `.git/worktrees` appears with a repo's first worktree; until then, watch `.git`.
+          const worktrees = `${project.path}/.git/worktrees`;
+          wanted.add(existsSync(worktrees) ? worktrees : `${project.path}/.git`);
+        }
+        for (const [dir, watcher] of watchers)
+          if (!wanted.has(dir)) {
+            watcher.close();
+            watchers.delete(dir);
+            listings.delete(dir);
+          }
+        for (const dir of wanted) watchDir(dir);
+      };
+
+      // Editing signal.config.json applies at once.
+      let configWatcher: FSWatcher | undefined;
+      if (!options.config && existsSync(options.home)) {
+        configWatcher = watch(options.home, (_event, file) => {
+          if (file !== REGISTRY_CONFIG_FILE) return;
+          config = readConfig(options.home, log);
+          schedule();
+        });
+      }
+
+      const first = performance.now();
+      await rescan();
+      const state = ctx.snapshot();
+      const shown = Object.values(state.projects).filter((p) => !p.hidden).length;
+      log(
+        `${Object.keys(state.projects).length} repos (${shown} shown), ` +
+          `${Object.keys(state.worktrees).length} worktrees, in ${(performance.now() - first).toFixed(0)} ms`,
+      );
+      const interval = setInterval(() => void rescan(), options.rescanMs ?? 60_000);
+
+      return async () => {
+        stopped = true;
+        clearTimeout(timer);
+        clearInterval(interval);
+        configWatcher?.close();
+        for (const watcher of watchers.values()) watcher.close();
+        await scanning;
+      };
+    },
+  };
+}
+
+/**
+ * The events that bring the store in line with a scan: upserts for what's new or changed,
+ * removals for what's gone. It only removes projects that live under a root (another collector's
+ * projects are left alone), and it keeps the worktree fields other collectors own.
+ */
+export function diffRegistry(state: Snapshot, scan: RegistryScan, roots: string[]): SignalEvent[] {
+  const events: SignalEvent[] = [];
+  const underRoot = (path: string) => roots.some((root) => key(path).startsWith(key(root) + '/'));
+  const ours = new Set(
+    Object.values(state.projects)
+      .filter((p) => underRoot(p.path))
+      .map((p) => p.id),
+  );
+
+  const projects = new Set<string>();
+  for (const project of scan.projects) {
+    projects.add(project.id);
+    ours.add(project.id);
+    if (!same(state.projects[project.id], project))
+      events.push({ kind: 'project.upserted', project });
+  }
+
+  const worktrees = new Set<string>();
+  for (const worktree of scan.worktrees) {
+    worktrees.add(worktree.path);
+    const current = state.worktrees[worktree.path];
+    const next: Worktree = current
+      ? { ...worktree, ...pick(current, 'dirtyCount', 'unmergedCount', 'sizeBytes', 'mtime') }
+      : worktree;
+    if (!same(current, next)) events.push({ kind: 'worktree.upserted', worktree: next });
+  }
+  for (const worktree of Object.values(state.worktrees))
+    if (ours.has(worktree.projectId) && !worktrees.has(worktree.path))
+      events.push({ kind: 'worktree.removed', path: worktree.path });
+  for (const id of ours)
+    if (!projects.has(id) && state.projects[id]) events.push({ kind: 'project.removed', id });
+  return events;
+}
+
+function rootsOf(config: RegistryConfig, userHome?: string): string[] {
+  return config.roots.map((root) => expandRoot(root, userHome));
+}
+
+function readConfig(home: string, log: (message: string) => void): RegistryConfig {
+  const loaded = loadRegistryConfig(home);
+  if (loaded.errors.length > 0)
+    log(`${loaded.path} is invalid, using the default:\n  ${loaded.errors.join('\n  ')}`);
+  return loaded.config;
+}
+
+/** Field by field, so the order SQLite hands keys back in doesn't matter. */
+function same<T extends object>(a: T | undefined, b: T): boolean {
+  if (a === undefined) return false;
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]) as Set<keyof T>;
+  return [...keys].every((k) => JSON.stringify(a[k]) === JSON.stringify(b[k]));
+}
+
+function pick<T, K extends keyof T>(value: T, ...keys: K[]): Pick<T, K> {
+  return Object.fromEntries(keys.map((k) => [k, value[k]])) as Pick<T, K>;
+}
