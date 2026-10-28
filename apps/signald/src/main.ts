@@ -4,6 +4,7 @@ import { claimsCollector } from './collectors/claims.js';
 import { fakeCollector } from './collectors/fake.js';
 import { gitCollector } from './collectors/git.js';
 import { registryCollector } from './collectors/registry.js';
+import { sessionsCollector } from './collectors/sessions.js';
 import { startCollectors, type Collector } from './collectors/collector.js';
 import { loadConfig } from './config.js';
 import { Store } from './store/store.js';
@@ -21,6 +22,7 @@ const collectors: Collector[] = config.fake
       registryCollector({ home: config.home, sharedConfigPath: config.sharedConfigPath }),
       gitCollector(),
       claimsCollector(),
+      sessionsCollector(),
     ];
 const stopCollectors = await startCollectors(store, collectors);
 
