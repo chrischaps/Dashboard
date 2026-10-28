@@ -23,6 +23,26 @@ export interface Worktree {
   mtime: string | null;
 }
 
+/**
+ * A repo's git picture (#6): what the Field's pane depth and sparkline read. One per project,
+ * from its main checkout. Commits count across every local branch, so work on a worktree's
+ * branch lights the pane before it merges.
+ */
+export interface GitState {
+  projectId: string;
+  /** The main checkout's branch; null when detached. */
+  branch: string | null;
+  /** The newest commit on any local branch. */
+  lastCommitAt: string | null;
+  lastCommitSubject: string | null;
+  /** `status --porcelain` lines in the main checkout. */
+  dirtyCount: number;
+  /** Commits per calendar week (Monday 00:00 local), oldest first; the last is this week. */
+  weekly: number[];
+  /** Where `weekly[0]` starts. */
+  weeksFrom: string;
+}
+
 export type IssueState = 'open' | 'closed';
 
 export interface Issue {

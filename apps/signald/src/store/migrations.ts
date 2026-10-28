@@ -111,6 +111,18 @@ export const MIGRATIONS: readonly string[] = [
     payload     TEXT NOT NULL
   );
   `,
+  /* 2 */ `
+  -- #6: one row per project, from its main checkout. weekly is a JSON array, oldest week first.
+  CREATE TABLE git_state (
+    project_id           TEXT PRIMARY KEY,
+    branch               TEXT,
+    last_commit_at       TEXT,
+    last_commit_subject  TEXT,
+    dirty_count          INTEGER NOT NULL DEFAULT 0,
+    weekly               TEXT NOT NULL DEFAULT '[]',
+    weeks_from           TEXT NOT NULL
+  );
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

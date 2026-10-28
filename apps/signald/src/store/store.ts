@@ -4,6 +4,7 @@ import Database from 'better-sqlite3';
 import {
   STREAM_WINDOW,
   issueKey,
+  type GitState,
   type Issue,
   type Note,
   type Patch,
@@ -88,6 +89,7 @@ export class Store {
       ),
       sessions: keyBy(this.all('SELECT * FROM session').map(toSession), (s) => s.sessionId),
       notes: keyBy(this.all('SELECT * FROM note').map(toNote), (n) => n.path),
+      git: keyBy(this.all('SELECT * FROM git_state').map(toGitState), (g) => g.projectId),
       stream: this.stmt(
         'SELECT id, at, kind, project_id, ref, summary FROM event ORDER BY id DESC LIMIT ?',
       )
@@ -224,6 +226,26 @@ export class Store {
         ).run(n.path, n.title, n.date, n.projectId, +n.cloudOnly, n.mtime);
         return;
       }
+      // Git (#6)
+      case 'git.updated': {
+        const g = e.git;
+        this.stmt(
+          `INSERT OR REPLACE INTO git_state (project_id, branch, last_commit_at,
+             last_commit_subject, dirty_count, weekly, weeks_from) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        ).run(
+          g.projectId,
+          g.branch,
+          g.lastCommitAt,
+          g.lastCommitSubject,
+          g.dirtyCount,
+          json(g.weekly),
+          g.weeksFrom,
+        );
+        return;
+      }
+      case 'git.removed':
+        this.stmt('DELETE FROM git_state WHERE project_id = ?').run(e.projectId);
+        return;
     }
   }
 
@@ -312,6 +334,16 @@ const toNote = (r: Row): Note => ({
   projectId: strOrNull(r.project_id),
   cloudOnly: r.cloud_only === 1,
   mtime: str(r.mtime),
+});
+
+const toGitState = (r: Row): GitState => ({
+  projectId: str(r.project_id),
+  branch: strOrNull(r.branch),
+  lastCommitAt: strOrNull(r.last_commit_at),
+  lastCommitSubject: strOrNull(r.last_commit_subject),
+  dirtyCount: r.dirty_count as number,
+  weekly: JSON.parse(str(r.weekly)) as number[],
+  weeksFrom: str(r.weeks_from),
 });
 
 const toStreamEntry = (r: Row): StreamEntry => ({
