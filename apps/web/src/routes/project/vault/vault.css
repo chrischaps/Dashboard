@@ -1,0 +1,428 @@
+/* The Vault tab (#20): the river over the notes and the open note. */
+
+.vault {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.vault-grid {
+  display: grid;
+  grid-template-columns: minmax(280px, 2fr) minmax(0, 3fr);
+  gap: 14px;
+  align-items: start;
+}
+
+.vault-empty,
+.vault-quiet {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--fs-small);
+  line-height: 1.6;
+}
+.vault-empty q {
+  color: var(--text-soft);
+}
+
+/* --- The river ---------------------------------------------------------------------------- */
+
+.vriver {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.vriver-top {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.vriver-readout {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  align-items: baseline;
+  min-height: 18px;
+  margin: 0;
+  font-size: var(--fs-small);
+  color: var(--text-soft);
+}
+.vriver-readout-day {
+  font-family: var(--face-display);
+  letter-spacing: 0.06em;
+  color: var(--ice);
+}
+.vriver-cloud-ink {
+  color: var(--muted);
+}
+
+.vriver-svg {
+  display: block;
+  cursor: crosshair;
+  overflow: visible;
+}
+.vriver-svg:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 4px;
+}
+
+.vriver-flow-core {
+  stop-color: var(--signal);
+  stop-opacity: 0.2;
+}
+.vriver-flow-edge {
+  stop-color: var(--signal);
+  stop-opacity: 0.03;
+}
+.vriver-envelope {
+  stroke: rgb(92 225 255 / 0.28);
+  stroke-width: 0.75;
+}
+
+.vriver-mid {
+  stroke: var(--edge-faint);
+  stroke-width: 1;
+}
+
+.vriver-tick line {
+  stroke: var(--edge-faint);
+  stroke-dasharray: 2 4;
+}
+.vriver-tick text,
+.vriver-today text {
+  font-family: var(--face-body);
+  font-size: 10px;
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
+  fill: var(--muted);
+}
+
+.vriver-local {
+  fill: var(--signal);
+  opacity: 0.78;
+  transition: opacity 120ms var(--ease);
+}
+.vriver-hatch-ground {
+  fill: rgb(92 225 255 / 0.08);
+}
+.vriver-hatch-dot {
+  fill: var(--muted);
+}
+.vriver-day[data-lit] .vriver-local {
+  fill: var(--ice);
+  opacity: 1;
+}
+
+.vriver-selected line {
+  stroke: var(--ice);
+  stroke-width: 1;
+}
+.vriver-selected circle {
+  fill: var(--bright);
+}
+
+.vriver-today line {
+  stroke: var(--edge);
+  stroke-width: 1;
+}
+
+/* --- The list ----------------------------------------------------------------------------- */
+
+.vault-list,
+.vault-preview {
+  min-height: 420px;
+}
+
+.vault-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.vault-search {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.vault-search input {
+  font: inherit;
+  font-size: var(--fs-body);
+  color: var(--text);
+  background: rgb(3 6 11 / 0.6);
+  border: 1px solid var(--edge);
+  padding: 9px 10px;
+  min-height: 40px;
+  box-sizing: border-box;
+}
+.vault-search input::placeholder {
+  color: var(--muted);
+}
+.vault-search input:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+  border-color: var(--edge-lit);
+}
+
+.vault-scope {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.vault-tag {
+  font: inherit;
+  font-size: 11.5px;
+  letter-spacing: 0.04em;
+  color: var(--text-soft);
+  background: none;
+  border: 1px solid var(--edge);
+  padding: 6px 10px;
+  min-height: 32px;
+  cursor: pointer;
+}
+.vault-tag[aria-pressed='true'] {
+  color: var(--on-accent);
+  background: var(--signal);
+  border-color: var(--signal);
+}
+.vault-tag:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.vault-scroll {
+  max-height: calc(100vh - 440px);
+  min-height: 260px;
+  overflow-y: auto;
+  padding-right: 4px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--edge) transparent;
+}
+
+.vault-day + .vault-day {
+  margin-top: 10px;
+}
+.vault-day-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  justify-content: space-between;
+  margin: 0;
+  padding: 6px 2px 4px;
+  font-family: var(--face-body);
+  font-weight: 400;
+  font-size: var(--fs-label);
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
+  color: var(--muted);
+  background: linear-gradient(var(--ground-mid) 70%, transparent);
+}
+.vault-day-count {
+  font-variant-numeric: tabular-nums;
+}
+.vault-day ul,
+.vault-hits {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.vault-note {
+  scroll-margin-top: 30px; /* clear of the sticky day heading */
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  min-height: 36px;
+  padding: 7px 10px;
+  box-sizing: border-box;
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.4;
+  text-align: left;
+  color: var(--text);
+  background: none;
+  border: 0;
+  border-left: 2px solid var(--edge-faint);
+  cursor: pointer;
+}
+.vault-note:hover {
+  background: var(--glass-tint);
+  border-left-color: var(--edge);
+}
+.vault-note[aria-current] {
+  background: rgb(92 225 255 / 0.1);
+  border-left-color: var(--signal);
+  color: var(--ice);
+}
+.vault-note:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: -2px;
+}
+.vault-note[data-cloud] .vault-note-title {
+  color: var(--muted);
+}
+
+.vault-note-line {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+}
+.vault-note-title {
+  flex: 1;
+  min-width: 0;
+}
+.vault-note-aside {
+  font-size: var(--fs-label);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.vault-cloud-mark {
+  color: var(--muted);
+  letter-spacing: 0;
+}
+
+.vault-snippet {
+  font-size: var(--fs-small);
+  color: var(--text-soft);
+  overflow-wrap: anywhere;
+}
+.vault-snippet mark {
+  color: var(--bright);
+  background: rgb(92 225 255 / 0.22);
+  box-shadow: 0 1px 0 var(--signal);
+}
+
+/* --- The open note ------------------------------------------------------------------------ */
+
+.vnote-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 18px;
+  align-items: flex-start;
+  justify-content: space-between;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--edge-faint);
+}
+.vnote-title {
+  flex: 1 1 320px;
+  margin: 0;
+  font-family: var(--face-display);
+  font-weight: 400;
+  font-size: 20px;
+  line-height: 1.3;
+  letter-spacing: 0.02em;
+  color: var(--bright);
+  overflow-wrap: anywhere;
+}
+.vnote-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  max-width: 260px;
+}
+.vnote-why {
+  font-size: var(--fs-label);
+  line-height: 1.5;
+  color: var(--muted);
+  text-align: right;
+}
+
+.vnote-obsidian {
+  text-decoration: none;
+  white-space: nowrap;
+}
+.vnote-obsidian[aria-disabled] {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.vnote-front {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 18px;
+  margin: 0;
+  font-size: var(--fs-small);
+}
+.vnote-front div {
+  display: flex;
+  gap: 6px;
+}
+.vnote-front dt {
+  color: var(--muted);
+}
+.vnote-front dt::after {
+  content: ':';
+}
+.vnote-front dd {
+  margin: 0;
+  color: var(--text-soft);
+}
+
+.vnote-body {
+  max-height: calc(100vh - 380px);
+  min-height: 240px;
+  overflow-y: auto;
+  padding-right: 8px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--edge) transparent;
+}
+
+.md .md-wiki {
+  color: var(--signal);
+  text-decoration: none;
+  border-bottom: 1px dotted var(--signal);
+}
+.md a.md-wiki:hover {
+  color: var(--ice);
+  border-bottom-style: solid;
+}
+.md .md-wiki[data-missing] {
+  color: var(--muted);
+  border-bottom-color: var(--muted);
+  cursor: help;
+}
+
+.vnote-cloud {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 18px 2px;
+  max-width: 60ch;
+  font-size: var(--fs-body);
+  line-height: 1.65;
+  color: var(--text-soft);
+}
+.vnote-cloud p {
+  margin: 0;
+}
+.vnote-cloud strong {
+  font-weight: 500;
+  color: var(--text);
+}
+.vnote-cloud-field {
+  color: rgb(127 150 171 / 0.5);
+  letter-spacing: 0.1em;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+@media (max-width: 760px) {
+  .vault-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .vault-scroll,
+  .vnote-body {
+    max-height: none;
+    overflow: visible;
+  }
+}

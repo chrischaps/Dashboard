@@ -4,6 +4,8 @@
 export * from './model.ts';
 export * from './events.ts';
 export * from './reduce.ts';
+// The Vault tab (#20): note previews and search, over the daemon's /api/vault routes.
+export * from './vault.ts';
 
 /** signald listens here, on 127.0.0.1 only (DESIGN.md §5). */
 export const SIGNAL_HOST = '127.0.0.1';

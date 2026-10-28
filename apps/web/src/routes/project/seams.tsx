@@ -1,24 +1,21 @@
 import type { ComponentType } from 'react';
-import { TabPlaceholder } from './Placeholder';
 import { Board } from './board/Board';
 import { CiTab } from './ci/CiTab';
 import { IssueFocus } from './focus/IssueFocus';
 import { IssuesTab } from './issues/IssuesTab';
 import type { ProjectTabKey } from './route';
 import { SessionsTab } from './sessions/SessionsTab';
+import { VaultTab } from './vault/VaultTab';
 import { WorktreesTab } from './worktrees/WorktreesTab';
 
 // Where M2 and M3 plug into the project shell without touching its layout (#13). Each later
 // ticket changes its own line here and adds its own files; the shell, the tab bar, the URLs
 // and the pull-forward stay as they are.
 //
-// The Vault (#18 left this for #20): the tab's list needs no fetch. `state.notes` holds every
-// note (title, date, projectId, cloudOnly), so `Object.values(state.notes)` filtered by
-// `projectId` is the project's notes, and patches keep it live (`note.added` for a new note,
-// `notes.synced` for edits, renames and deletes). A cloud-only note (`cloudOnly`) is listed
-// by title and marked ░; its body isn't indexed unless `hydrateVault` is on. Bodies and search
-// come from the daemon: #20 mounts them in `apps/signald/src/routes/vault.ts` over
-// `apps/signald/src/vault/query.ts` (`noteBody`, `search`). The `vault` entry below stays #20's.
+// The Vault (#18, #20): the tab's list needs no fetch. `state.notes` holds every note (title,
+// date, projectId, cloudOnly) and patches keep it live; bodies and search come from signald's
+// `/api/vault/*` routes (`apps/signald/src/routes/vault.ts`). A note opens at
+// `notePath(projectId, path)` (vault/links.ts).
 
 export interface ProjectTab {
   key: ProjectTabKey;
@@ -38,14 +35,11 @@ export const PROJECT_TABS: ProjectTab[] = [
   { key: 'issues', label: 'Issues', Tab: IssuesTab },
   /** #16: claude sessions for this project, live state, memory, issue state. */
   { key: 'sessions', label: 'Sessions', Tab: SessionsTab },
-  /** #20 (M3) replaces: notes for this project, a timeline and backlinks. */
-  {
-    key: 'vault',
-    label: 'Vault',
-    Tab: (p) => (
-      <TabPlaceholder {...p} ticket={20} what="Notes for this project, timeline, backlinks" />
-    ),
-  },
+  /**
+   * #20: the river of this project's notes, the note preview (`?note=<path>`, built by
+   * `notePath()` in vault/links.ts) and Vault search (vault/search.ts, reused by #25).
+   */
+  { key: 'vault', label: 'Vault', Tab: VaultTab },
   /** #16: each worktree with its branch, dirty/unmerged status, issue state, size. */
   { key: 'worktrees', label: 'Worktrees', Tab: WorktreesTab },
   /** #16: recent CI runs. */
