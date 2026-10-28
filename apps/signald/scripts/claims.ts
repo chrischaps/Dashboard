@@ -18,7 +18,7 @@ import {
 import { scanRegistry } from '../src/registry/scan.js';
 import { run } from '../src/run.js';
 
-const RUNS = 6;
+const RUNS = 10;
 const PORT = 4323;
 const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 
