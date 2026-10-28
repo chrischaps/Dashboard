@@ -83,6 +83,7 @@
   --perspective: 1400px;
   --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
   --t-hover: 220ms;
+  --t-settle: 420ms;
   --t-trace: 2.4s;
   --tilt-scale: 1;
 
@@ -96,6 +97,7 @@
   :root {
     --tilt-scale: 0;
     --t-hover: 0ms;
+    --t-settle: 0ms;
   }
 }
 
@@ -103,4 +105,5 @@
 [data-motion='reduce'] {
   --tilt-scale: 0;
   --t-hover: 0ms;
+  --t-settle: 0ms;
 }

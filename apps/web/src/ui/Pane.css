@@ -24,8 +24,9 @@
   text-decoration: none;
   background: none;
   border: 0;
-  transform: perspective(var(--perspective)) rotateY(calc(var(--tilt, 0deg) * var(--tilt-scale)))
-    translateZ(var(--z));
+  /* Push back first, then turn in place: turning first would slide a deep pane sideways. */
+  transform: perspective(var(--perspective)) translateZ(var(--z))
+    rotateY(calc(var(--tilt, 0deg) * var(--tilt-scale)));
   transition: transform var(--t-hover) var(--ease);
 }
 
