@@ -112,7 +112,7 @@
   font-weight: 400;
 }
 
-/* Vault threads: the dashed amber box of the mock-up, quiet until #19 fills it. */
+/* Vault threads (#19): the dashed amber box of the mock-up. */
 .ifocus-threads {
   padding: 12px 14px;
   border: 1px dashed var(--attention-edge);
@@ -144,6 +144,16 @@
 }
 .ifocus-note {
   color: var(--text);
+  text-decoration: none;
+}
+.ifocus-note:hover,
+.ifocus-note:focus-visible {
+  color: var(--signal);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.ifocus-threads ul + .ifocus-quiet {
+  margin-top: 10px;
 }
 .ifocus-terms {
   font-size: var(--fs-label);

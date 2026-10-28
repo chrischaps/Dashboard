@@ -24,7 +24,7 @@ const openMs = performance.now() - opening;
 const worktrees = worktreesCollector();
 // The Vault (#18): the collector writes the index, the routes read it.
 const vaultIndex = new VaultIndex(store.db);
-// #19: register its link deriver here, e.g. vaultIndex.derive(threadLinks).
+// #19's threads are worked out per request (vault/threads.ts says why), so no deriver.
 const { hydrateVault } = loadRegistryConfig(config.home, config.sharedConfigPath).config;
 const vault = vaultQuery(store.db, { hydrate: hydrateVault });
 const app = createApp(config, { store, sizes: worktrees, vault });

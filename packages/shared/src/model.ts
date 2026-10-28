@@ -144,3 +144,38 @@ export interface IssueDetail {
 /** Where the UI asks for an `IssueDetail`. */
 export const issueDetailPath = (projectId: string, n: number): string =>
   `/api/issue/${projectId.split('/').map(encodeURIComponent).join('/')}/${n}`;
+
+// --- Vault threads (#19) -------------------------------------------------------------------
+
+/**
+ * One note that knows something about an issue (DESIGN.md §6).
+ *   direct   the note writes `(#N)` in its title or `#N` in its body, and belongs to the
+ *            issue's project (or writes `owner/repo#N`). A strong link.
+ *   keyword  the note shares a distinctive word with the issue's title. Weak, always labelled.
+ */
+export interface IssueThread {
+  note: Note;
+  kind: 'direct' | 'keyword';
+  /** A direct thread: where the note names the issue. */
+  via?: 'title' | 'body';
+  /** A keyword thread: the words it shares with the issue's title. */
+  terms?: string[];
+}
+
+/** An issue's Vault threads: direct ones first, then keyword ones by rank (at most 5). */
+export interface IssueThreads {
+  projectId: string;
+  n: number;
+  threads: IssueThread[];
+  /** The title's words that were searched for (the distinctive ones), rarest first. */
+  terms: string[];
+  /**
+   * The project's cloud-only notes whose bodies weren't read: they can only link by title,
+   * so a link in one of their bodies can't be seen.
+   */
+  cloudOnly: number;
+}
+
+/** Where the UI asks for `IssueThreads` (token required: note titles are private). */
+export const issueThreadsPath = (projectId: string, n: number): string =>
+  `/api/issue-notes/${projectId.split('/').map(encodeURIComponent).join('/')}/${n}`;
