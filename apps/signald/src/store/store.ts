@@ -5,6 +5,7 @@ import {
   STREAM_WINDOW,
   issueKey,
   type GitState,
+  type CiRun,
   type Issue,
   type Note,
   type Patch,
@@ -90,6 +91,10 @@ export class Store {
       sessions: keyBy(this.all('SELECT * FROM session').map(toSession), (s) => s.sessionId),
       notes: keyBy(this.all('SELECT * FROM note').map(toNote), (n) => n.path),
       git: keyBy(this.all('SELECT * FROM git_state').map(toGitState), (g) => g.projectId),
+      ci: groupBy(
+        this.all('SELECT * FROM ci_run ORDER BY created_at DESC, id DESC').map(toCiRun),
+        (r) => r.projectId,
+      ),
       stream: this.stmt(
         'SELECT id, at, kind, project_id, ref, summary FROM event ORDER BY id DESC LIMIT ?',
       )
@@ -172,7 +177,7 @@ export class Store {
         const i = e.issue;
         this.stmt(
           `INSERT OR REPLACE INTO issue (project_id, n, title, state, labels, updated_at,
-             claimed_by, claimed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+             claimed_by, claimed_at, closed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         ).run(
           i.projectId,
           i.n,
@@ -182,6 +187,7 @@ export class Store {
           i.updatedAt,
           i.claimedBy,
           i.claimedAt,
+          i.closedAt ?? null,
         );
         return;
       }
@@ -246,6 +252,28 @@ export class Store {
       case 'git.removed':
         this.stmt('DELETE FROM git_state WHERE project_id = ?').run(e.projectId);
         return;
+      // GitHub (#7)
+      case 'ci.runs': {
+        this.stmt('DELETE FROM ci_run WHERE project_id = ?').run(e.projectId);
+        const insert = this.stmt(
+          `INSERT OR REPLACE INTO ci_run (project_id, id, workflow, run_number, status, conclusion,
+             sha, url, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        );
+        for (const r of e.runs)
+          insert.run(
+            e.projectId,
+            r.id,
+            r.workflow,
+            r.runNumber,
+            r.status,
+            r.conclusion,
+            r.sha,
+            r.url,
+            r.createdAt,
+            r.updatedAt,
+          );
+        return;
+      }
     }
   }
 
@@ -275,6 +303,12 @@ const json = (value: unknown) => JSON.stringify(value);
 const str = (v: unknown) => v as string;
 const strOrNull = (v: unknown) => (v ?? null) as string | null;
 const numOrNull = (v: unknown) => (v ?? null) as number | null;
+
+function groupBy<T>(items: T[], key: (item: T) => string): Record<string, T[]> {
+  const groups: Record<string, T[]> = {};
+  for (const item of items) (groups[key(item)] ??= []).push(item);
+  return groups;
+}
 
 function keyBy<T>(items: T[], key: (item: T) => string): Record<string, T> {
   return Object.fromEntries(items.map((item) => [key(item), item]));
@@ -311,6 +345,21 @@ const toIssue = (r: Row): Issue => ({
   updatedAt: str(r.updated_at),
   claimedBy: strOrNull(r.claimed_by),
   claimedAt: strOrNull(r.claimed_at),
+  // Absent while open, as collectors send it, so a replayed snapshot matches a fresh one.
+  ...(r.closed_at ? { closedAt: str(r.closed_at) } : {}),
+});
+
+const toCiRun = (r: Row): CiRun => ({
+  projectId: str(r.project_id),
+  id: r.id as number,
+  workflow: str(r.workflow),
+  runNumber: r.run_number as number,
+  status: r.status as CiRun['status'],
+  conclusion: strOrNull(r.conclusion),
+  sha: str(r.sha),
+  url: str(r.url),
+  createdAt: str(r.created_at),
+  updatedAt: str(r.updated_at),
 });
 
 const toSession = (r: Row): Session => ({

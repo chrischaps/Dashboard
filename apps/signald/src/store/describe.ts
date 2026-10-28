@@ -60,5 +60,16 @@ export function describe(e: SignalEvent): Description {
       };
     case 'git.removed':
       return { projectId: e.projectId, ref: e.projectId, summary: `git: ${e.projectId} dropped` };
+    // GitHub (#7)
+    case 'ci.runs': {
+      const latest = e.runs[0];
+      return {
+        projectId: e.projectId,
+        ref: latest?.url ?? e.projectId,
+        summary: latest
+          ? `CI ${latest.workflow} #${latest.runNumber} · ${latest.conclusion ?? latest.status}`
+          : 'no CI runs',
+      };
+    }
   }
 }

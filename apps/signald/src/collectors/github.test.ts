@@ -1,0 +1,403 @@
+import { describe, expect, it } from 'vitest';
+import { emptySnapshot, issueKey, reduce, type Project } from '@signal/shared';
+import type { RunResult } from '../run.js';
+import { Store } from '../store/store.js';
+import { contextFor } from './collector.js';
+import { githubCollector, githubPoller, githubProjects, type GithubOptions } from './github.js';
+import { parseGhOutput, rateLimitWait } from './github/response.js';
+import { toCiRuns } from './github/query.js';
+
+const T0 = Date.parse('2026-10-28T12:00:00Z');
+const RESET = Math.floor(T0 / 1000) + 30 * 60; // half an hour after T0, in epoch seconds
+
+const project = (id: string, extra: Partial<Project> = {}): Project => ({
+  id,
+  name: id.split('/').pop()!,
+  path: `C:/dev/${id}`,
+  remote: `https://github.com/${id}.git`,
+  aliases: [],
+  hidden: false,
+  links: [],
+  ...extra,
+});
+
+const issueNode = (n: number, updatedAt = '2026-10-20T00:00:00Z', labels: string[] = []) => ({
+  number: n,
+  title: `Issue ${n}`,
+  updatedAt,
+  labels: { nodes: labels.map((name) => ({ name })) },
+});
+
+interface RepoFixture {
+  open: ReturnType<typeof issueNode>[];
+  closed?: (ReturnType<typeof issueNode> & { closedAt: string })[];
+  suites?: { status: string; conclusion: string | null; createdAt: string; id: number }[];
+}
+
+function body(repo: RepoFixture) {
+  return {
+    data: {
+      rateLimit: { cost: 1, remaining: 4000, resetAt: new Date(RESET * 1000).toISOString() },
+      repository: {
+        open: {
+          totalCount: repo.open.length,
+          pageInfo: { hasNextPage: false, endCursor: null },
+          nodes: repo.open,
+        },
+        closed: { nodes: repo.closed ?? [] },
+        defaultBranchRef: {
+          target: {
+            history: {
+              nodes: [
+                {
+                  oid: 'abc123',
+                  checkSuites: {
+                    nodes: (repo.suites ?? []).map((s) => ({
+                      status: s.status,
+                      conclusion: s.conclusion,
+                      createdAt: s.createdAt,
+                      updatedAt: s.createdAt,
+                      workflowRun: {
+                        databaseId: s.id,
+                        runNumber: s.id,
+                        url: `https://github.com/x/actions/runs/${s.id}`,
+                        workflow: { name: 'CI' },
+                      },
+                    })),
+                  },
+                },
+              ],
+            },
+          },
+        },
+      },
+    },
+  };
+}
+
+/** What `gh api -i` prints. */
+function http(status: number, headers: Record<string, string | number>, json: unknown): string {
+  const lines = Object.entries(headers).map(([k, v]) => `${k}: ${v}`);
+  return [`HTTP/2.0 ${status} X`, ...lines, '', JSON.stringify(json)].join('\r\n');
+}
+
+const ok = (repo: RepoFixture, remaining = 4000): RunResult => ({
+  stdout: http(200, { 'X-Ratelimit-Remaining': remaining, 'X-Ratelimit-Reset': RESET }, body(repo)),
+  stderr: '',
+  exitCode: 0,
+});
+
+/** The hourly budget spent: 403, remaining 0, and when it comes back. */
+const exhausted = (): RunResult => ({
+  stdout: http(
+    403,
+    { 'X-Ratelimit-Remaining': 0, 'X-Ratelimit-Reset': RESET },
+    { message: 'API rate limit exceeded' },
+  ),
+  stderr: 'gh: API rate limit exceeded (HTTP 403)',
+  exitCode: 1,
+});
+
+/** A fake `gh`: answers from `respond`, and records every call it gets. */
+function fakeGh(respond: (owner: string, name: string) => RunResult) {
+  const calls: string[][] = [];
+  const gh = async (args: string[]) => {
+    calls.push(args);
+    const field = (key: string) => args.find((a) => a.startsWith(`${key}=`))!.slice(key.length + 1);
+    return respond(field('owner'), field('name'));
+  };
+  return { gh, calls };
+}
+
+function setup(respond: (owner: string, name: string) => RunResult, options: GithubOptions = {}) {
+  const store = Store.open({ path: ':memory:' });
+  let t = T0;
+  const clock = {
+    now: () => new Date(t),
+    advance: (ms: number) => (t += ms),
+    at: () => t,
+  };
+  const { gh, calls } = fakeGh(respond);
+  const logs: string[] = [];
+  const ctx = contextFor(store, 'github');
+  const poller = githubPoller(ctx, {
+    gh,
+    now: clock.now,
+    log: (m) => logs.push(m),
+    ...options,
+  });
+  const openCount = (id: string) =>
+    Object.values(store.snapshot().issues).filter((i) => i.projectId === id && i.state === 'open')
+      .length;
+  return { store, clock, calls, logs, poller, openCount };
+}
+
+describe('github collector', () => {
+  it('publishes open issues, recently closed ones and the last three CI runs', async () => {
+    const { store, poller, openCount } = setup(() =>
+      ok({
+        open: [issueNode(1, undefined, ['bug']), issueNode(2), issueNode(3)],
+        closed: [{ ...issueNode(9), closedAt: '2026-10-28T09:00:00Z' }],
+        suites: [1, 2, 3, 4].map((id) => ({
+          id,
+          status: 'COMPLETED',
+          conclusion: id === 4 ? 'FAILURE' : 'SUCCESS',
+          createdAt: `2026-10-2${id}T00:00:00Z`,
+        })),
+      }),
+    );
+    store.publish({ kind: 'project.upserted', project: project('chrischaps/soba') });
+    await poller.tick();
+
+    const state = store.snapshot();
+    expect(openCount('chrischaps/soba')).toBe(3);
+    expect(state.issues[issueKey('chrischaps/soba', 1)]!.labels).toEqual(['bug']);
+    expect(state.issues[issueKey('chrischaps/soba', 9)]).toMatchObject({
+      state: 'closed',
+      closedAt: '2026-10-28T09:00:00Z',
+    });
+    expect(state.ci['chrischaps/soba']!.map((r) => [r.id, r.conclusion])).toEqual([
+      [4, 'failure'],
+      [3, 'success'],
+      [2, 'success'],
+    ]);
+  });
+
+  it('keeps claims, publishes nothing when nothing moved, and closes issues that left', async () => {
+    let open = [issueNode(1), issueNode(2)];
+    const { store, clock, poller } = setup(() => ok({ open }));
+    store.publish({ kind: 'project.upserted', project: project('a/b') });
+    await poller.tick();
+    store.publish({ kind: 'claim.taken', projectId: 'a/b', n: 1, by: 'session-1', at: 'then' });
+
+    const before = store.cursor();
+    clock.advance(16 * 60_000);
+    await poller.tick();
+    expect(store.cursor()).toBe(before); // unchanged, so no events
+
+    open = [{ ...issueNode(1), title: 'Renamed' }];
+    clock.advance(16 * 60_000);
+    await poller.tick();
+    const issues = store.snapshot().issues;
+    expect(issues['a/b#1']).toMatchObject({ title: 'Renamed', claimedBy: 'session-1' });
+    expect(issues['a/b#2']!.state).toBe('closed');
+  });
+
+  it('only asks about shown projects with a GitHub remote, and only reads', async () => {
+    const { store, calls, poller } = setup(() => ok({ open: [] }));
+    store.publishAll([
+      { kind: 'project.upserted', project: project('a/shown') },
+      { kind: 'project.upserted', project: project('a/hidden', { hidden: true }) },
+      { kind: 'project.upserted', project: project('local', { remote: null }) },
+      {
+        kind: 'project.upserted',
+        project: project('a/gitlab', { remote: 'git@gitlab.com:a/gitlab.git' }),
+      },
+    ]);
+    expect(githubProjects(store.snapshot())).toEqual(['a/shown']);
+    await poller.tick();
+    expect(calls).toHaveLength(1);
+    for (const args of calls) {
+      expect(args.slice(0, 2)).toEqual(['api', 'graphql']);
+      expect(args.join(' ')).not.toMatch(/\bmutation\b|-X|--method/);
+    }
+  });
+
+  it('backs a quiet repo off to 15 minutes, and keeps an active one at a minute', async () => {
+    let updatedAt = '2026-10-01T00:00:00Z';
+    const { store, clock, poller } = setup((_owner, name) =>
+      ok({ open: [issueNode(1, name === 'busy' ? updatedAt : '2026-10-01T00:00:00Z')] }),
+    );
+    store.publishAll([
+      { kind: 'project.upserted', project: project('a/quiet') },
+      { kind: 'project.upserted', project: project('a/busy') },
+    ]);
+    const intervals: Record<string, number[]> = { 'a/quiet': [], 'a/busy': [] };
+    for (let i = 0; i < 6; i++) {
+      // The busy repo gets a fresh update every minute.
+      updatedAt = clock.now().toISOString();
+      await poller.tick();
+      for (const [id, s] of poller.schedule()) intervals[id]!.push(s.intervalMs);
+      clock.advance(16 * 60_000);
+    }
+    expect(intervals['a/busy']).toEqual([60_000, 60_000, 60_000, 60_000, 60_000, 60_000]);
+    // The first poll publishes (new to the store), so it counts as active; then it doubles.
+    expect(intervals['a/quiet']).toEqual([60_000, 120_000, 240_000, 480_000, 900_000, 900_000]);
+  });
+
+  it('backs off when gh fails, without throwing', async () => {
+    const { store, poller, logs } = setup(() => ({
+      stdout: '',
+      stderr: 'To get started with GitHub CLI, please run:  gh auth login',
+      exitCode: 4,
+    }));
+    store.publish({ kind: 'project.upserted', project: project('a/b') });
+    await expect(poller.tick()).resolves.toBeGreaterThan(0);
+    expect(poller.schedule().get('a/b')!.intervalMs).toBe(120_000);
+    expect(logs.join('\n')).toMatch(/gh auth login/);
+  });
+});
+
+describe('github rate limits (simulated; no real quota is used)', () => {
+  it('stops every repo until X-RateLimit-Reset when the hourly budget is spent', async () => {
+    let limited = true;
+    const { store, clock, calls, poller, openCount } = setup(() =>
+      limited ? exhausted() : ok({ open: [issueNode(1), issueNode(2)] }),
+    );
+    store.publishAll(
+      ['a/one', 'a/two', 'a/three', 'a/four', 'a/five', 'a/six'].map((id) => ({
+        kind: 'project.upserted' as const,
+        project: project(id),
+      })),
+    );
+
+    const sleep = await poller.tick();
+    expect(poller.pausedUntil()).toBe(RESET * 1000);
+    expect(sleep).toBe(RESET * 1000 - T0);
+    // The first batch of four hit the limit; the other two were never asked.
+    expect(calls).toHaveLength(4);
+    expect(store.snapshot().issues).toEqual({});
+
+    // Before the reset nothing is sent, however often the loop wakes.
+    for (let i = 0; i < 5; i++) {
+      clock.advance(5 * 60_000);
+      await poller.tick();
+    }
+    expect(calls).toHaveLength(4);
+
+    // After it, everything resumes.
+    limited = false;
+    clock.advance(RESET * 1000 - clock.at());
+    await poller.tick();
+    expect(calls).toHaveLength(10);
+    expect(openCount('a/one')).toBe(2);
+    expect(openCount('a/six')).toBe(2);
+  });
+
+  it('waits for Retry-After on a secondary limit', async () => {
+    let n = 0;
+    const { store, clock, poller, calls } = setup(() =>
+      n++ === 0
+        ? {
+            stdout: http(429, { 'Retry-After': 90 }, { message: 'secondary rate limit' }),
+            stderr: 'HTTP 429',
+            exitCode: 1,
+          }
+        : ok({ open: [issueNode(1)] }),
+    );
+    store.publish({ kind: 'project.upserted', project: project('a/b') });
+    expect(await poller.tick()).toBe(90_000);
+    clock.advance(89_000);
+    await poller.tick();
+    expect(calls).toHaveLength(1);
+    clock.advance(1_000);
+    await poller.tick();
+    expect(calls).toHaveLength(2);
+    expect(store.snapshot().issues['a/b#1']).toBeDefined();
+  });
+
+  it('treats a GraphQL RATE_LIMITED error in a 200 as a limit', async () => {
+    const { store, poller } = setup(() => ({
+      stdout: http(
+        200,
+        { 'X-Ratelimit-Remaining': 0, 'X-Ratelimit-Reset': RESET },
+        { errors: [{ type: 'RATE_LIMITED', message: 'API rate limit exceeded' }] },
+      ),
+      stderr: '',
+      exitCode: 1,
+    }));
+    store.publish({ kind: 'project.upserted', project: project('a/b') });
+    await poller.tick();
+    expect(poller.pausedUntil()).toBe(RESET * 1000);
+    expect(poller.schedule().get('a/b')!.failing).toBe(false);
+  });
+
+  it('uses the answer but pauses when only the reserve is left', async () => {
+    const { store, poller, openCount } = setup(() => ok({ open: [issueNode(1)] }, 150));
+    store.publish({ kind: 'project.upserted', project: project('a/b') });
+    await poller.tick();
+    expect(openCount('a/b')).toBe(1);
+    expect(poller.pausedUntil()).toBe(RESET * 1000);
+  });
+
+  it('runs as a collector through a limit without an unhandled error', async () => {
+    const store = Store.open({ path: ':memory:' });
+    store.publish({ kind: 'project.upserted', project: project('a/b') });
+    const { gh, calls } = fakeGh(() => exhausted());
+    const logs: string[] = [];
+    const stop = await githubCollector({ gh, log: (m) => logs.push(m) }).start(
+      contextFor(store, 'github'),
+    );
+    await new Promise((r) => setTimeout(r, 50));
+    await stop();
+    expect(calls).toHaveLength(1);
+    expect(logs.join('\n')).toMatch(/pausing until/);
+  });
+});
+
+describe('gh output', () => {
+  it('splits the status, headers and body', () => {
+    const res = parseGhOutput(http(200, { 'X-RateLimit-Remaining': 12 }, { data: null }));
+    expect(res).toEqual({
+      status: 200,
+      headers: { 'x-ratelimit-remaining': '12' },
+      body: { data: null },
+    });
+  });
+
+  it('copes with no headers, or nothing at all', () => {
+    expect(parseGhOutput('{"data":{}}').body).toEqual({ data: {} });
+    expect(parseGhOutput('')).toEqual({ status: null, headers: {}, body: null });
+  });
+
+  it('has no wait when the budget is healthy', () => {
+    const res = parseGhOutput(
+      http(200, { 'X-Ratelimit-Remaining': 4000, 'X-Ratelimit-Reset': RESET }, {}),
+    );
+    expect(rateLimitWait(res, new Date(T0), { reserve: 200 })).toBeNull();
+  });
+
+  it('keeps the newest three runs, deduplicated across commits', () => {
+    const repo = body({
+      open: [],
+      suites: [
+        { id: 5, status: 'IN_PROGRESS', conclusion: null, createdAt: '2026-10-28T00:00:00Z' },
+        { id: 5, status: 'IN_PROGRESS', conclusion: null, createdAt: '2026-10-28T00:00:00Z' },
+        { id: 1, status: 'QUEUED', conclusion: null, createdAt: '2026-10-01T00:00:00Z' },
+      ],
+    }).data.repository;
+    expect(toCiRuns('p', repo).map((r) => [r.id, r.status])).toEqual([
+      [5, 'in_progress'],
+      [1, 'queued'],
+    ]);
+  });
+});
+
+describe('ci.runs in the store', () => {
+  it('replaces a project’s runs, and the reducer agrees with the snapshot', () => {
+    const store = Store.open({ path: ':memory:' });
+    let client = emptySnapshot();
+    const apply = (patches: ReturnType<Store['publishAll']>) => {
+      for (const p of patches) client = reduce(client, p);
+    };
+    const run = (id: number) => ({
+      projectId: 'a/b',
+      id,
+      workflow: 'CI',
+      runNumber: id,
+      status: 'completed' as const,
+      conclusion: 'success',
+      sha: 'abc',
+      url: `u/${id}`,
+      createdAt: `2026-10-2${id}T00:00:00Z`,
+      updatedAt: `2026-10-2${id}T00:00:00Z`,
+    });
+    apply(store.publishAll([{ kind: 'ci.runs', projectId: 'a/b', runs: [run(2), run(1)] }]));
+    apply(store.publishAll([{ kind: 'ci.runs', projectId: 'a/b', runs: [run(3), run(2)] }]));
+    const { cursor, stream, ...server } = store.snapshot();
+    expect(server.ci['a/b']!.map((r) => r.id)).toEqual([3, 2]);
+    expect(client.ci).toEqual(server.ci);
+    expect(client.cursor).toBe(cursor);
+    expect(stream[0]!.summary).toBe('CI CI #3 · success');
+  });
+});

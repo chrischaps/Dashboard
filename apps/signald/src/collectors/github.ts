@@ -1,0 +1,296 @@
+import type { CiRun, Issue, Project, SignalEvent, Snapshot } from '@signal/shared';
+import { issueKey } from '@signal/shared';
+import { run, type RunResult } from '../run.js';
+import type { Collector, CollectorContext } from './collector.js';
+import {
+  OPEN_PAGE_QUERY,
+  REPO_QUERY,
+  toCiRuns,
+  toIssue,
+  type IssuePage,
+  type RepoData,
+} from './github/query.js';
+import { parseGhOutput, rateLimitWait, type GhResponse } from './github/response.js';
+
+export interface GithubOptions {
+  /** Runs `gh` with these arguments; the real one by default, a fake in tests. */
+  gh?: (args: string[]) => Promise<RunResult>;
+  now?: () => Date;
+  /** How often an active repo is polled. */
+  activeMs?: number;
+  /** The longest a quiet repo waits; it gets there by doubling. */
+  quietMs?: number;
+  /** A repo whose issues or CI moved this recently counts as active. */
+  activeWindowMs?: number;
+  /** How far back "recently closed" reaches. */
+  closedWindowMs?: number;
+  /** Points of the hourly budget to leave for everything else that uses gh. */
+  reserve?: number;
+  /** How many repos are queried at once. */
+  concurrency?: number;
+  /** The longest the loop sleeps, so a project the registry adds is picked up soon. */
+  wakeMs?: number;
+  log?: (message: string) => void;
+}
+
+interface RepoState {
+  nextAt: number;
+  intervalMs: number;
+  failing: boolean;
+}
+
+/**
+ * GitHub issues, labels and CI (#7, DESIGN.md §6). One GraphQL query per repo through the
+ * user's own `gh` sign-in, for every tracked project with a GitHub remote. Active repos are
+ * polled every minute; a repo that stays quiet doubles its wait up to 15 minutes. When GitHub
+ * says to wait (Retry-After, or the hourly budget nearly spent) every repo waits.
+ * It only reads: nothing here creates, edits, labels or closes anything.
+ */
+export function githubCollector(options: GithubOptions = {}): Collector {
+  const log = options.log ?? ((message) => console.log(`github: ${message}`));
+  return {
+    name: 'github',
+    start(ctx) {
+      const poller = githubPoller(ctx, { ...options, log });
+      let timer: NodeJS.Timeout | undefined;
+      let running: Promise<void> | undefined;
+      let stopped = false;
+      const loop = () => {
+        running = (async () => {
+          let delay: number;
+          try {
+            delay = await poller.tick();
+          } catch (err) {
+            log(`poll failed: ${(err as Error).message}`);
+            delay = options.activeMs ?? 60_000;
+          }
+          if (!stopped) timer = setTimeout(loop, delay);
+        })();
+      };
+      loop();
+      return async () => {
+        stopped = true;
+        clearTimeout(timer);
+        await running;
+      };
+    },
+  };
+}
+
+export interface GithubPoller {
+  /** Polls every repo that's due. Returns how long to sleep before the next tick. */
+  tick(): Promise<number>;
+  /** When polling resumes after GitHub asked us to wait, or 0. */
+  pausedUntil(): number;
+  /** Each repo's schedule, for tests and the manual script. */
+  schedule(): ReadonlyMap<string, Readonly<RepoState>>;
+}
+
+export function githubPoller(ctx: CollectorContext, options: GithubOptions = {}): GithubPoller {
+  const gh = options.gh ?? ((args) => run('gh', args));
+  const now = options.now ?? (() => new Date());
+  const activeMs = options.activeMs ?? 60_000;
+  const quietMs = options.quietMs ?? 15 * 60_000;
+  const activeWindowMs = options.activeWindowMs ?? 60 * 60_000;
+  const closedWindowMs = options.closedWindowMs ?? 48 * 60 * 60_000;
+  const reserve = options.reserve ?? 200;
+  const concurrency = options.concurrency ?? 4;
+  const wakeMs = options.wakeMs ?? 10_000;
+  const log = options.log ?? (() => {});
+
+  const repos = new Map<string, RepoState>();
+  let pausedUntil = 0;
+  let firstRound = true;
+
+  /** Records a wait GitHub asked for. Returns true if polling should stop now. */
+  const honour = (res: GhResponse, stderr: string): boolean => {
+    const wait = rateLimitWait(res, now(), { reserve, stderr });
+    if (!wait) return false;
+    if (wait.untilMs > pausedUntil) {
+      if (pausedUntil <= now().getTime())
+        log(`pausing until ${new Date(wait.untilMs).toISOString()} (${wait.why})`);
+      pausedUntil = wait.untilMs;
+    }
+    return true;
+  };
+
+  const query = async (args: string[]) => {
+    const result = await gh(['api', 'graphql', '-i', ...args]);
+    const res = parseGhOutput(result.stdout);
+    return { result, res, limited: honour(res, result.stderr) };
+  };
+
+  const pollRepo = async (id: string, state: RepoState): Promise<void> => {
+    const [owner, name] = id.split('/') as [string, string];
+    const since = new Date(now().getTime() - closedWindowMs).toISOString();
+    const vars = ['-f', `owner=${owner}`, '-f', `name=${name}`];
+    const first = await query(['-f', `query=${REPO_QUERY}`, ...vars, '-f', `since=${since}`]);
+    const repo = first.res.body?.data?.repository;
+    if (first.result.exitCode !== 0 || !repo) {
+      if (first.limited) {
+        // Not a failure: try again as soon as the wait is over.
+        state.nextAt = pausedUntil;
+        return;
+      }
+      if (!state.failing) log(`${id}: ${problem(first.result, first.res)}; backing off`);
+      state.failing = true;
+      state.intervalMs = Math.min(state.intervalMs * 2, quietMs);
+      state.nextAt = now().getTime() + state.intervalMs;
+      return;
+    }
+    if (state.failing) log(`${id}: reachable again`);
+    state.failing = false;
+
+    // More than 100 open issues: page through the rest. If a page fails, the open set is
+    // incomplete, so nothing missing from it is taken as closed this round.
+    const open = repo.open.nodes.slice();
+    let page: IssuePage = repo.open;
+    let complete = true;
+    while (page.pageInfo.hasNextPage && page.pageInfo.endCursor) {
+      const next = await query([
+        '-f',
+        `query=${OPEN_PAGE_QUERY}`,
+        ...vars,
+        '-f',
+        `after=${page.pageInfo.endCursor}`,
+      ]);
+      const more = next.res.body?.data?.repository?.open;
+      if (next.result.exitCode !== 0 || !more) {
+        complete = false;
+        break;
+      }
+      open.push(...more.nodes);
+      page = more;
+    }
+
+    const events = diffGithub(ctx.snapshot(), id, repo, open, complete);
+    if (events.length > 0) ctx.publish(...events);
+
+    const at = now().getTime();
+    const active = events.length > 0 || recentlyActive(repo, open, at - activeWindowMs);
+    state.intervalMs = active
+      ? activeMs
+      : Math.min(Math.max(state.intervalMs, activeMs) * 2, quietMs);
+    state.nextAt = Math.max(at + state.intervalMs, pausedUntil);
+  };
+
+  return {
+    async tick() {
+      const at = now().getTime();
+      if (at < pausedUntil) return pausedUntil - at;
+
+      const ids = githubProjects(ctx.snapshot());
+      for (const id of repos.keys()) if (!ids.includes(id)) repos.delete(id);
+      for (const id of ids)
+        if (!repos.has(id)) repos.set(id, { nextAt: 0, intervalMs: activeMs, failing: false });
+
+      const due = [...repos]
+        .filter(([, s]) => s.nextAt <= at)
+        .sort((a, b) => a[1].nextAt - b[1].nextAt);
+      for (let i = 0; i < due.length; i += concurrency) {
+        if (now().getTime() < pausedUntil) break;
+        await Promise.all(due.slice(i, i + concurrency).map(([id, s]) => pollRepo(id, s)));
+      }
+
+      if (firstRound && due.length > 0) {
+        firstRound = false;
+        const state = ctx.snapshot();
+        const open = Object.values(state.issues).filter(
+          (i) => i.state === 'open' && repos.has(i.projectId),
+        ).length;
+        log(`${repos.size} repos, ${open} open issues`);
+      }
+
+      const later = now().getTime();
+      if (later < pausedUntil) return pausedUntil - later;
+      const soonest = Math.min(...[...repos.values()].map((s) => s.nextAt), later + wakeMs);
+      return Math.max(1_000, Math.min(soonest - later, wakeMs));
+    },
+    pausedUntil: () => pausedUntil,
+    schedule: () => repos,
+  };
+}
+
+/** The projects worth asking GitHub about: shown, with a github.com remote and an owner/repo id. */
+export function githubProjects(state: Snapshot): string[] {
+  return Object.values(state.projects)
+    .filter(
+      (p: Project) => !p.hidden && p.id.includes('/') && /github\.com[/:]/i.test(p.remote ?? ''),
+    )
+    .map((p) => p.id)
+    .sort();
+}
+
+/**
+ * The events that bring the store in line with what GitHub said about one repo. Claims are
+ * #8's, so an issue keeps the claim the store already has. An open issue that's no longer
+ * open on GitHub and wasn't in the recently-closed list (closed long ago, transferred,
+ * deleted) is marked closed, but only when the open list is known to be complete.
+ */
+export function diffGithub(
+  state: Snapshot,
+  projectId: string,
+  repo: RepoData,
+  open: RepoData['open']['nodes'],
+  complete: boolean,
+): SignalEvent[] {
+  const events: SignalEvent[] = [];
+  const seen = new Set<number>();
+  const upsert = (fresh: Issue) => {
+    seen.add(fresh.n);
+    const current = state.issues[issueKey(projectId, fresh.n)];
+    const next: Issue = {
+      ...fresh,
+      claimedBy: current?.claimedBy ?? null,
+      claimedAt: current?.claimedAt ?? null,
+    };
+    if (!sameIssue(current, next)) events.push({ kind: 'issue.updated', issue: next });
+  };
+  for (const node of repo.closed?.nodes ?? []) upsert(toIssue(projectId, node, 'closed'));
+  for (const node of open) upsert(toIssue(projectId, node, 'open'));
+
+  if (complete)
+    for (const issue of Object.values(state.issues))
+      if (issue.projectId === projectId && issue.state === 'open' && !seen.has(issue.n))
+        events.push({ kind: 'issue.updated', issue: { ...issue, state: 'closed' } });
+
+  const runs = toCiRuns(projectId, repo);
+  if (!sameRuns(state.ci[projectId] ?? [], runs)) events.push({ kind: 'ci.runs', projectId, runs });
+  return events;
+}
+
+function recentlyActive(repo: RepoData, open: RepoData['open']['nodes'], sinceMs: number): boolean {
+  const runs = toCiRuns('', repo);
+  if (runs.some((r) => r.status !== 'completed')) return true;
+  const times = [
+    ...open.map((i) => i.updatedAt),
+    ...(repo.closed?.nodes ?? []).map((i) => i.updatedAt),
+    ...runs.map((r) => r.updatedAt),
+  ];
+  return times.some((t) => Date.parse(t) >= sinceMs);
+}
+
+function sameIssue(a: Issue | undefined, b: Issue): boolean {
+  if (!a) return false;
+  return (
+    a.title === b.title &&
+    a.state === b.state &&
+    a.updatedAt === b.updatedAt &&
+    (a.closedAt ?? null) === (b.closedAt ?? null) &&
+    JSON.stringify(a.labels) === JSON.stringify(b.labels)
+  );
+}
+
+function sameRuns(a: CiRun[], b: CiRun[]): boolean {
+  return JSON.stringify(a.map(runKey)) === JSON.stringify(b.map(runKey));
+}
+
+const runKey = (r: CiRun) => [r.id, r.status, r.conclusion, r.updatedAt, r.workflow, r.runNumber];
+
+function problem(result: RunResult, res: GhResponse): string {
+  const message =
+    res.body?.errors?.[0]?.message ??
+    result.stderr.split(/\r?\n/).find((line) => line.trim()) ??
+    (res.body?.data && !res.body.data.repository ? 'repository not found' : undefined);
+  return message ?? `gh exited ${result.exitCode}`;
+}

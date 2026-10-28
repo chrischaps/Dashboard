@@ -3,6 +3,7 @@ import { createApp } from './app.js';
 import { claimsCollector } from './collectors/claims.js';
 import { fakeCollector } from './collectors/fake.js';
 import { gitCollector } from './collectors/git.js';
+import { githubCollector } from './collectors/github.js';
 import { registryCollector } from './collectors/registry.js';
 import { sessionsCollector } from './collectors/sessions.js';
 import { startCollectors, type Collector } from './collectors/collector.js';
@@ -23,6 +24,7 @@ const collectors: Collector[] = config.fake
       gitCollector(),
       claimsCollector(),
       sessionsCollector(),
+      githubCollector(),
     ];
 const stopCollectors = await startCollectors(store, collectors);
 
