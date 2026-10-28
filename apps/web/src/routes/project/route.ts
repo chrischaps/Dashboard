@@ -47,12 +47,14 @@ export interface ProjectRoute {
 /**
  * Reads the part of the path after `/p/`. The last segment is the tab when it names one and
  * something is left for the id; otherwise the whole path is the id and the tab is Board.
- * `exists` breaks the one tie: `/p/owner/board` is project `owner/board` when `owner` isn't a
- * project and `owner/board` is.
+ * `find` returns the stored id a spelling names (GitHub ignores case, so `TheCapitol` finds
+ * `thecapitol`), or undefined. It breaks the one tie, `/p/owner/board` is project `owner/board`
+ * when `owner` isn't a project and `owner/board` is, and a spelling that differs from the
+ * stored id isn't canonical, so the URL settles on it.
  */
 export function parseProjectPath(
   splat: string | undefined,
-  exists?: (projectId: string) => boolean,
+  find?: (projectId: string) => string | undefined,
 ): ProjectRoute | null {
   const raw = (splat ?? '').split('/').filter(Boolean);
   let segments: string[];
@@ -64,14 +66,18 @@ export function parseProjectPath(
   if (segments.length === 0) return null;
 
   const last = segments[segments.length - 1]!;
+  const whole = segments.join('/');
   if (segments.length > 1 && isTabKey(last)) {
-    const projectId = segments.slice(0, -1).join('/');
-    const whole = segments.join('/');
-    if (exists && !exists(projectId) && exists(whole))
-      return { projectId: whole, tab: DEFAULT_TAB, canonical: false };
-    return { projectId, tab: last, canonical: splat === raw.join('/') };
+    const spelled = segments.slice(0, -1).join('/');
+    const found = find?.(spelled);
+    if (find && found === undefined) {
+      const asWhole = find(whole);
+      if (asWhole !== undefined) return { projectId: asWhole, tab: DEFAULT_TAB, canonical: false };
+    }
+    const projectId = found ?? spelled;
+    return { projectId, tab: last, canonical: splat === raw.join('/') && projectId === spelled };
   }
-  return { projectId: segments.join('/'), tab: DEFAULT_TAB, canonical: false };
+  return { projectId: find?.(whole) ?? whole, tab: DEFAULT_TAB, canonical: false };
 }
 
 /** `?issue=557` → 557; anything that isn't a positive whole number → null. */

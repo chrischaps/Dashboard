@@ -35,6 +35,14 @@ export function tabCounts(
   };
 }
 
-/** Is this project in the snapshot? Lets the URL parser settle `/p/owner/board`. */
-export const hasProject = (state: Snapshot) => (projectId: string) =>
-  Object.hasOwn(state.projects, projectId);
+/**
+ * The snapshot's id for a project a URL names, ignoring case as GitHub does, or undefined.
+ * Lets the URL parser settle `/p/owner/board` and `/p/Owner/Repo`.
+ */
+export const findProject =
+  (state: Snapshot) =>
+  (projectId: string): string | undefined => {
+    if (Object.hasOwn(state.projects, projectId)) return projectId;
+    const lower = projectId.toLowerCase();
+    return Object.keys(state.projects).find((id) => id.toLowerCase() === lower);
+  };
