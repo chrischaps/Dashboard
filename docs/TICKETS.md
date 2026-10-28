@@ -1,6 +1,6 @@
 # Ticket plan
 
-These are drafted from [DESIGN.md](DESIGN.md). Each one becomes a GitHub issue on `chrischaps/Dashboard` with a milestone label (`m0`…`m6`) and an area label (`daemon`, `ui`, `vault`, `actions`, `sweep`, `design`). Every ticket ends with a presentation of the change, per `~/.claude/CLAUDE.md`.
+These are drafted from [DESIGN.md](DESIGN.md). They were filed on 2026-10-28 as [issues #1–#32](https://github.com/chrischaps/Dashboard/issues), and ticket N below is issue #N. Each issue has a GitHub milestone (M0–M6), a milestone label (`m0-foundations` … `m6-polish`) and area labels (`infra`, `daemon`, `ui`, `design`, `vault`, `actions`, `sweep`, `spike`). Each lists its dependencies, and each ends with a presentation of the change, per `~/.claude/CLAUDE.md`. The issues are the source of truth from now on; this file is the original plan.
 
 ## M0 · Foundations
 1. **Scaffold the monorepo.** `apps/web` (React + Vite + TS), `apps/signald` (Node 22 + Hono), `packages/shared` (types and the event schema); pnpm workspaces, lint, test, CI. *Done when `pnpm dev` serves a page at 127.0.0.1:4317 that the daemon proxies.*
