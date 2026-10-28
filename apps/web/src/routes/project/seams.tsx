@@ -1,4 +1,5 @@
 import type { ComponentType } from 'react';
+import { Board } from './board/Board';
 import { IssueFocusPlaceholder, TabPlaceholder } from './Placeholder';
 import type { ProjectTabKey } from './route';
 
@@ -18,18 +19,8 @@ export interface ProjectTab {
 }
 
 export const PROJECT_TABS: ProjectTab[] = [
-  /** #14 replaces: agent lanes, Working · Claimed · Landed today · Decide. */
-  {
-    key: 'board',
-    label: 'Board',
-    Tab: (p) => (
-      <TabPlaceholder
-        {...p}
-        ticket={14}
-        what="Agent lanes: Working · Claimed · Landed today · Decide"
-      />
-    ),
-  },
+  /** #14: agent lanes, Working · Claimed · Landed today · Decide. */
+  { key: 'board', label: 'Board', Tab: Board },
   /** #15 replaces: the filterable issue table, multi-select → Launch. */
   {
     key: 'issues',
