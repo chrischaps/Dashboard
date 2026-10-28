@@ -1,0 +1,107 @@
+---
+name: sweep
+description: Find stale work and what it costs (idle Claude sessions on closed issues, worktrees of closed issues, old ~/dev/target-* cargo caches, main-repo target/ dirs) and clean up only what is provably safe. Use when asked to "sweep", "clean up worktrees", "free disk space", "what's eating my disk", "which sessions can I close", or "run sweep". Produces a read-only SweepPlan JSON with a safe/review/keep verdict and evidence for every item, then offers to remove only the safe ones after re-checking each against live state.
+dashboard:
+  label: Sweep
+  scope: global
+  icon: broom
+  inputs: []
+  result: json
+  schema: ./result.schema.json
+---
+
+# Sweep
+
+Sweep finds stale work and what it costs, shows it with evidence, and cleans up only what is provably safe. The inventory is read-only. Nothing is removed until the user says so, and then only items marked `safe` go, each one re-checked against live state first.
+
+It runs on Windows (it uses `robocopy`, `Get-CimInstance` and Windows PowerShell 5.1). The scripts are in this skill's folder, next to this file:
+
+| Script | Does |
+|---|---|
+| `scripts/inventory.ps1` | Builds the `SweepPlan` (see `result.schema.json`) and prints a summary. Read-only: no `git fetch`, no writes except the `-Out` file. About 20 s. |
+| `scripts/execute.ps1` | Takes a plan and runs only its `safe`, non-manual items, after re-checking each. Writes a `SweepReport`. |
+| `scripts/lib.ps1` | The probes and verdict rules both share. |
+
+Run them with `powershell -NoProfile -ExecutionPolicy Bypass -File "<this folder>\scripts\<script>.ps1" ...`.
+
+## What it looks at
+
+- **Sessions**: `claude agents --json`, the RAM of each pid and its children, and the state of the issue `#N` in the session's name (looked up in the repo that holds its cwd).
+- **Worktrees**: `git worktree list --porcelain` for every repo directly under `~/dev`, including worktrees that live elsewhere, such as scratchpads. For each one it checks the issue state (from an `issue-N` branch or a `-N` folder suffix), `git status --porcelain`, commits not in origin's default branch (`git cherry`, plus merge commits), live `claim/issue-N` branches on origin (`git ls-remote`), Claude sessions in it, and processes whose command line names it.
+- **Cargo caches**: `~/dev/target-*`, with the last write time and any process using them.
+- **Main-repo `target/` dirs**: information only.
+- **Claude data for deleted paths**: `claude purge <path> --dry-run` for project paths that no longer exist. These are for review only.
+
+Folders are sized with parallel `robocopy <dir> NULL /L /S /BYTES /NFL /NDL /NJH` in a runspace pool. `du` takes more than 20 minutes on these folders, and robocopy takes seconds.
+
+## The verdicts
+
+`lib.ps1` holds the rules. Anything that holds work or might be in use is decided before the issue state is looked at:
+
+| Kind | `keep` | `review` | `safe` |
+|---|---|---|---|
+| worktree | locked; a process or Claude session is in it; live claim; issue open; not tied to an issue | uncommitted files; unmerged commits; issue state, git state or claims can't be read | issue closed, clean, 0 unmerged, no claim, no session, no process; or its folder is already gone (prune) |
+| cargo cache | a process names it | written in the last 24 h | otherwise (it's rebuildable) |
+| session | busy; no `#N`; issue open | uncommitted files in its own worktree; issue state unknown | idle and its issue is closed |
+| repo `target/` | always (information only) | | |
+| Claude data | `purge` would resolve to another project | path is gone | never |
+
+**Desktop sessions are never closed by Sweep.** A safe interactive session gets the `close-in-app` action, and the user closes it in the Claude app. Only background (`claude --bg`) sessions can be stopped, with `claude stop`.
+
+## Flow
+
+### 1. Inventory
+
+Write the plan to the session's scratchpad (or a temp folder):
+
+```
+powershell -NoProfile -ExecutionPolicy Bypass -File "<skill>\scripts\inventory.ps1" -Out "<scratch>\sweep-plan.json"
+```
+
+**If you're running non-interactively** (`claude -p`, the Signal dashboard, or the arguments include `--json`), run it with `-Json` instead, print exactly the JSON object it outputs, and stop. Signal renders it.
+
+### 2. Summarize
+
+Read the plan JSON and tell the user, in this order:
+
+1. One sentence with the headline: how many items and GB are safe, against the free space on the drive (`disk.freeBytes`), and how much RAM the idle sessions on closed issues hold.
+2. A short table by kind: count and GB that are safe, review and keep.
+3. **Every `review` item**, with its evidence: the uncommitted files (`evidence.dirtySample`), or the unmerged commits (run `git -C <path> log --oneline <defaultRef>..HEAD` to show them). These hold work, so the user decides what happens to them.
+4. `keep` items grouped by reason, in a line each (for example "3 with live claims: TheCapitol-302, -410, -520").
+5. The desktop sessions to close in the Claude app, by name.
+6. Any `warnings`.
+
+### 3. Offer
+
+Ask once, with AskUserQuestion: "Sweep the N safe items (X GB)?" The options are: sweep them all; dry run first (`-DryRun`, which re-checks and lists what would run); pick items (then pass `-Ids`); or not now.
+
+Only `safe` items are ever offered. If the user wants a `review` item gone, show them the evidence and the command to run themselves. Don't run it for them as part of the sweep.
+
+### 4. Execute
+
+Run it in the background, because deleting a few hundred GB takes minutes:
+
+```
+powershell -NoProfile -ExecutionPolicy Bypass -File "<skill>\scripts\execute.ps1" -Plan "<scratch>\sweep-plan.json" -AllSafe -Report "<scratch>\sweep-report.json"
+```
+
+The executor:
+
+1. Refuses anything not marked `safe` in the plan, and lists manual items (desktop sessions) without touching them.
+2. Re-checks every item against live state: it fetches the default branch, re-lists claims, worktrees and sessions, re-reads git status and issue state, and requires the same HEAD. Anything whose evidence changed is skipped, with the reason.
+3. Deletes cargo caches, and the git-ignored `target/` of each worktree being removed, in parallel.
+4. Re-checks each worktree once more, then runs `git worktree remove <path>` (never `--force`) and `git worktree prune`. Branches are kept.
+5. Runs `claude stop` for safe background sessions.
+6. Writes a `SweepReport`: free space before and after, and every item's outcome.
+
+### 5. Report
+
+Report the GB freed (`freedBytes`, measured on the drive) against what the plan expected (`plannedBytes`), anything skipped or failed with its reason, and the desktop sessions still to close. If the user keeps a notes vault, offer a note such as "Sweep – reclaimed 214 GB, kept 4 worktrees with work in them – <date>".
+
+## Never
+
+- Never `rm -rf`, `Remove-Item` or `rd` a worktree. Only `git worktree remove` without `--force`, and `git worktree prune`.
+- Never mark a worktree `safe` when it has uncommitted or unmerged work, a live claim, or a session or process in it. Never edit a plan to change a verdict.
+- Never run `claude purge --all`, and never purge a path inside a repo: `claude purge <worktree path>` resolves to the **main repo's** project and would delete its transcripts.
+- Never close or stop interactive desktop sessions, and never `cargo clean` a main repo.
+- Never `git fetch` during the inventory. It must have no side effects.

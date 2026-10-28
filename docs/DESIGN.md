@@ -232,7 +232,7 @@ Signal runs a skill with `claude -p "/<skill> <args>" --output-format json --jso
 | Standalone cargo targets `~/dev/target-*` | 15 dirs, 8–13 days old | **98.8 GB** | Always rebuildable; shown as a cache, with the rebuild cost noted |
 | Kept | Capitol `-302`, `-410`, `-479`, `-566` (open issues, claims), `Modular-nightly` | 41.9 GB | Never offered |
 | Main-repo `target/` dirs | TheCapitol 23.6 GB, Modular 29.0 GB, Flint 17.2 GB | 69.9 GB | Information only; `cargo clean` is offered per repo, never by default |
-| Claude project data for deleted paths | `claude purge <path> --dry-run` per missing path | small | The project path no longer exists. Never `purge --all` |
+| Claude project data for deleted paths | `claude purge <path> --dry-run` per missing path | small | The project path no longer exists. Never `purge --all`, and never purge a path inside a repo: `claude purge <worktree>` resolves to the **main repo's** project (found while building #27), so Sweep keeps any purge whose plan names another path |
 
 **In total, 38 items and 214 GB can be reclaimed safely, against 244 GB free on C: (1,596 GB used).** Four items worth 7.1 GB need a look. A Sweep would almost double the free space.
 
