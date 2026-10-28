@@ -3,6 +3,31 @@ import globals from 'globals';
 import reactHooks from 'eslint-plugin-react-hooks';
 import tseslint from 'typescript-eslint';
 
+// No shell strings, ever (DESIGN.md §5, #2). Subprocesses go through execa with an argument
+// array, so nothing a repo, branch or prompt contains can be read as shell syntax.
+// apps/signald/src/no-shell.test.ts proves each of these fires.
+const NO_SHELL = 'Spawn subprocesses with execa(file, [args]) — never through a shell.';
+export const noShellRules = {
+  'no-restricted-imports': [
+    'error',
+    {
+      paths: ['child_process', 'node:child_process'].map((name) => ({ name, message: NO_SHELL })),
+    },
+  ],
+  'no-restricted-syntax': [
+    'error',
+    { selector: "Property[key.name='shell']:not([value.value=false])", message: NO_SHELL },
+    { selector: 'CallExpression[callee.name=/^(exec|execSync)$/]', message: NO_SHELL },
+    {
+      selector:
+        'CallExpression[callee.name=/^(execaCommand|execaCommandSync|parseCommandString)$/]',
+      message: NO_SHELL,
+    },
+    { selector: "TaggedTemplateExpression[tag.name='$']", message: NO_SHELL },
+    { selector: 'TaggedTemplateExpression[tag.name=/^execa(Sync)?$/]', message: NO_SHELL },
+  ],
+};
+
 export default tseslint.config(
   { ignores: ['**/dist/**', '**/node_modules/**'] },
   js.configs.recommended,
@@ -17,4 +42,5 @@ export default tseslint.config(
     plugins: { 'react-hooks': reactHooks },
     rules: reactHooks.configs.recommended.rules,
   },
+  { files: ['**/*.{js,ts,tsx}'], rules: noShellRules },
 );
