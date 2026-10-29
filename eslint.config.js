@@ -42,5 +42,9 @@ export default tseslint.config(
     plugins: { 'react-hooks': reactHooks },
     rules: reactHooks.configs.recommended.rules,
   },
-  { files: ['**/*.{js,ts,tsx}'], rules: noShellRules },
+  {
+    files: ['docs/spikes/*.mjs'],
+    languageOptions: { globals: globals.node },
+  },
+  { files: ['**/*.{js,mjs,ts,tsx}'], rules: noShellRules },
 );
