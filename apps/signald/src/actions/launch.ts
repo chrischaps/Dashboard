@@ -18,6 +18,7 @@ import {
   sessionGroups,
   sessionName,
 } from '@signal/shared';
+import type { IssueDetails } from '../collectors/github/issue.js';
 import { run as spawnRun, type RunResult } from '../run.js';
 import { slashPrompt, type Claude } from './claude.js';
 import type { Runs } from './runs.js';
@@ -112,11 +113,12 @@ export function plan(
   titles: Map<number, string>,
   skill: Skill | null,
   suffix: () => string = () => randomBytes(2).toString('hex'),
+  texts: Map<number, IssueText> | null = null,
 ): Planned[] {
   return sessionGroups(body.issues, body.perIssue).map((issues) => ({
     issues,
     name: sessionName(issues, titles, skill?.name ?? null),
-    prompt: launchPrompt(body, project, issues, titles, skill),
+    prompt: launchPrompt(body, project, issues, titles, skill, texts),
     worktree: body.target === 'worktree' ? worktreeName(issues, skill, suffix()) : null,
   }));
 }
@@ -134,9 +136,30 @@ const PRESENT_ON =
   "When you're done, write a Vault note and make a presentation of the change, as CLAUDE.md asks.";
 const PRESENT_OFF = 'Skip the Vault note and the presentation this time.';
 
+// A cloud session has neither ~/.claude/CLAUDE.md nor the Vault (it's on OneDrive here), so
+// "as CLAUDE.md asks" means nothing there; this says what it asks, and where the note goes.
+const CLOUD_PRESENT_ON =
+  "When you're done, two things my own CLAUDE.md would ask for, which this cloud machine " +
+  "doesn't have. A Vault note: my Obsidian Vault isn't reachable from here, so write the note " +
+  '(a descriptive title with the date, markdown, [[wiki links]] to related notes) in the pull ' +
+  'request description under a "## Vault note" heading, and I\'ll file it. A presentation that ' +
+  'shows the change (before and after, a diagram of the mechanism, a chart of what moved, or an ' +
+  'annotated walk through the diff that matters), made from real output and never mocked: publish ' +
+  'it with the Artifact tool if you have one, otherwise put it in the pull request description, ' +
+  'and link it there.';
+const CLOUD_ALONE =
+  "Nobody is watching this session as it runs, so don't stop to ask: make the reasonable call " +
+  "on open questions and list them in the pull request. If you can't push or open one, say so " +
+  'plainly in your last message and summarise the diff there.';
+
+/** An issue's text as Signal read it at launch, or why it couldn't. */
+export type IssueText = { ok: true; body: string } | { ok: false; error: string };
+
 /**
  * The prompt, one argv entry. With a skill it is `/<skill> <N…> <brief>` (#22's spec), the
  * skill's own instructions doing the rest; without one it names the issues and the brief.
+ * `texts` is for the cloud, which can't count on `gh` (no GitHub App, no remote): when it has
+ * an issue's text, the prompt carries it, and it says the rest out loud too.
  */
 export function launchPrompt(
   body: Pick<LaunchBody, 'brief' | 'present'>,
@@ -144,13 +167,24 @@ export function launchPrompt(
   issues: readonly number[],
   titles: Map<number, string>,
   skill: Skill | null,
+  texts: Map<number, IssueText> | null = null,
 ): string {
   const brief = body.brief.trim();
-  const present = body.present ? PRESENT_ON : PRESENT_OFF;
+  const present = body.present ? (texts ? CLOUD_PRESENT_ON : PRESENT_ON) : PRESENT_OFF;
   if (skill) return slashPrompt(skill.name, [issues.join(' '), brief, present].join(' '));
   const lines = issues.map((n) => {
     const title = titles.get(n);
-    return `Issue #${n} in ${project.id}${title ? `: ${title}` : ''} (gh issue view ${n}).`;
+    const head = `Issue #${n} in ${project.id}${title ? `: ${title}` : ''}`;
+    const text = texts?.get(n);
+    if (!texts) return `${head} (gh issue view ${n}).`;
+    if (!text?.ok)
+      return `${head}. Signal couldn't read its text at launch (${text?.error ?? 'not asked'}); try gh issue view ${n}.`;
+    return [
+      `${head}. Its text as it read on GitHub at launch, between the markers:`,
+      `----- issue #${n} -----`,
+      text.body.trim() || '(no description)',
+      `----- end of #${n} -----`,
+    ].join('\n');
   });
   lines.push(
     brief ||
@@ -158,9 +192,22 @@ export function launchPrompt(
         ? 'Work on it, and open a pull request that closes it.'
         : 'Ask what to work on.'),
   );
+  if (texts) lines.push(CLOUD_ALONE);
   lines.push(present);
   return lines.join('\n');
 }
+
+/**
+ * What `--debug-file` logs when the Claude GitHub App isn't on the repo (#21 §6): the CLI
+ * uploads a bundle instead, and the session can't read issues, push or open a pull request.
+ */
+export const bundledWithoutGitHub = (log: string): boolean =>
+  /github_preflight_failed|app likely not installed/i.test(log);
+
+export const noGitHubWarning = (projectId: string): string =>
+  `The Claude GitHub App isn't installed on ${projectId}, so the cloud got a copy of the ` +
+  "checkout with no remote: it can't push a branch or open a pull request. The prompt carries " +
+  'the issue text, but install the app (github.com/apps/claude) for the session to finish the job.';
 
 export function bgArgs(
   p: Pick<Planned, 'name' | 'prompt' | 'worktree'>,
@@ -320,6 +367,8 @@ export interface LauncherDeps {
   snapshot: () => Snapshot;
   /** The laptop's SSH host, read per launch so an edit to `config.local.json` takes. */
   laptop: () => string | null;
+  /** Issue text for cloud prompts (Issue focus's fetcher and its cache). */
+  issues?: Pick<IssueDetails, 'get'>;
   /** Other programs (`git`, `ssh`, `wt.exe`), argument arrays only. Tests pass a recorder. */
   spawn?: (file: string, args: readonly string[], options?: { cwd?: string }) => Promise<RunResult>;
   readText?: (path: string) => Promise<string>;
@@ -427,16 +476,18 @@ export function launcher(deps: LauncherDeps): Launcher {
     if (t.exitCode !== 0) return failed(run, p, refusal(t));
     const until = Date.now() + (deps.cloudTimeoutMs ?? 45_000);
     for (;;) {
-      const id = parseCloudSession(await readText(debugFile).catch(() => ''));
+      const log = await readText(debugFile).catch(() => '');
+      const id = parseCloudSession(log);
       if (id) {
+        const warning = bundledWithoutGitHub(log) ? noGitHubWarning(project.id) : null;
         const started = runs.update(run.id, {
           status: 'running',
           sessionId: id,
           url: cloudUrl(id),
-          result: { debugFile },
+          result: { debugFile, ...(warning ? { warning } : {}) },
         });
         deps.onLinked?.(started);
-        return { run: started, name: p.name, ok: true, error: null };
+        return { run: started, name: p.name, ok: true, error: null, warning };
       }
       if (Date.now() >= until)
         return failed(
@@ -469,6 +520,21 @@ export function launcher(deps: LauncherDeps): Launcher {
     return push.exitCode === 0 ? null : `git push failed: ${push.stderr.trim() || push.stdout}`;
   };
 
+  /** Each issue's text, read here because the cloud may have no way to read it (#21 §6). */
+  const issueTexts = async (projectId: string, issues: readonly number[]) => {
+    const texts = new Map<number, IssueText>();
+    for (const n of issues) {
+      const r = deps.issues
+        ? await deps.issues.get(projectId, n).catch((e: unknown) => ({
+            ok: false as const,
+            error: String(e),
+          }))
+        : { ok: false as const, error: 'no issue reader' };
+      texts.set(n, r.ok ? { ok: true, body: r.detail.body } : { ok: false, error: r.error });
+    }
+    return texts;
+  };
+
   return {
     targets: () => targetsFor(deps.laptop()),
 
@@ -481,7 +547,8 @@ export function launcher(deps: LauncherDeps): Launcher {
           .filter((i) => i.projectId === project.id)
           .map((i) => [i.n, i.title]),
       );
-      const planned = plan(body, project, titles, skill);
+      const texts = body.target === 'cloud' ? await issueTexts(project.id, body.issues) : null;
+      const planned = plan(body, project, titles, skill, undefined, texts);
       const host = body.target === 'laptop' ? deps.laptop() : null;
       const tmp = deps.tmp ?? tmpdir();
       const pushError = body.target === 'cloud' ? await pushFirst(project) : null;

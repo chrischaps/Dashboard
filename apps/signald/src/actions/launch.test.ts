@@ -2,7 +2,13 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import type { LaunchAnswer, LaunchBody, LaunchTargetInfo, Skill } from '@signal/shared';
+import type {
+  IssueDetail,
+  LaunchAnswer,
+  LaunchBody,
+  LaunchTargetInfo,
+  Skill,
+} from '@signal/shared';
 import { createApp } from '../app.js';
 import { loadConfig } from '../config.js';
 import type { RunResult } from '../run.js';
@@ -338,6 +344,7 @@ describe('launcher', () => {
       tmp: 'C:/tmp',
     });
     const { outcomes } = await l.launch(body({ issues: [557], target: 'cloud' }));
+    expect(outcomes[0]!.warning).toBeNull();
     expect(outcomes[0]!.run).toMatchObject({
       status: 'running',
       sessionId: 'session_01abc',
@@ -349,6 +356,53 @@ describe('launcher', () => {
     // The prompt went to a file, and only its path to the terminal.
     expect(written[0]![1]).toContain('Issue #557');
     expect(spawned[1]!.args).toContain(written[0]![0]);
+    store.close();
+  });
+
+  it('gives the cloud the issue text, and warns when it got a bundle with no GitHub App', async () => {
+    const store = seeded();
+    const written: string[] = [];
+    const l = launcher({
+      claude: () => Promise.reject(new Error('cloud never calls --bg')),
+      runs: runsOf(store),
+      snapshot: () => store.snapshot(),
+      laptop: () => null,
+      issues: {
+        get: (_p, n) =>
+          Promise.resolve(
+            n === 557
+              ? {
+                  ok: true,
+                  detail: { body: 'Name the creatures.\n\n- in the book' } as IssueDetail,
+                }
+              : { ok: false, status: 502, error: 'gh exited 1' },
+          ),
+      },
+      spawn: (file) => Promise.resolve(ok(file === 'git' ? '0\n' : '')),
+      writeText: (_path, text) => {
+        written.push(text);
+        return Promise.resolve();
+      },
+      readText: () =>
+        Promise.resolve(
+          'checkGithubAppInstalled: Got 404 … app likely not installed on x\n' +
+            'Bundling (reason: github_preflight_failed)\n' +
+            '[DEBUG] Successfully created remote session: session_01abc\n',
+        ),
+      sleep: () => Promise.resolve(),
+      tmp: 'C:/tmp',
+    });
+    const { outcomes } = await l.launch(
+      body({ issues: [557, 558], target: 'cloud', perIssue: false, present: true }),
+    );
+    const prompt = written[0]!;
+    expect(prompt).toContain('----- issue #557 -----\nName the creatures.\n\n- in the book\n');
+    expect(prompt).toContain("Signal couldn't read its text at launch (gh exited 1)");
+    expect(prompt).toContain('"## Vault note"');
+    expect(prompt).not.toContain('as CLAUDE.md asks');
+    expect(prompt).toContain("don't stop to ask");
+    expect(outcomes[0]!.warning).toMatch(/GitHub App isn't installed on chrischaps\/thecapitol/);
+    expect(outcomes[0]!.run.result).toMatchObject({ warning: outcomes[0]!.warning });
     store.close();
   });
 });
