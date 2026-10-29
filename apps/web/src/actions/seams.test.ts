@@ -123,8 +123,8 @@ describe('the other slots', () => {
   });
 
   it('falls back to the JSON panel for a skill without one (#26)', () => {
-    // #26 registers its test skill's panel, and #28 sweep's.
-    expect(Object.keys(SKILL_PANELS)).toEqual(['status-haiku', 'sweep']);
+    // #26 registers its test skill's panel, #28 sweep's, and #108 request-work's.
+    expect(Object.keys(SKILL_PANELS)).toEqual(['status-haiku', 'sweep', 'request-work']);
     expect(skillPanelFor('engineering:debug')).toBe(JsonPanel);
     expect(skillPanelFor(null)).toBe(JsonPanel);
     // A name that happens to be an Object property isn't a panel.

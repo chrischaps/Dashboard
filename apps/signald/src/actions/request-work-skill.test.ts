@@ -29,9 +29,12 @@ describe('the request-work skill', () => {
     expect(s.dashboard?.schema?.replace(/\\/g, '/')).toMatch(
       /\/request-work\/result\.schema\.json$/,
     );
-    expect(s.dashboard?.inputs.map((i) => [i.name, i.type, i.required])).toEqual([
-      ['request', 'text', true],
-      ['images', 'images', false],
+    expect(s.dashboard?.inputs.map((i) => [i.name, i.type, i.required, !!i.hidden])).toEqual([
+      ['request', 'text', true, false],
+      ['images', 'images', false, false],
+      // "Ask again" in the proposal panel (#108) fills these; the form never shows them.
+      ['note', 'text', false, true],
+      ['previous', 'text', false, true],
     ]);
   });
 

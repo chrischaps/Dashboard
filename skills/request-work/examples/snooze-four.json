@@ -1,0 +1,164 @@
+{
+  "schema": "signal.request-work.proposal/1",
+  "request": {
+    "text": "Let me snooze a project from the Field for a day or a week. While it's snoozed it drops to the back of the Field, it stops showing in Needs you, and on my phone it's hidden until the snooze ends. The snooze should survive a restart of signald and be the same on every machine I run Signal on.\n\nAlso: add an overlay that lists every keyboard shortcut in Signal, opened with the ? key, so I can find the snooze key.",
+    "images": [],
+    "project": "chrischaps/Dashboard"
+  },
+  "summary": "Two asks: snoozing a project (new, needs a cross-machine home first) and a ? shortcuts overlay (already shipped as #30).",
+  "kind": "mixed",
+  "bodyOfWork": {
+    "new": {
+      "title": "Snooze a project",
+      "why": "Some projects only need attention now and then. Snoozing one for a day or a week lets the Field and Needs you show what matters today, and the snooze has to be the same on every machine and survive a signald restart."
+    }
+  },
+  "tickets": [
+    {
+      "key": "a",
+      "title": "Spike: where a snooze lives so every machine sees it",
+      "kind": "chore",
+      "why": "The request wants a snooze that survives a signald restart and is identical on every machine. DESIGN.md §1 says Signal is local first and syncs nothing, and §1 non-goals say it doesn't aggregate machines, so no store today can hold that. Chris needs a decision before anything is built.",
+      "scope": [
+        "Compare homes for a snooze: the shared `signal.config.json` (committed, so it travels with the code but needs a commit per snooze), a GitHub-side record (a label or a `snooze/<project>` branch like the `claim/*` branches), or a file in the OneDrive Vault folder.",
+        "Check how each is read by the collectors in `apps/signald/src/store/store.ts` and how fresh it is across machines (DESIGN.md 'Several machines').",
+        "Find what 'on my phone' means today: DESIGN.md lists a phone layout under M6 and `sweep.css` has a phone media query, but no remote access path was found in the code. Say how the phone reaches signald.",
+        "Write the answer as a Vault note and amend DESIGN.md's local-first principle if snooze is allowed to sync."
+      ],
+      "doneWhen": [
+        "A note names one home for the snooze, with the reason the others lost.",
+        "It says how a second machine and the phone read it, and how stale they can be.",
+        "DESIGN.md is updated where it says Signal syncs nothing, if the chosen home contradicts it."
+      ],
+      "impact": {
+        "level": "high",
+        "reason": "The two tickets below can't start until the home is chosen; DESIGN.md §1 rules out syncing today."
+      },
+      "complexity": {
+        "level": "medium",
+        "reason": "Three candidate homes to try, and the phone path is unknown."
+      },
+      "labels": ["daemon", "spike"],
+      "dependsOn": [],
+      "risks": [
+        {
+          "risk": "A GitHub-side or committed record is a write to a shared repo, and a per-snooze commit would be noisy.",
+          "likelihood": "medium",
+          "mitigation": "Prefer a record that isn't a code commit, like the `claim/*` branches the claims collector already reads."
+        }
+      ],
+      "images": [],
+      "duplicateOf": null
+    },
+    {
+      "key": "b",
+      "title": "Daemon: store snoozes, expire them, serve them",
+      "kind": "feature",
+      "why": "A snooze is only worth having if it is still there after signald restarts and ends on its own. The daemon owns that state, so the Field, Needs you and the phone all read the same answer.",
+      "scope": [
+        "Add a snooze (`projectId`, `until`) to the store: a migration in `apps/signald/src/store/migrations.ts`, access in `store.ts`, and the type in `packages/shared`.",
+        "A route to set a snooze for 1 day or 7 days and to clear it, behind the same token and Origin checks as the other action routes.",
+        "Put active snoozes in the snapshot and the event stream so open tabs update; an expired snooze drops out without a restart.",
+        "Persist according to the home chosen in the spike, so a second machine reads the same snooze."
+      ],
+      "doneWhen": [
+        "A snooze set through the route is still in the snapshot after signald restarts.",
+        "A snooze past its `until` is gone from the snapshot, with a test that moves the clock.",
+        "With the spike's chosen home, a second machine's signald shows the same snooze.",
+        "The route refuses a request without the token, with a test."
+      ],
+      "impact": {
+        "level": "high",
+        "reason": "Every part of the request reads this state: the Field, Needs you and the phone."
+      },
+      "complexity": {
+        "level": "high",
+        "reason": "A migration, a route, events and cross-machine persistence all in one."
+      },
+      "labels": ["daemon"],
+      "dependsOn": ["a"],
+      "risks": [
+        {
+          "risk": "Two machines set different snoozes for one project at nearly the same moment.",
+          "likelihood": "low",
+          "mitigation": "Last write wins by timestamp, and say so in the spike note."
+        },
+        {
+          "risk": "A new route is a new write surface on the daemon.",
+          "likelihood": "low",
+          "mitigation": "Reuse the install-token and Origin check from the baseline in DESIGN.md."
+        }
+      ],
+      "images": [],
+      "duplicateOf": null
+    },
+    {
+      "key": "c",
+      "title": "Field: snooze a project for a day or a week",
+      "kind": "feature",
+      "why": "Chris wants a quiet project out of the way without hiding it for good. A snoozed project should sink to the back of the Field, stop adding to Needs you, and stay out of the phone list until the snooze ends.",
+      "scope": [
+        "A snooze action on a project's pane, with 1 day and 7 days, plus a way to unsnooze; give it a key and a command-bar entry.",
+        "In `apps/web/src/routes/field/model.ts`, sort snoozed projects after the rest; `needsYou()` in `apps/web/src/routes/field/needs.ts` skips issues of a snoozed project, so the Field header count still equals the list length.",
+        "Hide snoozed projects from the phone layout until `until`, and show a small 'snoozed until …' mark where they still appear.",
+        "Add the new key to `apps/web/src/keys/keymap.ts`; the map isn't checked against the handlers, so add both together."
+      ],
+      "doneWhen": [
+        "Snoozing a project moves it to the back of the Field and its decisions leave Needs you; unsnoozing or expiry puts both back.",
+        "On a phone-width screen a snoozed project is not listed until the snooze ends.",
+        "The snooze key appears in the `?` overlay.",
+        "Tests cover the ordering and `needsYou()` with a snoozed project."
+      ],
+      "impact": {
+        "level": "high",
+        "reason": "The Field is where Chris starts each day, and Needs you is the list he acts on."
+      },
+      "complexity": {
+        "level": "medium",
+        "reason": "The ordering and `needsYou()` are small and local; the phone hiding and the key add some new ground."
+      },
+      "labels": ["ui"],
+      "dependsOn": ["b"],
+      "risks": [
+        {
+          "risk": "A snoozed project could hide a decision that has gone urgent.",
+          "likelihood": "medium",
+          "mitigation": "Show a count of hidden decisions in the Needs you header, and let the snooze end early on a new `needs-decision` label."
+        },
+        {
+          "risk": "The phone layout has no known way to reach signald.",
+          "likelihood": "medium",
+          "mitigation": "Settled in the spike; if there is no phone path yet, this ticket covers the narrow-screen layout only."
+        }
+      ],
+      "images": [],
+      "duplicateOf": null
+    },
+    {
+      "key": "d",
+      "title": "Keyboard map overlay opened with ?",
+      "kind": "feature",
+      "why": "Already #30, which shipped today in PR #117: pressing `?` outside a text box lists every binding, with the groups that work on the current screen lit. This request adds nothing beyond the snooze key's line in `keymap.ts`, which ticket c covers.",
+      "scope": [
+        "No new work: `apps/web/src/keys/HelpOverlay.tsx` and `apps/web/src/keys/keymap.ts` already do this.",
+        "If `?` does not open the overlay on Chris's machine, file that as a bug against #30."
+      ],
+      "doneWhen": [
+        "Close this as a duplicate of #30; the snooze key's entry is added under ticket c."
+      ],
+      "impact": {
+        "level": "low",
+        "reason": "The overlay exists (#30, closed 2026-10-29)."
+      },
+      "complexity": {
+        "level": "low",
+        "reason": "Nothing to build."
+      },
+      "labels": ["ui"],
+      "dependsOn": [],
+      "risks": [],
+      "images": [],
+      "duplicateOf": "#30"
+    }
+  ]
+}

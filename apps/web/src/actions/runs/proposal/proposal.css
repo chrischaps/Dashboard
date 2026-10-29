@@ -1,0 +1,584 @@
+/* --- The proposal panel: review, edit and file (#108) --------------------------------------- */
+
+/* A proposal is read as cards; it wants more room than a haiku. */
+.act-launch > .pane.run-pane:has(.pp) {
+  width: min(980px, 100%);
+}
+
+.pp {
+  --lv-low: var(--muted);
+  --lv-medium: var(--signal);
+  --lv-high: var(--attention-ink);
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+
+/* Grid items may shrink below their content, so the graph scrolls inside its own box rather
+   than widening every card past a phone's edge. */
+.pp > *,
+.pp-card > *,
+.run-view:has(.pp) {
+  min-width: 0;
+}
+
+.pp p {
+  margin: 0;
+}
+
+/* How the agent read it. */
+.pp-head {
+  display: grid;
+  gap: 8px;
+}
+.pp-summary {
+  font-family: var(--face-display);
+  font-weight: 300;
+  font-size: 19px;
+  line-height: 1.35;
+  color: var(--bright);
+  text-wrap: pretty;
+}
+.pp-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+}
+.pp-kind {
+  padding: 1px 7px;
+  border: 1px solid var(--edge);
+  color: var(--ice);
+}
+.pp-kind[data-kind='bug'] {
+  border-color: var(--attention-edge);
+  color: var(--attention-ink);
+}
+.pp-work {
+  color: var(--text-soft);
+}
+.pp-work[data-new] {
+  color: var(--signal);
+}
+.pp-work[data-new]::before {
+  content: '◇ ';
+}
+.pp-request {
+  margin: 0;
+  padding: 6px 0 6px 12px;
+  border-left: 2px solid var(--edge-faint);
+  color: var(--muted);
+  font-size: var(--fs-small);
+  white-space: pre-wrap;
+  line-height: 1.5;
+  /* Whole lines only: five, then it scrolls. */
+  max-height: calc(5 * 1.5em + 12px);
+  overflow: auto;
+}
+
+/* --- The order of work ---------------------------------------------------------------------- */
+
+.pp-graph {
+  margin: 0;
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  background: var(--glass);
+  border: 1px solid var(--edge-faint);
+}
+.pp-graph-scroll {
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.pp-graph svg {
+  display: block;
+  max-width: none;
+}
+
+.pp-edge {
+  fill: none;
+  stroke: var(--edge);
+  stroke-width: 1.4;
+  transition: stroke var(--t-settle, 0.2s) ease;
+}
+.pp-edge[data-hot] {
+  stroke: var(--edge-lit);
+  stroke-width: 2;
+}
+.pp-edge[data-dropped] {
+  stroke: var(--edge-faint);
+  stroke-dasharray: 3 4;
+}
+.pp-arrow {
+  fill: var(--edge);
+}
+
+.pp-node {
+  cursor: pointer;
+  outline: none;
+}
+.pp-node rect {
+  fill: rgb(92 225 255 / 0.12);
+  stroke: var(--edge);
+  stroke-width: 1;
+  transition:
+    fill 0.15s ease,
+    stroke 0.15s ease;
+}
+.pp-node[data-existing] rect {
+  fill: var(--ground);
+  stroke-dasharray: 2 3;
+}
+.pp-node[data-dup] rect {
+  stroke: var(--attention-edge);
+}
+.pp-node[data-off] {
+  opacity: 0.38;
+}
+.pp-node[data-hot] rect,
+.pp-node:focus-visible rect {
+  fill: rgb(92 225 255 / 0.24);
+  stroke: var(--edge-lit);
+}
+.pp-node text {
+  font-family: var(--face-body);
+  font-size: 11px;
+  fill: var(--text);
+}
+.pp-node .pp-node-key {
+  font-family: var(--face-display);
+  font-weight: 600;
+  fill: var(--signal);
+}
+.pp-node[data-existing] .pp-node-key {
+  fill: var(--text-soft);
+}
+
+/* --- Cards ---------------------------------------------------------------------------------- */
+
+.pp-cards {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+
+.pp-card {
+  position: relative;
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px 10px;
+  background: var(--glass);
+  border: 1px solid var(--edge-faint);
+  border-left: 2px solid var(--edge);
+  transition:
+    border-color 0.15s ease,
+    opacity 0.2s ease;
+  animation: pp-in 0.32s ease both;
+}
+.pp-card[data-hot] {
+  border-color: var(--edge);
+  border-left-color: var(--edge-lit);
+}
+.pp-card[data-dup] {
+  border-left-color: var(--attention);
+}
+.pp-card[data-off] {
+  opacity: 0.55;
+}
+.pp-card[data-off] .pp-title {
+  text-decoration: line-through;
+  text-decoration-color: var(--muted);
+}
+.pp-card[data-filed] {
+  border-left-color: var(--live);
+}
+
+@keyframes pp-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+.pp-dup {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  padding-bottom: 6px;
+  border-bottom: 1px dashed var(--attention-edge);
+  color: var(--attention-ink);
+}
+.pp-dup .label {
+  color: var(--attention-ink);
+}
+.pp-state[data-state='closed'] {
+  color: var(--muted);
+}
+
+.pp-card-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.pp-check {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--signal);
+}
+.pp-key {
+  flex: none;
+  font-family: var(--face-display);
+  font-weight: 600;
+  color: var(--signal);
+  width: 1.4em;
+}
+.pp-title,
+.pp-grow {
+  min-width: 0;
+  padding: 2px 4px;
+  margin: -2px -4px;
+  background: transparent;
+  border: 1px solid transparent;
+  color: inherit;
+  font: inherit;
+}
+.pp-title {
+  flex: 1 1 auto;
+  font-family: var(--face-display);
+  font-weight: 600;
+  font-size: 15px;
+  color: var(--bright);
+}
+.pp-title:hover:not([readonly]),
+.pp-grow:hover:not([readonly]) {
+  border-color: var(--edge-faint);
+}
+.pp-title:focus,
+.pp-grow:focus {
+  outline: none;
+  border-color: var(--edge-lit);
+  background: rgb(3 6 11 / 0.5);
+}
+.pp-grow {
+  display: block;
+  width: calc(100% + 8px);
+  resize: none;
+  overflow: hidden;
+  line-height: 1.5;
+  /* Follows its text at any width (a turned phone); the effect in Grow covers older engines. */
+  field-sizing: content;
+}
+.pp-grow.pp-title {
+  width: auto;
+  line-height: 1.3;
+}
+.pp-why {
+  color: var(--text-soft);
+}
+
+.pp-filed {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: var(--face-display);
+  font-weight: 600;
+  font-size: 15px;
+  color: var(--live);
+  text-decoration: none;
+}
+.pp-filed:hover {
+  text-decoration: underline;
+}
+
+.pp-sizes {
+  flex: none;
+  display: flex;
+  gap: 6px;
+}
+.pp-level {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 2px 1px 7px;
+  border: 1px solid var(--edge-faint);
+  font-size: var(--fs-label);
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
+  color: var(--muted);
+  cursor: help;
+}
+.pp-level select {
+  background: transparent;
+  border: 0;
+  color: var(--lv-medium);
+  font: inherit;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+.pp-level[data-level='low'] select {
+  color: var(--lv-low);
+}
+.pp-level[data-level='high'] select {
+  color: var(--lv-high);
+}
+.pp-level[data-level='high'] {
+  border-color: var(--attention-edge);
+}
+.pp-level option {
+  background: var(--ground);
+  color: var(--text);
+}
+
+.pp-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  font-size: var(--fs-small);
+}
+.pp-label {
+  padding: 0 6px;
+  border: 1px solid var(--edge-faint);
+  border-radius: 9px;
+  color: var(--text-soft);
+}
+.pp-deps {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.pp-dep {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 2px 0 6px;
+  border: 1px solid var(--edge);
+  color: var(--signal);
+  font-family: var(--face-display);
+  font-weight: 600;
+}
+.pp-dep[data-existing] {
+  border-style: dashed;
+  border-radius: 9px;
+  font-family: var(--face-body);
+  font-weight: 400;
+}
+.pp-x {
+  padding: 0 4px;
+  background: none;
+  border: 0;
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+}
+.pp-x:hover {
+  color: var(--alarm);
+}
+.pp-issue-link {
+  padding: 0;
+  background: none;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+.pp-risk-count {
+  color: var(--text-soft);
+}
+.pp-risk-count::before {
+  content: '△ ';
+}
+.pp-risk-count[data-level='high'] {
+  color: var(--attention-ink);
+}
+.pp-merge {
+  margin-left: auto;
+  /* A select is as wide as its longest option; a ticket title can be long. */
+  max-width: min(100%, 260px);
+  background: transparent;
+  border: 1px solid var(--edge-faint);
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--fs-label);
+  padding: 1px 4px;
+}
+.pp-merge option {
+  background: var(--ground);
+  color: var(--text);
+}
+
+.pp-more summary {
+  cursor: pointer;
+  width: fit-content;
+}
+.pp-more-body {
+  display: grid;
+  gap: 10px;
+  padding-top: 8px;
+}
+.pp-lines {
+  display: grid;
+  gap: 4px;
+  justify-items: start;
+}
+.pp-lines-text {
+  font-size: var(--fs-small);
+  color: var(--text);
+}
+.pp-risks {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-small);
+}
+.pp-risks th {
+  text-align: left;
+  font-weight: 400;
+  font-size: var(--fs-label);
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
+  color: var(--muted);
+  padding: 2px 8px 4px 0;
+}
+.pp-risks td {
+  vertical-align: top;
+  padding: 4px 8px 4px 0;
+  border-top: 1px solid var(--edge-faint);
+  color: var(--text-soft);
+}
+.pp-risks td[data-level='high'] {
+  color: var(--attention-ink);
+}
+.pp-reasons {
+  font-size: var(--fs-small);
+  color: var(--text-soft);
+}
+.pp-reasons b {
+  color: var(--ice);
+  font-weight: 400;
+}
+
+/* --- File and ask again ------------------------------------------------------------------------ */
+
+.pp-file {
+  display: grid;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--edge-faint);
+}
+.pp-go {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px 12px;
+}
+.pp-hash {
+  margin-right: auto;
+}
+.pp-note {
+  color: var(--text-soft);
+  font-size: var(--fs-small);
+}
+.pp-problems {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--attention-ink);
+  font-size: var(--fs-small);
+}
+.pp-hint {
+  text-align: right;
+}
+.pp-done {
+  display: grid;
+  gap: 4px;
+  padding: 8px 12px;
+  border: 1px solid var(--live);
+  color: var(--text);
+}
+.pp-done b {
+  color: var(--live);
+}
+.pp-done a {
+  color: var(--live);
+}
+.pp-warn {
+  color: var(--attention-ink);
+  font-size: var(--fs-small);
+}
+.pp-progress {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pp-again {
+  display: grid;
+  gap: 6px;
+}
+.pp-again-row {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+}
+.pp-again textarea {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 34px;
+  resize: vertical;
+  padding: 7px 10px;
+  background: rgb(3 6 11 / 0.6);
+  border: 1px solid var(--edge-faint);
+  color: var(--text);
+  font: inherit;
+}
+.pp-again textarea:focus {
+  outline: none;
+  border-color: var(--edge-lit);
+}
+
+/* --- Phone width ---------------------------------------------------------------------------- */
+
+@media (max-width: 640px) {
+  .pp-card-head {
+    flex-wrap: wrap;
+  }
+  .pp-title,
+  .pp-filed {
+    flex-basis: calc(100% - 60px);
+  }
+  .pp-sizes {
+    width: 100%;
+    box-sizing: border-box;
+    flex-wrap: wrap;
+    padding-left: 44px;
+  }
+  .pp-merge {
+    margin-left: 0;
+  }
+  .pp-summary {
+    font-size: 16px;
+  }
+  .pp-hint {
+    text-align: left;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pp-card {
+    animation: none;
+  }
+  .pp-edge,
+  .pp-node rect,
+  .pp-card {
+    transition: none;
+  }
+}

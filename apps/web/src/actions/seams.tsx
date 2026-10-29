@@ -12,6 +12,7 @@ import { reviewCommands } from '../command/reviewCommands';
 import { skillRunCommands } from './runs/commands';
 import { HaikuPanel } from './runs/HaikuPanel';
 import { SweepPanel } from './runs/sweep/SweepPanel';
+import { ProposalPanel } from './runs/proposal/ProposalPanel';
 
 // Where M4 (Actions) plugs into the UI without tickets touching each other's files (#24).
 // Each wave-2 ticket changes its own lines here and adds its own files:
@@ -122,6 +123,8 @@ export const SKILL_PANELS: Record<string, ComponentType<SkillPanelProps>> = {
   'status-haiku': HaikuPanel,
   /** #28: the drive, the strips by kind, RAM per session, and the plan's rows (DESIGN.md §9). */
   sweep: SweepPanel,
+  /** #108: review, edit and file a RequestProposal (DESIGN.md §13, The panel). */
+  'request-work': ProposalPanel,
 };
 
 /** The panel for a skill's result: its own, else the generic JSON view. */
