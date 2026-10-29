@@ -19,6 +19,7 @@ import {
 } from '@signal/shared';
 import { handOff, toSentReview } from '../actions/handoff.js';
 import { launcher, type Launcher } from '../actions/launch.js';
+import { budgetDeps } from './launch.js';
 import { githubProjects } from '../collectors/github.js';
 import type { RunResult } from '../run.js';
 import type { RouteDeps, RouteModule } from './index.js';
@@ -56,6 +57,8 @@ export const prActionRoutes: RouteModule = (api, deps) => {
       runs: deps.actions.runs,
       snapshot: () => deps.store.snapshot(),
       laptop: () => null,
+      // #132: a review fixer waits for a slot like any launch; the launch route's drain starts it.
+      ...budgetDeps(deps),
     }));
   for (const verb of PR_VERBS)
     api.post(`/pull/:owner/:repo/:n{[0-9]+}/${verb}`, deps.requireToken, (c) =>

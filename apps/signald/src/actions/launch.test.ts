@@ -7,10 +7,12 @@ import type {
   LaunchAnswer,
   LaunchBody,
   LaunchTargetInfo,
+  Session,
   Skill,
 } from '@signal/shared';
 import { createApp } from '../app.js';
 import { loadConfig } from '../config.js';
+import { loadRegistryConfig, validateConfigLayer } from '../registry/config.js';
 import type { RunResult } from '../run.js';
 import { Store } from '../store/store.js';
 import { claudeCli, type Claude } from './claude.js';
@@ -26,6 +28,7 @@ import {
   parseBackgrounded,
   parseCloudSession,
   plan,
+  queueOf,
   sshArgs,
 } from './launch.js';
 import { runsOf } from './runs.js';
@@ -539,5 +542,308 @@ describe('putting a launched session on the Board', () => {
       status: 'working',
     });
     store.close();
+  });
+});
+
+describe('the agent budget and the launch queue (#132)', () => {
+  const shortId = (i: number) => (0x10000000 + i).toString(16);
+  const sessionOf = (i: number) => `${shortId(i)}-0000-0000-0000-000000000000`;
+
+  /** A claude that launches any number of sessions, each with its own id, and lists them all. */
+  function manyClaude() {
+    const launches: { args: readonly string[]; cwd?: string }[] = [];
+    const claude: Claude = (args, opts) => {
+      if (args[0] === 'agents')
+        return Promise.resolve(
+          ok(
+            JSON.stringify(
+              launches.map((l, i) => ({
+                pid: 5100 + i,
+                id: shortId(i),
+                sessionId: sessionOf(i),
+                cwd: l.cwd ?? 'C:/Users/chris/dev/TheCapitol',
+                kind: 'background',
+                name: l.args[l.args.indexOf('-n') + 1],
+                status: 'busy',
+                state: 'working',
+              })),
+            ),
+          ),
+        );
+      launches.push({ args, cwd: opts?.cwd });
+      const name = args[args.indexOf('-n') + 1]!;
+      return Promise.resolve(ok(bgOut(shortId(launches.length - 1), name)));
+    };
+    return { claude, launches };
+  }
+
+  /** A session as the sessions collector would publish it. */
+  const session = (sessionId: string, status: Session['status'] = 'working') => ({
+    kind: 'session.status' as const,
+    session: {
+      sessionId,
+      pid: 7000,
+      projectId: CAP,
+      cwd: 'C:/Users/chris/dev/TheCapitol',
+      kind: 'interactive',
+      name: `by hand ${sessionId}`,
+      status,
+      issueN: null,
+      rssBytes: 1,
+      startedAt: '2026-10-29T00:00:00Z',
+      seenAt: '2026-10-29T00:00:00Z',
+    },
+  });
+
+  const launcherFor = (store: Store, claude: Claude, budget: number | null) =>
+    launcher({
+      claude,
+      runs: runsOf(store),
+      snapshot: () => store.snapshot(),
+      laptop: () => 'laptop',
+      agentBudget: () => budget,
+      occupancy: () => ({ sessions: store.sessions(), runs: store.liveRuns() }),
+      spawn: () => Promise.resolve(ok(bgOut('aaaaaaaa', '#557 on the laptop'))),
+      sleep: () => Promise.resolve(),
+      linkTimeoutMs: 0,
+    });
+
+  it('with no budget, launches everything at once, as before', async () => {
+    const store = seeded();
+    store.publishAll([session('a'), session('b'), session('c')]);
+    const { claude, launches } = manyClaude();
+    const { outcomes } = await launcherFor(store, claude, null).launch(
+      body({ issues: [557, 558] }),
+    );
+    expect(outcomes.map((o) => [o.run.status, o.queued ?? null])).toEqual([
+      ['running', null],
+      ['running', null],
+    ]);
+    expect(launches).toHaveLength(2);
+    store.close();
+  });
+
+  it('under budget starts at once; at budget queues, spawning nothing', async () => {
+    const store = seeded();
+    // One working, one waiting on Chris (it holds a slot), one idle (it doesn't).
+    store.publishAll([session('a'), session('b', 'waiting'), session('c', 'idle')]);
+    const { claude, launches } = manyClaude();
+    const l = launcherFor(store, claude, 3);
+
+    const first = await l.launch(body({ issues: [557] }));
+    expect(first.outcomes[0]!.run.status).toBe('running');
+    expect(launches).toHaveLength(1);
+
+    // That launch isn't listed yet (linkTimeoutMs 0), but it holds the third slot from spawn.
+    const more = await l.launch(body({ issues: [557, 558] }));
+    expect(more.outcomes.map((o) => [o.run.status, o.queued])).toEqual([
+      ['queued', { position: 1 }],
+      ['queued', { position: 2 }],
+    ]);
+    expect(launches).toHaveLength(1);
+    expect(more.outcomes[0]!.run.result).toMatchObject({
+      queued: { name: '#557 Grass caps the faucet', cwd: null },
+    });
+    store.close();
+  });
+
+  it('a freed slot starts the oldest queued run, and only as many as fit', async () => {
+    const store = seeded();
+    store.publishAll([session('a'), session('b')]);
+    const { claude, launches } = manyClaude();
+    const l = launcherFor(store, claude, 2);
+    const { outcomes } = await l.launch(body({ issues: [557, 558] }));
+    expect(outcomes.map((o) => o.queued?.position)).toEqual([1, 2]);
+
+    expect(l.drain().runs).toEqual([]); // nothing has freed yet
+    store.publish({ kind: 'session.ended', sessionId: 'a' });
+    const drained = l.drain();
+    expect(drained.runs.map((r) => r.id)).toEqual([outcomes[0]!.run.id]);
+    const [started] = await drained.started;
+    expect(started).toMatchObject({
+      ok: true,
+      run: { status: 'running', result: { shortId: shortId(0), queuedAt: expect.any(String) } },
+    });
+    expect(launches.map((x) => x.args)).toEqual([outcomes[0]!.run.args]);
+    expect(store.run(outcomes[1]!.run.id)!.status).toBe('queued');
+    // A second drain doesn't start it again, nor the next one: the started run holds the slot.
+    expect(l.drain().runs).toEqual([]);
+
+    // An idle session frees its slot too.
+    store.publish(session('b', 'idle'));
+    const last = l.drain();
+    expect(last.runs.map((r) => r.id)).toEqual([outcomes[1]!.run.id]);
+    await last.started;
+    store.close();
+  });
+
+  it('a queued PR fixer keeps its folder and starts there', async () => {
+    const store = seeded();
+    store.publish(session('a'));
+    const { claude, launches } = manyClaude();
+    const l = launcherFor(store, claude, 1);
+    const fixer = await l.launchPlanned(body({ issues: [557], target: 'checkout' }), {
+      issues: [557],
+      name: '#557 review fix',
+      prompt: 'Changes requested: …',
+      worktree: null,
+      cwd: 'C:/Users/chris/dev/TheCapitol/.claude/worktrees/signal-557-ab12',
+    });
+    expect(fixer.queued).toEqual({ position: 1 });
+    expect(launches).toHaveLength(0);
+    store.publish(session('a', 'done'));
+    await l.drain().started;
+    expect(launches[0]!.cwd).toBe(
+      'C:/Users/chris/dev/TheCapitol/.claude/worktrees/signal-557-ab12',
+    );
+    store.close();
+  });
+
+  it('the laptop runs elsewhere, so it never waits', async () => {
+    const store = seeded();
+    store.publishAll([session('a'), session('b')]);
+    const { claude } = manyClaude();
+    const { outcomes } = await launcherFor(store, claude, 1).launch(
+      body({ issues: [557], target: 'laptop' }),
+    );
+    expect(outcomes[0]!.queued ?? null).toBeNull();
+    expect(outcomes[0]!.run.status).toBe('running');
+    store.close();
+  });
+
+  it('a bad budget is reported with its path and ignored', () => {
+    expect(validateConfigLayer({ agentBudget: 0 })).toEqual({
+      ok: false,
+      errors: ['agentBudget must be a whole number of sessions, 1 or more, or null'],
+    });
+    expect(validateConfigLayer({ agentBudget: 2.5 }).ok).toBe(false);
+    expect(validateConfigLayer({ agentBudget: null })).toEqual({
+      ok: true,
+      layer: { agentBudget: null },
+    });
+    const home = mkdtempSync(join(tmpdir(), 'signal-budget-'));
+    writeFileSync(join(home, 'config.local.json'), JSON.stringify({ agentBudget: 'five' }));
+    const loaded = loadRegistryConfig(home, join(home, 'no-shared.json'));
+    expect(loaded.config.agentBudget).toBeNull();
+    expect(loaded.problems.join('\n')).toMatch(/agentBudget must be a whole number/);
+  });
+
+  describe('through the route and a store on disk', () => {
+    const at = (path: string) => `http://127.0.0.1:4349${path}`;
+    const setup = (budget: number | null) => {
+      const home = mkdtempSync(join(tmpdir(), 'signal-queue-'));
+      const write = (b: number | null) =>
+        writeFileSync(join(home, 'config.local.json'), JSON.stringify({ agentBudget: b }));
+      write(budget);
+      const config = { ...loadConfig(['--port', '4349'], { SIGNAL_HOME: home }), port: 4349 };
+      return { write, config, dbPath: join(home, 'signal.db') };
+    };
+    const post = async (app: ReturnType<typeof createApp>, token: string, b: LaunchBody) => {
+      const res = await app.request(at('/api/launch'), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-signal-token': token },
+        body: JSON.stringify(b),
+      });
+      return (await res.json()) as LaunchAnswer;
+    };
+    /** The Capitol and its issues, in a store on disk. */
+    const opened = (dbPath: string) => {
+      const store = Store.open({ path: dbPath });
+      const fresh = seeded();
+      const state = fresh.snapshot();
+      store.publishAll([
+        ...Object.values(state.projects).map((project) => ({
+          kind: 'project.upserted' as const,
+          project,
+        })),
+        ...Object.values(state.issues).map((issue) => ({
+          kind: 'issue.updated' as const,
+          issue,
+        })),
+      ]);
+      fresh.close();
+      return store;
+    };
+
+    it('agentBudget 2 and two working sessions: a third queues; a session ending starts it', async () => {
+      const { config, dbPath } = setup(2);
+      const store = opened(dbPath);
+      store.publishAll([session('a'), session('b')]);
+      const { claude, launches } = manyClaude();
+      const app = createApp(config, { store, claude });
+
+      const answer = await post(app, config.token, body({ issues: [557] }));
+      expect(answer.outcomes[0]).toMatchObject({ ok: true, queued: { position: 1 } });
+      expect(answer.outcomes[0]!.run.status).toBe('queued');
+      expect(launches).toHaveLength(0);
+      const id = answer.outcomes[0]!.run.id;
+
+      // The sessions collector says one ended; the drain starts the queued run by itself, and
+      // its session links to the run, and is on the Board, as for any launch.
+      store.publish({ kind: 'session.ended', sessionId: 'a' });
+      await expect.poll(() => store.run(id)!.sessionId).toBe(sessionOf(0));
+      expect(store.run(id)!.status).toBe('running');
+      expect(store.run(id)!.result).toMatchObject({ shortId: shortId(0) });
+      expect(store.snapshot().sessions[sessionOf(0)]).toMatchObject({
+        status: 'working',
+        issueN: 557,
+      });
+      expect(launches).toHaveLength(1);
+      store.close();
+    });
+
+    it('a restart keeps the queue, and it drains once the collectors have looked', async () => {
+      const { config, dbPath, write } = setup(1);
+      const before = opened(dbPath);
+      before.publish(session('a'));
+      const first = manyClaude();
+      const answer = await post(
+        createApp(config, { store: before, claude: first.claude }),
+        config.token,
+        body({ issues: [557, 558] }),
+      );
+      expect(answer.outcomes.map((o) => o.queued?.position)).toEqual([1, 2]);
+      before.close();
+
+      // While signald was down, Chris raised the budget. No session changes, so no event will
+      // come: the queue drains when the collectors' first pass is done.
+      write(2);
+      const after = Store.open({ path: dbPath });
+      const [oldest, next] = answer.outcomes.map((o) => o.run.id);
+      expect(queueOf(after.liveRuns()).map((r) => r.id)).toEqual([oldest, next]);
+      let ready!: () => void;
+      const second = manyClaude();
+      createApp(config, {
+        store: after,
+        claude: second.claude,
+        ready: new Promise<void>((r) => (ready = r)),
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(second.launches).toHaveLength(0); // not before the first pass
+      ready();
+      await expect.poll(() => after.run(oldest!)!.status).toBe('running');
+      expect(after.run(next!)!.status).toBe('queued');
+      expect(second.launches).toHaveLength(1);
+      after.close();
+    });
+
+    it('an unset budget changes nothing, and unsetting it lets the queue go', async () => {
+      const { config, dbPath, write } = setup(null);
+      const store = opened(dbPath);
+      store.publishAll([session('a'), session('b'), session('c')]);
+      const { claude, launches } = manyClaude();
+      const app = createApp(config, { store, claude });
+      const free = await post(app, config.token, body({ issues: [557, 558] }));
+      expect(free.outcomes.every((o) => o.ok && !o.queued)).toBe(true);
+      expect(launches).toHaveLength(2);
+
+      write(1);
+      const held = await post(app, config.token, body({ issues: [557] }));
+      expect(held.outcomes[0]!.queued).toEqual({ position: 1 });
+      write(null);
+      store.publish(session('c', 'idle')); // any session event drains
+      await expect.poll(() => store.run(held.outcomes[0]!.run.id)!.status).toBe('running');
+      store.close();
+    });
   });
 });

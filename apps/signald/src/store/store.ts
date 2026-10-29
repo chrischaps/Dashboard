@@ -203,6 +203,19 @@ export class Store {
     return row ? toRun(row) : null;
   }
 
+  /**
+   * Every run still `queued` or `running`, however old (#132): `snapshot()` keeps only the
+   * latest RUN_WINDOW, and a launch queue must never lose its oldest entry to that window.
+   */
+  liveRuns(): Run[] {
+    return this.all(`SELECT * FROM run WHERE status IN ('queued', 'running')`).map(toRun);
+  }
+
+  /** The sessions as the sessions collector last listed them, without the rest of the picture. */
+  sessions(): Session[] {
+    return this.all('SELECT * FROM session').map(toSession);
+  }
+
   private usageLatest(): UsageReading | null {
     const row = this.stmt('SELECT reading FROM usage_latest WHERE id = 1').get() as Row | undefined;
     return row ? (JSON.parse(str(row.reading)) as UsageReading) : null;

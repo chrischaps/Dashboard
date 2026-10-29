@@ -1,8 +1,14 @@
-import type { LaunchAnswer, LaunchTargetInfo } from '@signal/shared';
-import { checkBody, finishEndedRuns, launcher, type LauncherDeps } from '../actions/launch.js';
+import { isRunLive, type LaunchAnswer, type LaunchTargetInfo } from '@signal/shared';
+import {
+  checkBody,
+  finishEndedRuns,
+  launcher,
+  runsHere,
+  type LauncherDeps,
+} from '../actions/launch.js';
 import { parseAgents, toSession } from '../collectors/sessions.js';
 import { loadRegistryConfig } from '../registry/config.js';
-import type { RouteModule } from './index.js';
+import type { RouteDeps, RouteModule } from './index.js';
 
 /**
  * Launching agents (#22, DESIGN.md §8). The logic and what claude prints are in
@@ -13,19 +19,22 @@ import type { RouteModule } from './index.js';
  *   POST /api/launch           `LaunchBody` → `LaunchAnswer`: one `run` per session, answered
  *                              once each `claude` has said yes or no. A refusal comes back with
  *                              claude's own words (200, `ok: false` on that outcome); a bad body
- *                              is a 400. The session id arrives on the run a moment later.
+ *                              is a 400. The session id arrives on the run a moment later. Past
+ *                              `agentBudget` (#132) an outcome is `queued` with its position.
  *
  * Both need the token (POSTs always do; the GET names this machine's SSH host).
  */
 export const launchRoutesWith =
   (overrides: Partial<LauncherDeps> = {}): RouteModule =>
-  (api, { config, store, requireToken, actions, issues }) => {
+  (api, deps) => {
+    const { config, store, requireToken, actions, issues } = deps;
     const launch = launcher({
       claude: actions.claude,
       issues,
       runs: actions.runs,
       snapshot: () => store.snapshot(),
       laptop: () => loadRegistryConfig(config.home, config.sharedConfigPath).config.laptop,
+      ...budgetDeps(deps),
       // The session's first row comes from the same reading of `claude agents` the sessions
       // collector would make; the collector carries on from it (memory, status) as usual.
       onListed: (agentsJson, sessionId) => {
@@ -41,17 +50,40 @@ export const launchRoutesWith =
       ...overrides,
     });
 
-    // A launched session that ends (stop, rm) finishes its run. Subscribed on the first launch,
-    // so a daemon that never launches holds no subscription.
-    let following = false;
-    const follow = () => {
-      if (following) return;
-      following = true;
-      store.subscribe(({ event }) => {
-        if (event.kind === 'session.ended')
-          finishEndedRuns(store.snapshot(), event.sessionId, actions.runs);
-      });
+    // The queue drains (#132) when a slot may have freed: a session changed or ended, or a local
+    // launch finished (a refusal gives its slot back). Batched to one drain per tick, after the
+    // whole batch of events has landed, so a poll that lists five sessions is read as one.
+    let draining = false;
+    const drainSoon = () => {
+      if (draining) return;
+      draining = true;
+      setTimeout(() => {
+        draining = false;
+        try {
+          launch.drain();
+        } catch (err) {
+          // A store closed under a test, most likely; the next event tries again.
+          if (store.db.open) console.error('launch: draining the queue failed', err);
+        }
+      }, 0);
     };
+    store.subscribe(({ event }) => {
+      if (event.kind === 'session.ended')
+        finishEndedRuns(store.snapshot(), event.sessionId, actions.runs);
+      if (
+        event.kind === 'session.status' ||
+        event.kind === 'session.ended' ||
+        (event.kind === 'run.updated' &&
+          event.run.kind === 'agent' &&
+          runsHere(event.run.target) &&
+          !isRunLive(event.run))
+      )
+        drainSoon();
+    });
+    // After a restart the queue is still in the `run` table; it drains once every collector
+    // (the sessions collector among them) has made its first pass, so it counts what's live now
+    // rather than what was live when signald went down.
+    void deps.ready?.then(drainSoon);
 
     api.get('/launch/targets', requireToken, (c) => c.json<LaunchTargetInfo[]>(launch.targets()));
 
@@ -63,9 +95,32 @@ export const launchRoutesWith =
         launch.targets().map((t) => t.target),
       );
       if (!checked.ok) return c.json({ error: checked.error }, 400);
-      follow();
       return c.json<LaunchAnswer>(await launch.launch(checked.body));
     });
   };
 
 export const launchRoutes: RouteModule = launchRoutesWith();
+
+/**
+ * What every launcher on this machine needs for the budget (#132): `agentBudget` read per launch
+ * from the config (a file that doesn't validate is skipped whole, as at startup, and said once),
+ * and the sessions and live runs it counts, straight from the store.
+ */
+export function budgetDeps({
+  config,
+  store,
+}: Pick<RouteDeps, 'config' | 'store'>): Pick<LauncherDeps, 'agentBudget' | 'occupancy'> {
+  const said = new Set<string>();
+  return {
+    agentBudget: () => {
+      const loaded = loadRegistryConfig(config.home, config.sharedConfigPath);
+      for (const p of loaded.problems)
+        if (!said.has(p) && /agentBudget/.test(p)) {
+          said.add(p);
+          console.error(`launch: ${p}`);
+        }
+      return loaded.config.agentBudget;
+    },
+    occupancy: () => ({ sessions: store.sessions(), runs: store.liveRuns() }),
+  };
+}

@@ -43,6 +43,19 @@ export interface LaunchOutcome {
   error: string | null;
   /** Started, but short of what it needs: a cloud session with no GitHub App on the repo. */
   warning?: string | null;
+  /**
+   * Waiting for a slot (#132): this machine's `agentBudget` is full, so the run is `queued` and
+   * nothing was spawned. `position` is 1 for the next to start. It starts by itself when a
+   * session ends or goes idle; the run then moves to `running` like any launch.
+   */
+  queued?: { position: number } | null;
+}
+
+/** "1st", "2nd", "3rd", "11th": a queue position as Signal says it. */
+export function ordinal(n: number): string {
+  const teen = n % 100 >= 11 && n % 100 <= 13;
+  const suffix = teen ? 'th' : (['th', 'st', 'nd', 'rd'][n % 10] ?? 'th');
+  return `${n}${suffix}`;
 }
 
 export interface LaunchAnswer {

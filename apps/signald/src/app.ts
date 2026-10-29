@@ -63,6 +63,8 @@ export interface Services {
   requestWork?: Partial<RequestWorkDeps>;
   /** #106: filing. Defaults to the repo's file.mjs at its own pace; tests pass a pause of 0. */
   filing?: RouteDeps['filing'];
+  /** #132: settles when the collectors have made their first pass; main.ts passes it. */
+  ready?: Promise<void>;
 }
 
 export function createApp(config: Config, services: Services = {}): Hono {
@@ -114,6 +116,7 @@ export function createApp(config: Config, services: Services = {}): Hono {
       skillsDir: services.requestWork?.skillsDir ?? join(homedir(), '.claude', 'skills'),
     },
     filing: services.filing,
+    ready: services.ready,
   };
   for (const mount of ROUTES) mount(api, deps);
   app.route('/api', api);

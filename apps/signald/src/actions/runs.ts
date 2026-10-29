@@ -29,10 +29,13 @@ export interface RunStart {
   skillId?: string | null;
   sessionId?: string | null;
   url?: string | null;
+  /** What it carries from the start: a queued launch's place in the queue (#132). */
+  result?: unknown;
 }
 
+/** `startedAt` moves once, when a queued launch finally starts (#132). */
 export type RunChange = Partial<
-  Pick<Run, 'status' | 'sessionId' | 'url' | 'result' | 'endedAt' | 'args' | 'target'>
+  Pick<Run, 'status' | 'sessionId' | 'url' | 'result' | 'endedAt' | 'args' | 'target' | 'startedAt'>
 >;
 
 export function runsOf(store: Store, now: () => Date = () => new Date()): Runs {
@@ -55,7 +58,7 @@ export function runsOf(store: Store, now: () => Date = () => new Date()): Runs {
         startedAt: now().toISOString(),
         endedAt: null,
         sessionId: s.sessionId ?? null,
-        result: null,
+        result: s.result ?? null,
         target: s.target ?? null,
         url: s.url ?? null,
         projectId: s.projectId ?? null,

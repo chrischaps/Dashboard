@@ -67,6 +67,11 @@ export interface RouteDeps {
   requestWork: RequestWorkDeps;
   /** #106: filing's module and pace, when a test wants other than file.mjs at its own pace. */
   filing?: FilingDeps;
+  /**
+   * Settles once every collector has made its first pass (#132): the launch queue waits for it
+   * after a restart, so it counts the sessions live now. Absent in tests that don't need it.
+   */
+  ready?: Promise<void>;
 }
 
 export type RouteModule = (api: Hono, deps: RouteDeps) => void;
