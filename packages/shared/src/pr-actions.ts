@@ -148,12 +148,17 @@ export function mergeFacts(detail: PullDetail): MergeFacts {
 
 /**
  * Why Approve & merge is off, in words, or null when it can go. `fix` names the button that
- * clears it: Update branch for a branch that's behind, Mark ready for a draft.
+ * clears it: Update branch for a branch that's behind, Mark ready for a draft, Request
+ * resolution for conflicts (only an agent can resolve them, so it's asked to).
  */
 export interface MergeBlock {
   why: string;
-  fix: 'update' | 'ready' | null;
+  fix: 'update' | 'ready' | 'resolve' | null;
 }
+
+/** Whether the PR conflicts with its base, whatever else blocks it. */
+export const hasConflicts = (f: Pick<MergeFacts, 'mergeable' | 'mergeState'>): boolean =>
+  f.mergeable === 'conflicting' || f.mergeState === 'dirty';
 
 export function mergeBlock(f: MergeFacts): MergeBlock | null {
   if (f.state === 'merged') return { why: 'Already merged.', fix: null };
@@ -166,8 +171,8 @@ export function mergeBlock(f: MergeFacts): MergeBlock | null {
   const running = f.outcomes.filter((o) => o === 'pending' || o === 'expected').length;
   if (running > 0)
     return { why: `${running} check${running === 1 ? '' : 's'} still running.`, fix: null };
-  if (f.mergeable === 'conflicting' || f.mergeState === 'dirty')
-    return { why: `Conflicts with ${f.baseRef}. The agent has to resolve them.`, fix: null };
+  if (hasConflicts(f))
+    return { why: `Conflicts with ${f.baseRef}. Ask the agent to resolve them.`, fix: 'resolve' };
   if (f.mergeState === 'behind')
     return { why: `Behind ${f.baseRef}, and the repo wants it up to date.`, fix: 'update' };
   if (f.mergeState === 'blocked')

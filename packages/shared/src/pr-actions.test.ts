@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  hasConflicts,
   heldAfterMerge,
   isCommitSha,
   mergeBlock,
@@ -28,7 +29,12 @@ describe('mergeBlock: why Approve & merge is off', () => {
     [{ isDraft: true }, 'A draft. Mark it ready for review first.', 'ready'],
     [{ outcomes: ['success', 'failure', 'failure'] }, '2 checks failing.', null],
     [{ outcomes: ['success', 'pending'] }, '1 check still running.', null],
-    [{ mergeable: 'conflicting' }, 'Conflicts with main. The agent has to resolve them.', null],
+    [
+      { mergeable: 'conflicting' },
+      'Conflicts with main. Ask the agent to resolve them.',
+      'resolve',
+    ],
+    [{ mergeState: 'dirty' }, 'Conflicts with main. Ask the agent to resolve them.', 'resolve'],
     [{ mergeState: 'behind' }, 'Behind main, and the repo wants it up to date.', 'update'],
     [{ mergeState: 'blocked' }, "GitHub blocks it: a rule on main isn't met.", null],
     [{ mergeable: 'unknown' }, 'GitHub is still working out whether it merges cleanly.', null],
@@ -43,6 +49,10 @@ describe('mergeBlock: why Approve & merge is off', () => {
     expect(mergeBlock({ ...ready, mergeable: 'conflicting', outcomes: ['failure'] })?.why).toBe(
       '1 check failing.',
     );
+    // Failing checks name the block, but the conflicts are still there to resolve.
+    const both: MergeFacts = { ...ready, mergeable: 'conflicting', outcomes: ['failure'] };
+    expect(hasConflicts(both)).toBe(true);
+    expect(hasConflicts(ready)).toBe(false);
   });
 });
 
