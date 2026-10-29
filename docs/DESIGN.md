@@ -381,3 +381,13 @@ The schema says the shape. `checkProposal` says the rest, which a schema can't: 
 | `requested` | Filed by Request Work from a request |
 
 Three levels each, on purpose: a level is a judgement with a one-line reason, not an estimate. If three proves too coarse, widen the labels; they are the only stored form.
+
+### Filing (#106)
+
+`skills/request-work/scripts/file.mjs` files an approved proposal. Signal calls it from `POST /api/requests/file` (`{ proposal, hash }`, token required); a plain session runs `node file.mjs file <proposal.json> --hash <h>`. It has no dependencies beyond Node, which loads its copy of `request-work.ts` as TypeScript itself; a test fails when that copy and the shared one differ.
+
+- **Only what Chris saw.** The hash is `sha256:` over `proposalBasis`, the proposal's JSON with sorted keys. A proposal that hashes to anything else was edited after it was shown, and is refused before GitHub is touched.
+- **The order.** Labels first: Request Work's own, plus `enhancement` and `bug`, are created; an area or milestone label the repo lacks stops the filing, because labels aren't invented. Then the images, as one commit on the orphan branch `signal/request-assets` made through git data, embedded as `blob/<sha>/…?raw=true` with a blob-page link under each (spike #102). Then the new epic, then each ticket after what it depends on, so `Depends on #n` and `Part of #n` use real numbers. Then each body once more, when every number is known (`Blocks #n`, the epic's table).
+- **GitHub's relations.** Sub-issues of the epic (`POST …/sub_issues`, the child's `id`) and blocked-by links (`POST …/dependencies/blocked_by`). Where a repo answers 404 for one of them, filing records a warning and carries on, because the text lines already say the same thing.
+- **Never twice.** The record (`requests` in SQLite for signald, a JSON file for the command line) is saved after every step: labels made, the image commit, each issue's number and id, each link. A retry continues from it. Each body ends in a hidden `<!-- signal-request <hash> <key> -->`, so an issue GitHub made in the moment before signald died is found on the retry rather than filed again. A different version of a request that stopped part way is refused, with the numbers it filed.
+- **At once.** Each issue is published as `issue.updated` as it's filed, so the Board, Issues and the Stream show it before the GitHub collector polls. The run's result is a `RequestFiling`, which is updated as filing goes.

@@ -1,0 +1,324 @@
+import { mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  TOKEN_HEADER,
+  type RequestFileStarted,
+  type RequestFiling,
+  type RequestProposal,
+} from '@signal/shared';
+import { createApp } from '../app.js';
+import { loadConfig } from '../config.js';
+import { fakeGitHub, type FakeOptions } from '../requests/fake-github.js';
+import { loadFiler, template } from '../requests/filer.js';
+import { Store } from '../store/store.js';
+import { Uploads } from '../uploads/uploads.js';
+
+const ID = 'chrischaps/Dashboard';
+const filer = await loadFiler();
+const skill = (path: string) => new URL(`../../../../skills/request-work/${path}`, import.meta.url);
+
+/**
+ * The worked example (#103) as a chain: an epic and three tickets where b waits on a and c on
+ * b, so filing makes three sub-issues and two blocked-by links. Images only when asked.
+ */
+function chain(images = false): RequestProposal {
+  const p = JSON.parse(
+    readFileSync(skill('examples/pin-projects.json'), 'utf8'),
+  ) as RequestProposal;
+  p.tickets[2]!.dependsOn = ['b'];
+  if (!images) {
+    p.request.images = [];
+    p.tickets[1]!.images = [];
+  }
+  return p;
+}
+const hashOf = (p: RequestProposal) => filer.proposalHash(p, template);
+
+/** A tiny PNG, as uploads.ts sniffs one: the signature and an IHDR saying 4×3. */
+function png(): Uint8Array {
+  const b = new Uint8Array(33);
+  b.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13], 0);
+  b.set(
+    [...'IHDR'].map((c) => c.charCodeAt(0)),
+    12,
+  );
+  new DataView(b.buffer).setUint32(16, 4);
+  new DataView(b.buffer).setUint32(20, 3);
+  return b;
+}
+
+function setup(options: FakeOptions = {}, db = ':memory:') {
+  const home = mkdtempSync(join(tmpdir(), 'signal-home-'));
+  const config = loadConfig(['--dev'], { SIGNAL_HOME: home });
+  const store = Store.open({ path: db });
+  store.publish({
+    kind: 'project.upserted',
+    project: {
+      id: ID,
+      name: 'Signal',
+      path: 'C:/dev/Dashboard',
+      remote: `https://github.com/${ID}.git`,
+      aliases: [],
+      hidden: false,
+      links: [],
+    },
+  });
+  const github = fakeGitHub(ID, { labels: ['ui', 'daemon', 'bug'], ...options });
+  const uploads = new Uploads(join(home, 'uploads'));
+  const app = createApp(config, { store, gh: github.gh, uploads, filing: { pause: 0 } });
+  const post = (body: unknown, token = config.token) =>
+    app.request(`http://127.0.0.1:${config.port}/api/requests/file`, {
+      method: 'POST',
+      headers: { [TOKEN_HEADER]: token, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  /** Files `p` with the hash given (its own by default) and waits for the run to end. */
+  const file = async (p: RequestProposal, hash = hashOf(p)) => {
+    const res = await post({ proposal: p, hash });
+    expect(res.status).toBe(202);
+    const started = (await res.json()) as RequestFileStarted;
+    await vi.waitFor(() => expect(store.run(started.runId)?.status).not.toBe('running'));
+    const run = store.run(started.runId)!;
+    return { started, run, result: run.result as RequestFiling };
+  };
+  return { app, post, file, store, github, uploads, config };
+}
+
+describe('POST /api/requests/file', () => {
+  it('files an epic and its tickets in order, linked, labelled, and announced', async () => {
+    const { file, github, store } = setup();
+    const p = chain();
+    const { run, result } = await file(p);
+
+    expect(run.status).toBe('done');
+    expect(result.done).toBe(true);
+    // The epic first, then a, b, c: each after what it depends on.
+    expect([...github.issues.values()].map((i) => i.title)).toEqual([
+      'Pinned projects on the Field',
+      'Store a pin per project',
+      'Pinned panes hold the front of the Field',
+      'Pinned projects first in the phone list',
+    ]);
+    expect(result.epic).toMatchObject({ key: 'epic', n: 1 });
+    expect(result.tickets.map((t) => [t.key, t.n])).toEqual([
+      ['a', 2],
+      ['b', 3],
+      ['c', 4],
+    ]);
+
+    // GitHub's own relations: three sub-issues of the epic, two blocked-by links.
+    const [epic, a, b, c] = [1, 2, 3, 4].map((n) => github.issues.get(n)!);
+    expect(epic!.subIssues).toEqual([a!.id, b!.id, c!.id]);
+    expect(b!.blockedBy).toEqual([a!.id]);
+    expect(c!.blockedBy).toEqual([b!.id]);
+    expect(result.links).toEqual({ subIssues: 3, blockedBy: 2 });
+
+    // And the text lines, with real numbers, settled once every number was known.
+    expect(c!.body).toContain('### Depends on\n#3. Part of #1.');
+    expect(a!.body).toContain('Nothing. Part of #1. Blocks #3.');
+    expect(epic!.body).toContain('| A | #2 Store a pin per project |');
+    expect(c!.body).toMatch(/<!-- signal-request [0-9a-f]{16} c -->\n$/);
+
+    // Request Work's labels made, the repo's own area labels used, nothing invented.
+    expect(result.createdLabels.sort()).toEqual(
+      [
+        'complexity:low',
+        'complexity:medium',
+        'enhancement',
+        'epic',
+        'impact:high',
+        'impact:medium',
+        'requested',
+      ].sort(),
+    );
+    expect(b!.labels).toEqual([
+      'ui',
+      'enhancement',
+      'impact:high',
+      'complexity:medium',
+      'requested',
+    ]);
+    expect(epic!.labels).toEqual(['epic', 'requested']);
+
+    // On the bus at once, without waiting for the GitHub collector.
+    const issues = store.snapshot().issues;
+    expect([1, 2, 3, 4].map((n) => issues[`${ID}#${n}`]?.title)).toEqual(
+      [epic, a, b, c].map((i) => i!.title),
+    );
+    expect(store.snapshot().stream.some((s) => s.summary.startsWith('#4 Pinned projects'))).toBe(
+      true,
+    );
+  });
+
+  it('refuses a proposal edited after it was shown, and files nothing', async () => {
+    const { post, github } = setup();
+    const shown = chain();
+    const edited = chain();
+    edited.tickets[0]!.title = 'Store a pin per project, and a colour';
+    const res = await post({ proposal: edited, hash: hashOf(shown) });
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { error: string }).error).toMatch(/changed after it was shown/);
+    expect(github.calls).toEqual([]);
+  });
+
+  it('needs the token', async () => {
+    const { post, github } = setup();
+    const p = chain();
+    expect((await post({ proposal: p, hash: hashOf(p) }, 'wrong')).status).toBe(403);
+    expect(github.calls).toEqual([]);
+  });
+
+  it('refuses an area label the repo lacks before filing anything', async () => {
+    const { file, github } = setup();
+    const p = chain();
+    p.tickets[1]!.labels = ['ui', 'mobile'];
+    const { run, result } = await file(p);
+    expect(run.status).toBe('failed');
+    expect(result.error).toMatch(/has no label mobile; filing doesn't invent/);
+    expect(github.issues.size).toBe(0);
+    expect(github.labels.has('impact:high')).toBe(false);
+  });
+
+  it('after signald dies at the second ticket, a retry files only the third, naming the second', async () => {
+    const db = join(mkdtempSync(join(tmpdir(), 'signal-db-')), 'signal.db');
+    // Epic, a, b filed; signald dies as it starts on c. Once: GitHub itself is fine.
+    let dies = true;
+    const first = setup(
+      { onCreate: (n) => (n === 3 && dies ? ((dies = false), 'kill') : undefined) },
+      db,
+    );
+    const p = chain();
+    const killed = await first.file(p);
+    expect(killed.run.status).toBe('failed');
+    expect(killed.result.tickets.map((t) => t.n)).toEqual([2, 3]);
+    first.store.close();
+
+    // A fresh signald on the same database, and the same GitHub.
+    const second = setup({}, db);
+    const github = first.github;
+    const before = github.calls.length;
+    const retry = createApp(second.config, {
+      store: second.store,
+      gh: github.gh,
+      filing: { pause: 0 },
+    });
+    const res = await retry.request(`http://127.0.0.1:${second.config.port}/api/requests/file`, {
+      method: 'POST',
+      headers: { [TOKEN_HEADER]: second.config.token, 'content-type': 'application/json' },
+      body: JSON.stringify({ proposal: p, hash: hashOf(p) }),
+    });
+    expect(res.status).toBe(202);
+    const started = (await res.json()) as RequestFileStarted;
+    expect(started.resumed).toBe(true);
+    await vi.waitFor(() => expect(second.store.run(started.runId)?.status).toBe('done'));
+
+    const creates = github.calls
+      .slice(before)
+      .filter((c) => c.method === 'POST' && c.path.endsWith('/issues'));
+    expect(creates.map((c) => (c.body as { title: string }).title)).toEqual([
+      'Pinned projects first in the phone list',
+    ]);
+    expect(github.issues.size).toBe(4);
+    expect(github.issues.get(4)!.body).toContain('### Depends on\n#3. Part of #1.');
+    expect(github.issues.get(1)!.subIssues).toHaveLength(3);
+  });
+
+  it("finds a ticket GitHub made but signald never heard about, and doesn't make it twice", async () => {
+    const { file, github } = setup({ onCreate: (n) => (n === 2 ? 'lose' : undefined) });
+    const p = chain();
+    const lost = await file(p);
+    expect(lost.result.done).toBe(false);
+    expect(github.issues.size).toBe(3); // the epic, a, and b, which the record doesn't hold
+    expect(lost.result.tickets.map((t) => t.key)).toEqual(['a']);
+
+    const again = await file(p);
+    expect(again.result.done).toBe(true);
+    expect(github.issues.size).toBe(4);
+    expect(again.result.tickets.map((t) => [t.key, t.n])).toEqual([
+      ['a', 2],
+      ['b', 3],
+      ['c', 4],
+    ]);
+    expect(github.issues.get(4)!.body).toContain('#3. Part of #1.');
+  });
+
+  it('refuses a proposal that is filed already', async () => {
+    const { file, post } = setup();
+    const p = chain();
+    await file(p);
+    const res = await post({ proposal: p, hash: hashOf(p) });
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { error: string }).error).toMatch(/filed already/);
+  });
+
+  it('refuses an edited version of a request that stopped part way', async () => {
+    const { file, post } = setup({ onCreate: (n) => (n === 2 ? 'kill' : undefined) });
+    const p = chain();
+    await file(p);
+    const edited = chain();
+    edited.summary = 'Pins, said differently';
+    const res = await post({ proposal: edited, hash: hashOf(edited) });
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { error: string }).error).toMatch(
+      /earlier version of this request stopped part way after filing #1, #2/,
+    );
+  });
+
+  it("falls back to the text lines where a repo hasn't the relation APIs, and says so", async () => {
+    const { file, github } = setup({ relations: false });
+    const { result } = await file(chain());
+    expect(result.done).toBe(true);
+    expect(result.links).toEqual({ subIssues: 0, blockedBy: 0 });
+    expect(result.warnings).toHaveLength(2);
+    expect(result.warnings[0]).toMatch(/^sub-issues: .* "Part of" lines/);
+    expect(result.warnings[1]).toMatch(/^blocked-by: .* "Depends on" lines/);
+    expect(github.issues.get(4)!.body).toContain('#3. Part of #1.');
+  });
+
+  it('puts the images in one commit on signal/request-assets and embeds them by its SHA', async () => {
+    const { file, github, uploads } = setup();
+    const saved = uploads.saveImage(png(), 1024);
+    if (!saved.ok) throw new Error(saved.error);
+    const p = chain(true);
+    p.request.images = [saved.upload.id];
+    p.tickets[1]!.images = [saved.upload.id];
+
+    const { result } = await file(p);
+    expect(result.done).toBe(true);
+    const head = github.refs.get('signal/request-assets')!;
+    expect(result.assets).toBe(head);
+    expect(github.commits.get(head)!.parents).toEqual([]); // an orphan, made by git data
+    const path = `requests/${hashOf(p).slice(7, 23)}/${saved.upload.id}`;
+    expect(github.trees.get(github.commits.get(head)!.tree)!.map((t) => t.path)).toEqual([path]);
+    const blob = `https://github.com/${ID}/blob/${head}/${path}`;
+    expect(github.issues.get(3)!.body).toContain(`![${saved.upload.id}](${blob}?raw=true)`);
+    expect(github.issues.get(3)!.body).toContain(`[${saved.upload.id} on GitHub](${blob})`);
+  });
+
+  it('refuses an image that is not on this machine before filing anything', async () => {
+    const { file, github } = setup();
+    const p = chain(true);
+    const { result } = await file(p);
+    expect(result.error).toMatch(/the image img-field-1 isn't on this machine/);
+    expect(github.calls).toEqual([]);
+  });
+});
+
+describe('file.mjs', () => {
+  it('runs the same template as signald: its copy of request-work.ts is unchanged', () => {
+    const shared = new URL('../../../../packages/shared/src/request-work.ts', import.meta.url);
+    const copy = skill('scripts/request-work.ts');
+    expect(readFileSync(copy, 'utf8').replace(/\r\n/g, '\n')).toBe(
+      readFileSync(shared, 'utf8').replace(/\r\n/g, '\n'),
+    );
+  });
+
+  it('hashes a proposal the same however its keys were ordered', () => {
+    const p = chain();
+    const shuffled = Object.fromEntries(Object.entries(p).reverse()) as unknown as RequestProposal;
+    expect(hashOf(shuffled)).toBe(hashOf(p));
+    expect(hashOf(p)).toMatch(/^sha256:[0-9a-f]{64}$/);
+  });
+});

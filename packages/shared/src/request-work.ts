@@ -5,7 +5,9 @@
 // `ticketLabels` and `ticketBody`. The JSON Schema is skills/request-work/result.schema.json;
 // `checkProposal` adds what a schema can't say (keys that exist, no cycles).
 //
-// No imports: filing may run this from the skill's own folder, outside the workspace.
+// No imports: filing runs this from the skill's own folder, outside the workspace. That copy is
+// skills/request-work/scripts/request-work.ts, which Node loads as TypeScript by itself; a test
+// in signald fails when the two differ, so edit this one and copy it there.
 
 export const PROPOSAL_SCHEMA = 'signal.request-work.proposal/1';
 
@@ -328,6 +330,74 @@ function cell(s: string): string {
 function sentence(s: string): string {
   const t = s.trim();
   return /[.!?]$/.test(t) ? t : `${t}.`;
+}
+
+// --- Filing (#106) -------------------------------------------------------------------------
+
+/**
+ * What a proposal's hash is taken over: its JSON with every object's keys sorted, so the same
+ * proposal hashes the same however it was built. The hash is `sha256:` and the hex digest of
+ * this string as UTF-8 (`node:crypto` in signald and file.mjs, `crypto.subtle` in the browser).
+ * Filing takes a proposal only with the hash of the copy Chris last saw, as Approve & merge
+ * pins a SHA (#80) and Sweep its plan (#29).
+ */
+export function proposalBasis(p: RequestProposal): string {
+  const sorted = (v: unknown): unknown =>
+    Array.isArray(v)
+      ? v.map(sorted)
+      : v && typeof v === 'object'
+        ? Object.fromEntries(
+            Object.keys(v)
+              .sort()
+              .map((k) => [k, sorted((v as Record<string, unknown>)[k])]),
+          )
+        : v;
+  return JSON.stringify(sorted(p));
+}
+
+/** An issue filing made, by the proposal's key (`a`), or `epic` for a new epic. */
+export interface FiledIssue {
+  key: string;
+  n: number;
+  title: string;
+  url: string;
+}
+
+/**
+ * What filing did, so far or in all: the run's result, and what file.mjs prints. `done` is
+ * false while it runs and when it stopped part way, with `error` saying why; a retry with the
+ * same proposal and hash continues from here and files nothing twice.
+ */
+export interface RequestFiling {
+  repo: string;
+  hash: string;
+  done: boolean;
+  epic: FiledIssue | null;
+  /** In filing order. */
+  tickets: FiledIssue[];
+  /** GitHub's own relations made: sub-issues of the epic, and blocked-by links. */
+  links: { subIssues: number; blockedBy: number };
+  /** The commit on `signal/request-assets` the images are pinned to (#102), if any. */
+  assets: string | null;
+  /** Labels it had to create on the repo. */
+  createdLabels: string[];
+  /** What it did instead, e.g. text lines only where a relation API isn't enabled. */
+  warnings: string[];
+  error?: string;
+}
+
+/** `POST /api/requests/file`'s body. */
+export interface RequestFileRequest {
+  proposal: RequestProposal;
+  hash: string;
+}
+
+/** Its 202: the run that files, whose result is a `RequestFiling`. */
+export interface RequestFileStarted {
+  runId: string;
+  hash: string;
+  /** True when an earlier filing of this proposal stopped part way and this one continues it. */
+  resumed: boolean;
 }
 
 /** A, B, … Z, AA: how #101 letters its tickets. */

@@ -43,8 +43,12 @@ export default tseslint.config(
     rules: reactHooks.configs.recommended.rules,
   },
   {
-    files: ['docs/spikes/*.mjs'],
+    files: ['docs/spikes/*.mjs', 'skills/*/scripts/*.{mjs,ts}'],
     languageOptions: { globals: globals.node },
   },
   { files: ['**/*.{js,mjs,ts,tsx}'], rules: noShellRules },
+  // A skill's scripts run from ~/.claude/skills, where there is no node_modules and so no execa:
+  // they may import node:child_process. The syntax rules still hold, so it's spawn or execFile
+  // with an argument array, never exec and never a shell.
+  { files: ['skills/*/scripts/*.mjs'], rules: { 'no-restricted-imports': 'off' } },
 );

@@ -15,6 +15,7 @@ import { pullRoutes } from './pull.js';
 import { sessionRoutes } from './sessions.js';
 import { skillRunRoutes } from './skill-runs.js';
 import { skillRoutes } from './skills.js';
+import { requestRoutes, type FilingDeps } from './requests.js';
 import { sweepRoutes, type SweepDeps } from './sweep.js';
 import { threadRoutes } from './threads.js';
 import { uploadRoutes } from './uploads.js';
@@ -59,6 +60,8 @@ export interface RouteDeps {
   sweep: SweepDeps;
   /** #104: pictures and long text for skill inputs, under `<home>/uploads`. */
   uploads: Uploads;
+  /** #106: filing's module and pace, when a test wants other than file.mjs at its own pace. */
+  filing?: FilingDeps;
 }
 
 export type RouteModule = (api: Hono, deps: RouteDeps) => void;
@@ -91,4 +94,7 @@ export const ROUTES: RouteModule[] = [
   // --- M5 · Sweep ---
   /** #29: POST /api/sweep/execute, a plan by its hash, re-checked live; the report to the Vault. */
   sweepRoutes,
+  // --- M8 · Request Work ---
+  /** #106: POST /api/requests/file, an approved proposal by its hash becomes linked issues. */
+  requestRoutes,
 ];
