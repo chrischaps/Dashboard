@@ -364,22 +364,26 @@ function Sent({
   }, [seen]);
 
   const stages = sent.outcomes.map((o) => stageOf(o, runs[o.run.id], { sessions }, seen, sent.at));
-  const settled = stages.every((s) => s.stage === 'board' || s.stage === 'cloud');
+  const onBoard = stages.every((s) => s.stage === 'board');
+  const inCloud = stages.some((s) => s.stage === 'cloud');
   const refused = stages.filter((s) => s.stage === 'refused').length;
-  const note = settled
+  const note = onBoard
     ? 'all on the Board · closing'
     : refused === stages.length
       ? 'nothing started'
-      : refused > 0
-        ? `${refused} refused · following the rest to the Board`
-        : 'following each session to the Board';
+      : inCloud && stages.every((s) => s.stage === 'cloud' || s.stage === 'board')
+        ? 'started · the cloud has no Board row; its link is here, its claims on the Board'
+        : refused > 0
+          ? `${refused} refused · following the rest to the Board`
+          : 'following each session to the Board';
 
-  // Everything reached the Board (or the cloud): leave it on screen a beat, then close.
+  // Everything is on the Board: leave it on screen a beat, then close. A cloud launch stays
+  // open, since its claude.ai link is the one place to follow it from (#21 §6).
   useEffect(() => {
-    if (!settled) return;
+    if (!onBoard) return;
     const t = setTimeout(onClose, 2400);
     return () => clearTimeout(t);
-  }, [settled, onClose]);
+  }, [onBoard, onClose]);
 
   return (
     <div className="lf">
