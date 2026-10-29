@@ -1,5 +1,5 @@
 import { mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type {
@@ -701,6 +701,13 @@ describe('the agent budget and the launch queue (#132)', () => {
 
   it('the laptop runs elsewhere, so it never waits', async () => {
     const store = seeded();
+    // The laptop's copy is found under the home folder, so the project must be under this
+    // machine's (CI's runner is another user than C:/Users/chris).
+    const project = store.snapshot().projects[CAP]!;
+    store.publish({
+      kind: 'project.upserted',
+      project: { ...project, path: join(homedir(), 'dev', 'TheCapitol') },
+    });
     store.publishAll([session('a'), session('b')]);
     const { claude } = manyClaude();
     const { outcomes } = await launcherFor(store, claude, 1).launch(
