@@ -3,7 +3,7 @@ import { RUN_WINDOW, emptySnapshot, reduce, type Patch } from '@signal/shared';
 import { SCHEMA_VERSION } from '../store/migrations.js';
 import { Store } from '../store/store.js';
 import { claudeCli, parseClaudeJson, permissionDenials, slashPrompt } from './claude.js';
-import { runsOf } from './runs.js';
+import { endOrphanedSkillRuns, runsOf } from './runs.js';
 
 describe('claude.ts', () => {
   it('spawns the binary with the argument array, untouched', async () => {
@@ -130,5 +130,35 @@ describe('runs.ts and migration 6', () => {
     expect(Object.keys(store.snapshot().runs)).toHaveLength(RUN_WINDOW);
     expect(Object.keys(state.runs).sort()).toEqual(Object.keys(store.snapshot().runs).sort());
     store.close();
+  });
+});
+
+describe('endOrphanedSkillRuns (#113)', () => {
+  it('fails the skill runs a restart killed, and leaves the rest alone', () => {
+    const store = Store.open({ path: ':memory:' });
+    const runs = runsOf(store);
+    const sweep = runs.create({
+      kind: 'skill',
+      args: ['-p', '/sweep'],
+      status: 'running',
+      skillId: 'global:sweep',
+    });
+    const done = runs.create({
+      kind: 'skill',
+      args: ['-p', '/sweep'],
+      status: 'running',
+      skillId: 'global:sweep',
+    });
+    runs.finish(done.id, 'done', { ok: true });
+    const launch = runs.create({ kind: 'agent', args: ['--bg'], status: 'running' });
+
+    expect(endOrphanedSkillRuns(store, runs)).toEqual([sweep.id]);
+    expect(store.run(sweep.id)).toMatchObject({ status: 'failed' });
+    expect(store.run(sweep.id)!.endedAt).not.toBeNull();
+    expect(String((store.run(sweep.id)!.result as { error: string }).error)).toMatch(/restarted/);
+    expect(store.run(done.id)).toMatchObject({ status: 'done', result: { ok: true } });
+    expect(store.run(launch.id)!.status).toBe('running');
+    // Nothing left to end the second time.
+    expect(endOrphanedSkillRuns(store, runs)).toEqual([]);
   });
 });
