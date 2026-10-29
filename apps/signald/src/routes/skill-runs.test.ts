@@ -1,4 +1,13 @@
-import { readFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
@@ -14,7 +23,7 @@ import { checkSchema } from '../actions/schema.js';
 import { createApp } from '../app.js';
 import { loadConfig } from '../config.js';
 import { Store } from '../store/store.js';
-import { forClaude, inputText } from './skill-runs.js';
+import { forClaude, inputText, readResultFile } from './skill-runs.js';
 
 // The repo's own test skill (#26), read as the registry would resolve it.
 const FIXTURE = fileURLToPath(
@@ -237,22 +246,39 @@ describe('POST /api/skills/run', () => {
     source: 'global',
     dashboard: null,
   };
+  // #120: the same skill, writing its answer to the file the daemon names.
+  const fileHaiku: Skill = {
+    ...haiku,
+    id: 'repo:chrischaps/dashboard:file-haiku',
+    name: 'file-haiku',
+    dashboard: { ...haiku.dashboard!, resultFile: true },
+  };
 
-  /** An app whose claude prints `stdout`; it records each call. */
-  const setup = (stdout: string, exitCode = 0, gate?: Promise<void>) => {
+  /**
+   * An app whose claude prints `stdout`; it records each call. `act` runs as claude, given the
+   * `result-file=` path from the prompt (null when there is none), to write what a skill would.
+   */
+  const setup = (
+    stdout: string,
+    exitCode = 0,
+    gate?: Promise<void>,
+    act?: (resultFile: string | null) => void,
+  ) => {
     const store = Store.open({ path: ':memory:' });
     store.publish({ kind: 'project.upserted', project });
-    store.publish({ kind: 'skills.synced', upserted: [haiku, plain], removed: [] });
+    store.publish({ kind: 'skills.synced', upserted: [haiku, plain, fileHaiku], removed: [] });
+    const resultsDir = mkdtempSync(join(tmpdir(), 'signal-runs-'));
     const calls: { args: readonly string[]; cwd?: string; input?: string }[] = [];
     let settle!: () => void;
     const settled = new Promise<void>((r) => (settle = r));
     const claude: Claude = async (args, opts) => {
       calls.push({ args, cwd: opts?.cwd, input: opts?.input });
       if (gate) await gate;
+      act?.(/ result-file=(\S+)$/.exec(args[1] ?? '')?.[1] ?? null);
       setTimeout(settle, 0);
       return { stdout, stderr: exitCode ? 'boom' : '', exitCode };
     };
-    const app = createApp(config, { store, claude });
+    const app = createApp(config, { store, claude, resultsDir });
     const post = (body: unknown, token: string | null = config.token) =>
       app.request(at, {
         method: 'POST',
@@ -264,9 +290,18 @@ describe('POST /api/skills/run', () => {
       });
     const ended = async (id: string) => {
       await settled;
+      // A file-backed run reads its file after claude returns (#120): wait for the run's end.
+      for (let i = 0; i < 200 && store.run(id)!.status === 'running'; i++)
+        await new Promise((r) => setTimeout(r, 10));
       return store.run(id)!;
     };
-    return { post, calls, ended };
+    /** What is left in the results folder once removal has had a second to land (#120). */
+    const leftover = async () => {
+      for (let i = 0; i < 100 && readdirSync(resultsDir).length > 0; i++)
+        await new Promise((r) => setTimeout(r, 10));
+      return readdirSync(resultsDir);
+    };
+    return { post, calls, ended, resultsDir, leftover };
   };
 
   it('needs the token', async () => {
@@ -419,5 +454,106 @@ describe('POST /api/skills/run', () => {
     expect((await post({ skillId: haiku.id, model: 'haiku; rm' })).status).toBe(400);
     expect((await post({ skillId: haiku.id, inputs: { other: 1 } })).status).toBe(400);
     expect(calls).toEqual([]);
+  });
+
+  // #120: a sweep plan read back by claude took 10 minutes; written to a file, it takes none.
+  describe('a result from a file', () => {
+    const said = (result: string) => JSON.stringify({ type: 'result', is_error: false, result });
+
+    it('reads the file the daemon named, checks it and stores it, then removes its folder', async () => {
+      let named: string | null = null;
+      const { post, calls, ended, resultsDir, leftover } = setup(
+        said('Wrote it.'),
+        0,
+        undefined,
+        (p) => {
+          named = p;
+          writeFileSync(p!, String.fromCharCode(0xfeff) + JSON.stringify(GOOD));
+        },
+      );
+      const { run } = (await (await post({ skillId: fileHaiku.id })).json()) as { run: Run };
+      const done = await ended(run.id);
+      expect(done).toMatchObject({ status: 'done', result: GOOD });
+
+      // The path is one the daemon chose, in a folder of its own under its results dir.
+      expect(named).toMatch(/[\\/]result\.json$/);
+      expect(join(named!, '..', '..')).toBe(resultsDir);
+      const prompt = calls[0]!.args[1]!;
+      expect(prompt).toBe(`/file-haiku subject="this dashboard" result-file=${named}`);
+      // No schema for claude: it answers in a sentence, not with the result.
+      expect(calls[0]!.args).not.toContain('--json-schema');
+      expect(await leftover()).toEqual([]);
+    });
+
+    it('fails when the skill wrote no file, keeping what it said', async () => {
+      const { post, ended, leftover } = setup(said('The inventory failed.'));
+      const { run } = (await (await post({ skillId: fileHaiku.id })).json()) as { run: Run };
+      expect(await ended(run.id)).toMatchObject({
+        status: 'failed',
+        result: { error: 'the skill wrote no result file. It said: The inventory failed.' },
+      });
+      expect(await leftover()).toEqual([]);
+    });
+
+    it('fails a file that is not JSON, or breaks the schema', async () => {
+      const notJson = setup(said('Done.'), 0, undefined, (p) => writeFileSync(p!, '{"title":'));
+      const a = (await (await notJson.post({ skillId: fileHaiku.id })).json()) as { run: Run };
+      expect(await notJson.ended(a.run.id)).toMatchObject({
+        status: 'failed',
+        result: { error: 'the result file is not JSON. It said: Done.' },
+      });
+
+      const wrong = { ...GOOD, mood: 'grumpy' };
+      const bad = setup(said('Done.'), 0, undefined, (p) =>
+        writeFileSync(p!, JSON.stringify(wrong)),
+      );
+      const b = (await (await bad.post({ skillId: fileHaiku.id })).json()) as { run: Run };
+      const end = await bad.ended(b.run.id);
+      expect(end.status).toBe('failed');
+      expect(end.result as SkillRunInvalid).toMatchObject({
+        error: 'the result does not match its schema',
+        value: wrong,
+      });
+    });
+
+    it('fails a run that had a tool denied, though the file is good (#90)', async () => {
+      const { post, ended } = setup(deniedEnvelope('Wrote it.'), 0, undefined, (p) =>
+        writeFileSync(p!, JSON.stringify(GOOD)),
+      );
+      const { run } = (await (await post({ skillId: fileHaiku.id })).json()) as { run: Run };
+      const end = await ended(run.id);
+      expect(end.status).toBe('failed');
+      expect(isSkillRunDenied(end.result)).toBe(true);
+    });
+
+    it("reads nothing outside the run's folder", async () => {
+      const root = mkdtempSync(join(tmpdir(), 'signal-runs-'));
+      const dir = join(root, 'run');
+      mkdirSync(dir);
+      const elsewhere = join(root, 'secret.json');
+      writeFileSync(elsewhere, JSON.stringify(GOOD));
+
+      expect(await readResultFile(dir, elsewhere)).toEqual({
+        ok: false,
+        error: "the result file is outside the run's folder",
+      });
+      expect(await readResultFile(dir, join(dir, '..', 'secret.json'))).toMatchObject({
+        ok: false,
+      });
+      expect(await readResultFile(dir, dir)).toMatchObject({ ok: false });
+      expect(await readResultFile(dir, join(dir, 'result.json'))).toEqual({
+        ok: false,
+        error: 'the skill wrote no result file',
+      });
+
+      // A link in the folder that points out of it. A junction, which Windows makes without
+      // admin or Developer Mode (a file symlink needs one); elsewhere it's a directory link.
+      const link = join(dir, 'result.json');
+      symlinkSync(root, link, 'junction');
+      expect(await readResultFile(dir, link)).toEqual({
+        ok: false,
+        error: "the result file resolves outside the run's folder",
+      });
+    });
   });
 });

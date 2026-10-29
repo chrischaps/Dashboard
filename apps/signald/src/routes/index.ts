@@ -61,6 +61,8 @@ export interface RouteDeps {
   sweep: SweepDeps;
   /** #104: pictures and long text for skill inputs, under `<home>/uploads`. */
   uploads: Uploads;
+  /** #120: a folder per skill run whose skill writes its result to a file, `<home>/runs`. */
+  resultsDir: string;
   /** Request Work (#107): where the skill is copied from and to. */
   requestWork: RequestWorkDeps;
   /** #106: filing's module and pace, when a test wants other than file.mjs at its own pace. */

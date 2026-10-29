@@ -57,6 +57,8 @@ export interface Services {
   sweep?: Partial<SweepDeps>;
   /** #104: where uploads live. Defaults to `<home>/uploads`. */
   uploads?: Uploads;
+  /** #120: where file-backed skill results are written. Defaults to `<home>/runs`. */
+  resultsDir?: string;
   /** #107: the request-work skill's source and `~/.claude/skills`. Tests pass temp folders. */
   requestWork?: Partial<RequestWorkDeps>;
   /** #106: filing. Defaults to the repo's file.mjs at its own pace; tests pass a pause of 0. */
@@ -104,6 +106,7 @@ export function createApp(config: Config, services: Services = {}): Hono {
       now: services.sweep?.now,
     },
     uploads: services.uploads ?? new Uploads(join(config.home, 'uploads')),
+    resultsDir: services.resultsDir ?? join(config.home, 'runs'),
     requestWork: {
       source:
         services.requestWork?.source ??

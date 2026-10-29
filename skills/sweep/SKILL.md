@@ -8,7 +8,10 @@ dashboard:
   inputs: []
   result: json
   schema: ./result.schema.json
+  # Signal names a file for the plan, the inventory writes it, and signald reads it (#120).
+  resultFile: true
 # The inventory only, by path (#90): `claude -p` can't ask, so without these it is denied.
+# Its `-Out` is the one write it makes, to the file Signal named. Nothing else is granted.
 # Bash, not PowerShell: the PowerShell tool refuses a nested `powershell -File`.
 allowed-tools:
   - Bash(powershell -NoProfile -ExecutionPolicy Bypass -File *\.claude\skills\sweep\scripts\inventory.ps1*)
@@ -63,9 +66,15 @@ Write the plan to the session's scratchpad (or a temp folder):
 powershell -NoProfile -ExecutionPolicy Bypass -File "<skill>\scripts\inventory.ps1" -Out "<scratch>\sweep-plan.json"
 ```
 
-**If you're running non-interactively** (`claude -p`, the Signal dashboard, or the arguments include `--json`), run it with `-Json` instead, print exactly the JSON object it outputs, and stop. Signal renders it. If the command is denied, say so and stop. Don't try another way to run it, and don't print an empty plan: Signal fails a run that had a tool denied (#90).
+**If the arguments end with `result-file=<path>`, Signal is running you** (`claude -p`, nobody to ask). Run the inventory with `-Out` set to exactly that path, and nothing else:
 
-The plan is large (about 200 KB), so the Bash tool usually saves the output to a file and shows you only a preview. Then open that file with the **Read** tool and answer with the JSON it holds, unchanged. Run no other command on it: no `python`, `jq`, `node` or PowerShell to parse, minify or check it. The skill grants none of them, so each is denied, and one denial fails the run even when your answer is right (#118).
+```
+powershell -NoProfile -ExecutionPolicy Bypass -File "<skill>\scripts\inventory.ps1" -Out "<the result-file path>"
+```
+
+Then answer in one sentence, such as "Wrote the plan: 173 items, 12 safe." Don't print, read or summarize the plan, and don't touch the file: signald reads it, checks it against the schema and renders it. Reading a 190 KB plan back as the answer is what made a sweep take ten minutes instead of one (#120). If the command fails or is denied, say so in that sentence and stop. Don't try another way to run it, and never write the file yourself: Signal fails a run that had a tool denied (#90), and one with no file.
+
+**If you're running non-interactively without a `result-file`** (plain `claude -p`, or the arguments include `--json`), run it with `-Json` instead, print exactly the JSON object it outputs, and stop. The plan is large, so the Bash tool may save the output to a file and show you a preview; then open that file with the **Read** tool and answer with the JSON it holds, unchanged. Run no other command on it: no `python`, `jq`, `node` or PowerShell to parse, minify or check it. The skill grants none of them, and Signal fails a run that had a tool denied (#118).
 
 ### 2. Summarize
 

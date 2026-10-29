@@ -247,9 +247,12 @@ dashboard:
   inputs: []               # optional typed inputs, rendered as a form
   result: json             # the skill prints one JSON object matching its schema
   schema: ./result.schema.json
+  resultFile: true         # optional: the skill writes the JSON to a file Signal names (#120)
 ```
 
 Signal runs a skill with `claude -p "/<skill> <args>" --output-format json --json-schema <schema>` (or `--bg` for long ones). It stores the result in `run.result_json` and renders it with a panel registered for that skill. Skills without a `dashboard:` block still appear in the dock and the command bar. They run as plain sessions.
+
+**A large result comes from a file** (#120). Claude reading a result back costs output tokens by the byte: Sweep's 190 KB plan took 10 minutes to say, after an inventory that took under one. A skill with `resultFile: true` gets `result-file=<path>` at the end of its prompt line instead of `--json-schema`, writes its JSON there, and answers in a sentence. The path is one signald chose, `<home>/runs/<random>/result.json`, made before claude starts. When claude exits, signald reads that one path (refusing a link out of the folder, a file over 16 MB, or one that isn't JSON), checks it against the schema as for any other answer, stores it in `run.result` and removes the folder. Nothing the skill says can point it at another file. A denied tool call still fails the run first (#90), and a missing or invalid file fails it with what claude said.
 
 **A skill that uses tools declares them** (#90). Nobody can approve a prompt under `-p`, so a tool call that isn't already allowed is denied, and the model answers anyway: Sweep printed an empty plan that read as "all clear". The grant goes in the skill's own `allowed-tools`, which `claude -p` honours for a slash command (checked on 2.1.312). Keep it to the skill's own scripts, by path, never `Bash(*)`:
 
