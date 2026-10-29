@@ -33,11 +33,38 @@ export interface ClaimsOptions {
   log?: (message: string) => void;
 }
 
-const CLAIM_REF = /^([0-9a-f]{7,64})\s+refs\/heads\/claim\/issue-(\d+)$/;
+/**
+ * How a repo claims an issue; each repo's own claim tool decides it.
+ * - `claim-branch`: The Capitol's `scripts/issue.sh`. The claim is its own branch,
+ *   `claim/issue-<n>`, holding one empty commit with an `agent:` trailer.
+ * - `issue-branch`: Soba's `tools/claim.py`. The claim is the work branch `issue-<n>` itself,
+ *   which starts as an empty "Claim #n from <machine> at <time>" commit and later carries the
+ *   work, plus a `claimed` label and a "Claimed … by an agent on `<machine>`" comment.
+ */
+export type ClaimStyle = 'claim-branch' | 'issue-branch';
+
+const CLAIM_REFS: Record<ClaimStyle, { glob: string; ref: RegExp; branch: (n: number) => string }> =
+  {
+    'claim-branch': {
+      glob: 'refs/heads/claim/*',
+      ref: /^([0-9a-f]{7,64})\s+refs\/heads\/claim\/issue-(\d+)$/,
+      branch: (n) => `claim/issue-${n}`,
+    },
+    'issue-branch': {
+      glob: 'refs/heads/issue-*',
+      ref: /^([0-9a-f]{7,64})\s+refs\/heads\/issue-(\d+)$/,
+      branch: (n) => `issue-${n}`,
+    },
+  };
+
+/** The repo's claim tool says which style it uses: Soba's `tools/claim.py`, else The Capitol's. */
+export function claimStyle(project: Pick<Project, 'path'>): ClaimStyle {
+  return existsSync(`${project.path}/tools/claim.py`) ? 'issue-branch' : 'claim-branch';
+}
 
 /**
- * Claims (DESIGN.md §6, #8): agents on The Capitol take an issue by pushing `claim/issue-<n>`
- * to origin. Every 25 s this asks origin which claim branches exist, reads each new tip's
+ * Claims (DESIGN.md §6, #8): agents take an issue by pushing a branch to origin, in the repo's
+ * own `ClaimStyle` (`claim/issue-<n>` on The Capitol, `issue-<n>` on Soba). Every 25 s this asks origin which claim branches exist, reads each new tip's
  * holder and time, and brings `issue.claimed_by` / `claimed_at` in line. A claim can vanish
  * between any two calls; that is a release, never an error. It only reads: `ls-remote` and
  * `gh api` change nothing, locally or on GitHub.
@@ -59,7 +86,8 @@ export function claimsCollector(options: ClaimsOptions = {}): Collector {
       let stopped = false;
 
       const pollProject = async (project: Project) => {
-        const claims = await listClaims(project, runner);
+        const style = claimStyle(project);
+        const claims = await listClaims(project, runner, style);
         if (claims === null || stopped) return; // origin unreachable: keep what we know
         if (claims.length > 0) usesClaims.add(project.id);
         const found = new Map<number, ClaimHolder>();
@@ -67,7 +95,7 @@ export function claimsCollector(options: ClaimsOptions = {}): Collector {
           const cacheKey = `${issueKey(project.id, claim.n)}@${claim.sha}`;
           let holder = holders.get(cacheKey);
           if (!holder) {
-            const read = await readHolder(project, claim, runner);
+            const read = await readHolder(project, claim, runner, style);
             if (read === 'released') continue;
             if (read === null) {
               // Couldn't read the commit (offline, no access): show the claim, retry next time.
@@ -144,10 +172,10 @@ export function diffClaims(
 }
 
 /** `ls-remote` output → claims. Empty output means there are none, which is fine. */
-export function parseLsRemote(stdout: string): RemoteClaim[] {
+export function parseLsRemote(stdout: string, style: ClaimStyle = 'claim-branch'): RemoteClaim[] {
   const claims: RemoteClaim[] = [];
   for (const line of stdout.split(/\r?\n/)) {
-    const m = line.trim().match(CLAIM_REF);
+    const m = line.trim().match(CLAIM_REFS[style].ref);
     if (m) claims.push({ sha: m[1]!, n: Number(m[2]) });
   }
   return claims;
@@ -155,30 +183,64 @@ export function parseLsRemote(stdout: string): RemoteClaim[] {
 
 /**
  * The holder from a claim commit's message: its `agent: <host>-<time>-<rand>` trailer, as
- * `scripts/issue.sh` writes it under a `claim #N` subject; the subject if there is none.
+ * `scripts/issue.sh` writes it under a `claim #N` subject; the machine in `tools/claim.py`'s
+ * "Claim #N from <machine> at <time>"; else the subject.
  */
 export function holderFrom(message: string): string {
   const agent = message.match(/^agent:[ \t]*(\S.*?)\s*$/im)?.[1];
-  return agent ?? (message.trim().split(/\r?\n/)[0]?.trim() || 'unknown');
+  return (
+    agent ?? claimPyMachine(message) ?? (message.trim().split(/\r?\n/)[0]?.trim() || 'unknown')
+  );
 }
 
-/** Origin's claim branches, or null when origin couldn't be asked. */
-export async function listClaims(project: Project, runner: Runner): Promise<RemoteClaim[] | null> {
-  const r = await runner('git', ['-C', project.path, 'ls-remote', 'origin', 'refs/heads/claim/*']);
-  return r.exitCode === 0 ? parseLsRemote(r.stdout) : null;
+/** The machine in a `tools/claim.py` claim commit's subject; null for any other message. */
+function claimPyMachine(message: string): string | null {
+  return message.match(/^Claim #\d+ from (\S+) at \S+/)?.[1] ?? null;
 }
 
 /**
- * Who holds a claim: `gh api repos/:r/commits/claim/issue-N` for GitHub, or the commit itself
+ * The machine and time from `tools/claim.py`'s claim comment, the latest if there are several:
+ * "Claimed on <date> by an agent on `<machine>`, on branch `issue-<n>`. …".
+ */
+export function holderFromComments(
+  comments: readonly { body?: string; created_at?: string }[],
+): ClaimHolder | null {
+  for (const c of [...comments].reverse()) {
+    const machine = c.body?.match(/^Claimed on .*? by an agent on `([^`]+)`/)?.[1];
+    if (machine && c.created_at) return { by: machine, at: new Date(c.created_at).toISOString() };
+  }
+  return null;
+}
+
+/** Origin's claim branches, or null when origin couldn't be asked. */
+export async function listClaims(
+  project: Project,
+  runner: Runner,
+  style: ClaimStyle = 'claim-branch',
+): Promise<RemoteClaim[] | null> {
+  const r = await runner('git', [
+    '-C',
+    project.path,
+    'ls-remote',
+    'origin',
+    CLAIM_REFS[style].glob,
+  ]);
+  return r.exitCode === 0 ? parseLsRemote(r.stdout, style) : null;
+}
+
+/**
+ * Who holds a claim: `gh api repos/:r/commits/<branch>` for GitHub, or the commit itself
  * when origin is a folder on this machine. `'released'` when the branch is gone (GitHub's 422),
- * null when it couldn't be read.
+ * null when it couldn't be read. Once work is pushed over an `issue-branch` claim's commit, only
+ * the issue's claim comment still names the holder, so that is read instead.
  */
 export async function readHolder(
   project: Project,
   claim: RemoteClaim,
   runner: Runner,
+  style: ClaimStyle = 'claim-branch',
 ): Promise<ClaimHolder | 'released' | null> {
-  const branch = `claim/issue-${claim.n}`;
+  const branch = CLAIM_REFS[style].branch(claim.n);
   const folder = localRemote(project.remote);
   if (folder) {
     const r = await runner('git', [
@@ -203,7 +265,27 @@ export async function readHolder(
     };
     const at = body.commit?.committer?.date;
     if (!at) return null;
-    return { by: holderFrom(body.commit?.message ?? ''), at: new Date(at).toISOString() };
+    const message = body.commit?.message ?? '';
+    if (style === 'issue-branch' && !claimPyMachine(message)) {
+      const commented = await claimComment(project, claim.n, runner);
+      return commented ?? { by: 'unknown', at: new Date(at).toISOString() };
+    }
+    return { by: holderFrom(message), at: new Date(at).toISOString() };
+  } catch {
+    return null;
+  }
+}
+
+/** The issue's latest claim comment, for an `issue-branch` claim with work pushed over it. */
+async function claimComment(
+  project: Project,
+  n: number,
+  runner: Runner,
+): Promise<ClaimHolder | null> {
+  const r = await runner('gh', ['api', `repos/${project.id}/issues/${n}/comments?per_page=100`]);
+  if (r.exitCode !== 0) return null;
+  try {
+    return holderFromComments(JSON.parse(r.stdout) as { body?: string; created_at?: string }[]);
   } catch {
     return null;
   }
@@ -214,6 +296,7 @@ function looksLikeClaims(project: Project, state: Snapshot): boolean {
   return (
     existsSync(`${project.path}/.git/agent-claims`) ||
     existsSync(`${project.path}/scripts/issue.sh`) ||
+    existsSync(`${project.path}/tools/claim.py`) ||
     Object.values(state.issues).some((i) => i.projectId === project.id && i.claimedBy !== null)
   );
 }
