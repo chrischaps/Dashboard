@@ -80,12 +80,34 @@ describe('pullStatus', () => {
 
   it('says why one is not ready, and what the card shows', () => {
     expect(blocker(pr('a/x', 1))).toBeNull();
-    expect(blocker(pr('a/x', 1, { checks: 'failure' }))).toBe('checks failing');
+    expect(blocker(pr('a/x', 1, { checks: 'failure' }))).toBe('CI failing');
+    expect(blocker(pr('a/x', 1, { checks: 'error' }))).toBe('CI failing');
     expect(blocker(pr('a/x', 1, { mergeable: 'conflicting' }))).toBe('conflicts');
-    expect(checksLabel(pr('a/x', 1, { checks: null })).text).toBe('no checks');
-    expect(mergeLabel(pr('a/x', 1)).text).toBe('can merge');
+    expect(blocker(pr('a/x', 1, { checks: 'pending' }))).toBe('CI running');
+    expect(blocker(pr('a/x', 1, { checks: 'expected' }))).toBe('CI running');
+    expect(blocker(pr('a/x', 1, { mergeable: 'unknown' }))).toBe('mergeability unknown');
     expect(sizeLabel(pr('a/x', 1))).toBe('+120 −8 · 5 files');
     expect(sizeLabel(pr('a/x', 1, { changedFiles: 1 }))).toBe('+120 −8 · 1 file');
+  });
+
+  // A card's facts row names CI and merge, each glyph-then-name, and never says 'checks' (#143).
+  it.each([
+    [{ checks: 'success' }, '✓ CI', 'live'],
+    [{ checks: 'failure' }, '✗ CI', 'attention'],
+    [{ checks: 'error' }, '✗ CI', 'attention'],
+    [{ checks: 'pending' }, '◌ CI', 'signal'],
+    [{ checks: 'expected' }, '◌ CI', 'signal'],
+    [{ checks: null }, 'no CI', 'muted'],
+  ] as const)('labels CI %j as %s', (over, text, tone) => {
+    expect(checksLabel(pr('a/x', 1, over))).toEqual({ text, tone });
+  });
+
+  it.each([
+    [{ mergeable: 'mergeable' }, '✓ merge', 'live'],
+    [{ mergeable: 'conflicting' }, '✗ conflicts', 'attention'],
+    [{ mergeable: 'unknown' }, '◌ merge ?', 'muted'],
+  ] as const)('labels merge %j as %s', (over, text, tone) => {
+    expect(mergeLabel(pr('a/x', 1, over))).toEqual({ text, tone });
   });
 });
 
@@ -143,7 +165,7 @@ describe('review commands', () => {
       'Review #601 pr 601',
       'Review #83 pr 83',
     ]);
-    expect(review[2]!.hint).toBe('TheCapitol · checks failing · +120 −8 · 5 files');
+    expect(review[2]!.hint).toBe('TheCapitol · CI failing · +120 −8 · 5 files');
     review[1]!.run(c);
     expect(c.navigate).toHaveBeenCalledWith('/p/a/dash/board?pr=82');
     expect(prFocusPath('a/dash', 82)).toBe('/p/a/dash/board?pr=82');
