@@ -1,13 +1,30 @@
 ---
 name: next-issue
-description: Pick up and implement the next open GitHub issue for this repo, or a named one ("work on #N"). Use when asked to "take the next issue", "do the next one", "tackle #N" or "pick something up". Lists open issues and the claims every machine holds, skips claimed and blocked ones, claims the pick with scripts/issue.sh before reading further, works in its own worktree, verifies, then lands it.
+description: Pick up and implement the next open GitHub issue for this repo, or a named one ("work on #N"). Use when asked to "take the next issue", "do the next one", "tackle #N" or "pick something up". Lists open issues and the claims every machine holds, skips claimed and blocked ones and epics (it works an epic's sub-issues, and sends an epic whose sub-issues are all closed to close-epic), claims the pick with scripts/issue.sh before reading further, works in its own worktree, verifies, then lands it.
 ---
 
 # next-issue
 
 Agents on several machines share this repo and one GitHub account, so every issue is claimed before work starts (see "Claiming issues" in the root `CLAUDE.md`). A hook refuses commits and pushes of issue work you haven't claimed.
 
-If the user names an issue number, skip step 1, but still claim it.
+If the user names an issue number, skip step 1, but still claim it, unless it's an epic (below).
+
+## Epics are tracked, not built
+
+An **epic** is an issue labelled `epic`, or any issue with sub-issues. It is a tracking issue: its work lives in its sub-issues, and each of those is claimed and landed on its own. Never claim or implement an epic itself. GitHub doesn't close a parent when its children close, so an epic stays open and can look like ordinary work.
+
+```bash
+gh api repos/{owner}/{repo}/issues/<epic>/sub_issues --paginate \
+  --jq '.[] | "#\(.number) \(.state) blocked_by:\(.issue_dependencies_summary.blocked_by // 0) \(.title)"'
+gh api repos/{owner}/{repo}/issues/<sub>/dependencies/blocked_by --jq '.[] | "#\(.number) \(.state)"'
+```
+
+`blocked_by` counts the open issues blocking that sub-issue; the second call names them.
+
+- **When picking** (step 1), skip every epic. Its sub-issues are in the list on their own and are picked like any other issue.
+- **When asked to work on an epic by number** ("work on #101"), don't claim it. Say where it stands instead:
+  - **Sub-issues still open:** list which are ready (open, unclaimed, nothing open blocking them) and which wait on what. Offer to take the first ready one, which goes through steps 2 to 6 as usual.
+  - **Every sub-issue closed:** the epic is ready to close out. Run the `close-epic` skill: it checks the epic's own "Done when" end to end, which the sub-issues' tests never did.
 
 ## 1. Pick an issue
 
@@ -20,6 +37,7 @@ gh pr list --state open --json number,title,body --jq '.[] | "\(.number) \(.titl
 
 Skip an issue if:
 
+- **it's an epic**: labelled `epic`, or it has sub-issues. Its sub-issues are picked instead (see above);
 - **it's claimed**: it's in `scripts/issue.sh list`, or an open PR closes it;
 - **it's blocked**: an issue it depends on is still open;
 - **it waits on Chris**: it's labelled `needs-decision`, or its text says it needs his decision. Write up the options as a comment if nobody has, and stop.

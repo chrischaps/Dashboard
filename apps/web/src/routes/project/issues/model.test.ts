@@ -71,6 +71,43 @@ describe('issueRows', () => {
   });
 });
 
+describe('issueRows: epics (#134)', () => {
+  it('never offers an epic as ready, and marks one with every sub-issue closed', () => {
+    const s = snapshot(
+      [
+        issue(101, { labels: ['epic'], subIssues: { total: 7, completed: 7 }, claimedBy: 'x' }),
+        issue(131, { labels: ['epic'], subIssues: { total: 2, completed: 0 } }),
+        issue(132, { labels: ['epic'] }), // nothing linked yet
+        issue(133, { subIssues: { total: 1, completed: 1 } }), // no label: still an epic
+        issue(134, { labels: ['epic'], subIssues: { total: 2, completed: 2 }, state: 'closed' }),
+        issue(135, { labels: ['epic'], subIssues: { total: 3, completed: 1 }, claimedBy: 'y' }),
+      ],
+      [session(133, 'working')],
+    );
+    const rows = issueRows(s, 'me/a');
+    expect(Object.fromEntries(rows.map((r) => [r.n, r.status]))).toEqual({
+      101: 'closeout', // ahead of its (stale) claim
+      131: 'epic',
+      132: 'epic',
+      133: 'working', // someone is closing it out
+      134: 'closed',
+      135: 'claimed',
+    });
+    expect(rows.find((r) => r.n === 131)!.subIssues).toEqual({ total: 2, completed: 0 });
+    expect(rows.find((r) => r.n === 132)!.subIssues).toBeNull();
+  });
+
+  it('sorts close-out right after decisions, and tracking epics after ready work', () => {
+    const s = snapshot([
+      issue(1),
+      issue(2, { labels: ['epic'], subIssues: { total: 2, completed: 1 } }),
+      issue(3, { labels: ['epic'], subIssues: { total: 2, completed: 2 } }),
+      issue(4, { labels: ['needs-decision'] }),
+    ]);
+    expect(ns(sortRows(issueRows(s, 'me/a'), { key: 'status', dir: 'asc' }))).toEqual([4, 3, 1, 2]);
+  });
+});
+
 describe('issueRows identity', () => {
   it('keeps the row of an unchanged issue, so memoized rows skip a patch', () => {
     const s = snapshot([issue(1), issue(2)], [session(2, 'idle')]);

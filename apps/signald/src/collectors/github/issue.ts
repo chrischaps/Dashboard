@@ -2,6 +2,7 @@ import type { FoundPresentation, IssueDetail, PresentationSource, Snapshot } fro
 import { findMemo, findPresentations, issueKey, mergePresentations } from '@signal/shared';
 import { run, type RunResult } from '../../run.js';
 import { githubProjects } from '../github.js';
+import { subIssues } from './query.js';
 import { parseGhOutput, rateLimitWait } from './response.js';
 
 /**
@@ -24,6 +25,7 @@ query ($owner: String!, $name: String!, $n: Int!) {
       author { login }
       comments(last: 50) { totalCount nodes { ...Said } }
       labels(first: 30) { nodes { name } }
+      subIssuesSummary { total completed }
       closedByPullRequestsReferences(first: 10, includeClosedPrs: true) {
         nodes {
           number title body url createdAt
@@ -52,6 +54,7 @@ interface IssueNode {
   author: { login: string } | null;
   comments: { totalCount: number; nodes?: Said[] };
   labels: { nodes: { name: string }[] };
+  subIssuesSummary?: { total: number; completed: number } | null;
   closedByPullRequestsReferences?: {
     nodes: {
       number: number;
@@ -97,6 +100,7 @@ export function toIssueDetail(projectId: string, node: IssueNode, fetchedAt: Dat
     state: node.state === 'CLOSED' ? 'closed' : 'open',
     body: node.body,
     labels: node.labels.nodes.map((l) => l.name),
+    ...subIssues(node.subIssuesSummary),
     comments: node.comments.totalCount,
     author: node.author?.login ?? null,
     url: node.url,

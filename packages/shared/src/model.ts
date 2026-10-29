@@ -63,6 +63,14 @@ export interface Issue {
   closedAt?: string | null;
   /** When it was opened on GitHub, so Needs you (#12) can put the oldest first. */
   createdAt?: string;
+  /** Its sub-issues, as GitHub counts them (#134). Absent when it has none. */
+  subIssues?: SubIssues;
+}
+
+/** GitHub's `subIssuesSummary`: how many sub-issues an issue has, and how many are closed. */
+export interface SubIssues {
+  total: number;
+  completed: number;
 }
 
 export type SessionStatus = 'working' | 'waiting' | 'idle' | 'done' | 'failed';
@@ -223,6 +231,8 @@ export interface IssueDetail {
   /** The body as markdown, exactly as written on GitHub; render it, never inject it. */
   body: string;
   labels: string[];
+  /** Its sub-issues (#134), as of this fetch; absent when it has none. */
+  subIssues?: SubIssues;
   comments: number;
   author: string | null;
   url: string;

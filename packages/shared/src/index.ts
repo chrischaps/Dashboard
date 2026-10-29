@@ -64,3 +64,5 @@ export * from './request-work.ts';
 export * from './request-pane.ts';
 // Decision memos (#68): the comment that writes up a needs-decision issue.
 export * from './decision-memo.ts';
+// Epics (#134): tracking issues, and when one is ready to close out.
+export * from './epics.ts';

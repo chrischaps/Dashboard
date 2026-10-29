@@ -1,6 +1,6 @@
 ---
 name: setup-claims
-description: Set up (or update) the claim-before-work rule in a GitHub repo, so agents on any machine claim an issue before working on it. Use when asked to "set up claims", "add claiming to this project", "install the claim hook", "update the claim tool", or when starting a new project that agents will work on. Vendors scripts/issue.sh and its hooks into the repo, adds the CLAUDE.md section and a next-issue skill, tests the hook, and opens a PR.
+description: Set up (or update) the claim-before-work rule in a GitHub repo, so agents on any machine claim an issue before working on it. Use when asked to "set up claims", "add claiming to this project", "install the claim hook", "update the claim tool", or when starting a new project that agents will work on. Vendors scripts/issue.sh and its hooks into the repo, adds the CLAUDE.md section and the next-issue and close-epic skills, tests the hook, and opens a PR.
 dashboard:
   label: Set up claims
   scope: project

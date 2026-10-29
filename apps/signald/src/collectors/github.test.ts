@@ -212,6 +212,28 @@ describe('github collector', () => {
     expect(store.snapshot().issues['a/b#1']!.createdAt).toBe('2026-10-01T00:00:00Z');
   });
 
+  it("carries an epic's sub-issue counts, and publishes when they move (#134)", async () => {
+    const epic = (completed: number) => ({
+      ...issueNode(101, undefined, ['epic']),
+      subIssuesSummary: { total: 7, completed },
+    });
+    let open = [epic(6), { ...issueNode(5), subIssuesSummary: { total: 0, completed: 0 } }];
+    const { store, poller, clock } = setup(() => ok({ open }));
+    store.publish({ kind: 'project.upserted', project: project('a/b') });
+    await poller.tick();
+    expect(store.snapshot().issues['a/b#101']!.subIssues).toEqual({ total: 7, completed: 6 });
+    // No sub-issues: no field, so it reads the same as an issue stored before #134.
+    expect('subIssues' in store.snapshot().issues['a/b#5']!).toBe(false);
+
+    // The last sub-issue closes. GitHub needn't bump the epic's updatedAt for that.
+    open = [epic(7), open[1]!];
+    const before = store.cursor();
+    clock.advance(16 * 60_000);
+    await poller.tick();
+    expect(store.cursor()).toBe(before + 1);
+    expect(store.snapshot().issues['a/b#101']!.subIssues).toEqual({ total: 7, completed: 7 });
+  });
+
   it('only asks about shown projects with a GitHub remote, and only reads', async () => {
     const { store, calls, poller } = setup(() => ok({ open: [] }));
     store.publishAll([

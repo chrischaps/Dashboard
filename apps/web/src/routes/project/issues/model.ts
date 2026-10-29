@@ -1,4 +1,4 @@
-import type { Issue, Snapshot } from '@signal/shared';
+import { epicStage, type Issue, type Snapshot, type SubIssues } from '@signal/shared';
 
 // The Issues tab's data (#15): one row per issue, then filter and sort. Everything here is pure,
 // so the table is a function of the snapshot and the view, and the tests can pin it down.
@@ -7,25 +7,33 @@ import type { Issue, Snapshot } from '@signal/shared';
  * Where an issue stands for someone picking work. `decide` is an open issue labelled
  * `needs-decision` (it waits on a person, not an agent); `working` has a live session on it;
  * `claimed` has a claim branch but nothing running; `ready` is open and free.
+ *
+ * An epic (#134) is never picked itself, so it never reads `ready`: `epic` while its sub-issues
+ * are open, `closeout` once they're all closed and its own Done-when wants checking end to end.
  */
-export type IssueStatus = 'decide' | 'working' | 'claimed' | 'ready' | 'closed';
+export type IssueStatus =
+  'decide' | 'working' | 'closeout' | 'claimed' | 'ready' | 'epic' | 'closed';
 
 /** Its word and glyph, so the state never rests on color alone. */
 export const STATUS_TEXT: Record<IssueStatus, string> = {
   decide: '◆ decide',
   working: '● working',
+  closeout: '◈ close out',
   claimed: '○ claimed',
   ready: 'ready',
+  epic: '◇ epic',
   closed: '✓ closed',
 };
 
 /** The order a status sort uses: what needs a person first, what's done last. */
 const STATUS_RANK: Record<IssueStatus, number> = {
   decide: 0,
-  working: 1,
-  claimed: 2,
-  ready: 3,
-  closed: 4,
+  closeout: 1,
+  working: 2,
+  claimed: 3,
+  ready: 4,
+  epic: 5,
+  closed: 6,
 };
 
 export const DECIDE_LABEL = 'needs-decision';
@@ -37,6 +45,8 @@ export interface IssueRow {
   status: IssueStatus;
   updatedAt: string;
   claimedBy: string | null;
+  /** An epic's sub-issues, for the "3/7" beside its status. */
+  subIssues: SubIssues | null;
   /** What search looks in: `#n`, the title and the labels, lower-cased. */
   haystack: string;
 }
@@ -45,8 +55,11 @@ export function statusOf(issue: Issue, working: ReadonlySet<number>): IssueStatu
   if (issue.state === 'closed') return 'closed';
   if (issue.labels.includes(DECIDE_LABEL)) return 'decide';
   if (working.has(issue.n)) return 'working';
+  const epic = epicStage(issue);
+  // Ahead of a claim: an epic's claim is often a stale one from whoever filed or tracked it.
+  if (epic === 'closeout') return 'closeout';
   if (issue.claimedBy) return 'claimed';
-  return 'ready';
+  return epic === 'tracking' ? 'epic' : 'ready';
 }
 
 /**
@@ -75,6 +88,7 @@ export function issueRows(state: Snapshot, projectId: string): IssueRow[] {
         status,
         updatedAt: i.updatedAt,
         claimedBy: i.claimedBy,
+        subIssues: i.subIssues ?? null,
         haystack: `#${i.n} ${i.title} ${i.labels.join(' ')}`.toLowerCase(),
       };
       made.set(i, row);

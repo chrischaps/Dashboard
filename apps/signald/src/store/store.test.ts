@@ -208,6 +208,24 @@ describe('Store', () => {
     second.close();
   });
 
+  it("keeps an epic's sub-issue counts across a restart (migration 11)", () => {
+    const path = tempDb();
+    const first = Store.open({ path });
+    first.publishAll([
+      { kind: 'issue.updated', issue: { ...issue(1), subIssues: { total: 7, completed: 7 } } },
+      { kind: 'issue.updated', issue: issue(2) },
+    ]);
+    const before = first.snapshot();
+    first.close();
+    const second = Store.open({ path });
+    const issues = second.snapshot().issues;
+    expect(issues['p#1']!.subIssues).toEqual({ total: 7, completed: 7 });
+    // An ordinary issue reads back without the field, as the collector sends it.
+    expect('subIssues' in issues['p#2']!).toBe(false);
+    expect(issues).toEqual(before.issues);
+    second.close();
+  });
+
   it('keeps everything across a restart, and repaints well under 500 ms', () => {
     const path = tempDb();
     const first = Store.open({ path });

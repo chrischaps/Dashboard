@@ -18,6 +18,8 @@ const ACTIONS_APP_ID = 15368;
  *
  * It costs 3 points (measured 2026-10-29 on Dashboard, TheCapitol and Soba; 2 before PRs).
  * Points follow the page sizes, not the PRs a repo has: 50 open and 30 merged cost 4.
+ * Each issue's sub-issue counts (#134) cost nothing: Dashboard read 4 with and without them
+ * (2026-10-29, after #81's reviews).
  */
 export const REPO_QUERY = `
 query ($owner: String!, $name: String!, $since: DateTime!) {
@@ -88,7 +90,10 @@ fragment Pull on PullRequest {
 
 function fragments(): string {
   return `
-fragment Fields on Issue { number title createdAt updatedAt labels(first: 30) { nodes { name } } }
+fragment Fields on Issue {
+  number title createdAt updatedAt labels(first: 30) { nodes { name } }
+  subIssuesSummary { total completed }
+}
 fragment Page on IssueConnection {
   totalCount
   pageInfo { hasNextPage endCursor }
@@ -103,6 +108,8 @@ interface IssueNode {
   updatedAt: string;
   closedAt?: string | null;
   labels: { nodes: { name: string }[] };
+  /** How many sub-issues, and how many closed (#134); absent in older fixtures. */
+  subIssuesSummary?: { total: number; completed: number } | null;
 }
 
 export interface IssuePage {
@@ -190,7 +197,20 @@ export function toIssue(projectId: string, node: IssueNode, state: Issue['state'
     claimedBy: null,
     claimedAt: null,
     ...(state === 'closed' && node.closedAt ? { closedAt: node.closedAt } : {}),
+    ...subIssues(node.subIssuesSummary),
   };
+}
+
+/**
+ * An issue's sub-issue counts (#134), only when it has some, so an ordinary issue reads the same
+ * as one stored before the field existed.
+ */
+export function subIssues(
+  summary: { total: number; completed: number } | null | undefined,
+): Pick<Issue, 'subIssues'> {
+  return summary && summary.total > 0
+    ? { subIssues: { total: summary.total, completed: summary.completed } }
+    : {};
 }
 
 /**

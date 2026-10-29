@@ -1,5 +1,5 @@
 import type { Issue, PullRequest, Session, SessionStatus, Snapshot } from '@signal/shared';
-import { heldAfterMerge, issueKey, pullSession } from '@signal/shared';
+import { epicStage, heldAfterMerge, issueKey, pullSession } from '@signal/shared';
 import { needsYou, type Decision } from '../../field/needs';
 import { pullStatus, STATUS_ORDER as PULL_ORDER, type PullStatus } from '../../field/pulls';
 
@@ -16,6 +16,9 @@ import { pullStatus, STATUS_ORDER as PULL_ORDER, type PullStatus } from '../../f
  *   A merged PR rides on its issue's card when the issue landed too. A card whose claim is
  *   still held says so (#80): merging never releases it, only the claiming session does.
  * - Decide: Needs you (#12) narrowed to this project, oldest first.
+ *
+ * A card on an epic whose sub-issues are all closed says it's ready to close out (#134): its
+ * work has landed, but its own Done-when hasn't been checked end to end yet.
  */
 export interface Board {
   working: WorkingCard[];
@@ -32,12 +35,16 @@ export interface WorkingCard {
   issue: Issue | null;
   /** On an open issue nobody has claimed: the claim rule was skipped. */
   unclaimed: boolean;
+  /** On an epic whose sub-issues are all closed (#134). */
+  closeout: boolean;
 }
 
 export interface ClaimCard {
   issue: Issue;
   /** Held past the 24 hours a claim lasts (CLAUDE.md): another agent may `--steal` it. */
   stale: boolean;
+  /** An epic whose sub-issues are all closed (#134). */
+  closeout: boolean;
 }
 
 /** How long a claim lasts before it can be stolen. */
@@ -65,6 +72,8 @@ export interface LandedCard {
   /** Its claim, still held after it landed: the claiming session (or `land`) releases it. */
   held: { n: number; by: string } | null;
 }
+
+const closesOut = (issue: Issue | null) => issue != null && epicStage(issue) === 'closeout';
 
 /** Sessions that still count: a finished or failed one has left the Board. */
 export const isLive = (s: Session): boolean => s.status !== 'done' && s.status !== 'failed';
@@ -97,7 +106,7 @@ export function board(state: Snapshot, projectId: string, now = Date.now()): Boa
       const issue = issueOf(session.issueN);
       // Only an issue the snapshot knows is open can be called unclaimed; an unknown one isn't evidence.
       const unclaimed = issue != null && issue.state === 'open' && issue.claimedBy == null;
-      return { session, issue, unclaimed };
+      return { session, issue, unclaimed, closeout: closesOut(issue) };
     })
     .sort(
       (a, b) =>
@@ -120,6 +129,7 @@ export function board(state: Snapshot, projectId: string, now = Date.now()): Boa
     .map((issue) => ({
       issue,
       stale: !!issue.claimedAt && now - Date.parse(issue.claimedAt) > CLAIM_TTL_MS,
+      closeout: closesOut(issue),
     }))
     .sort(
       (a, b) =>

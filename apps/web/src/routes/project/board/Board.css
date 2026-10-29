@@ -129,6 +129,12 @@ a.board-card-body:focus-visible {
   color: var(--ice);
 }
 
+/* An epic with every sub-issue closed (#134): landed work, waiting on its end-to-end check. */
+.board-closeout {
+  color: var(--ice);
+  font-weight: 600;
+}
+
 /* An idle session steps back a little, so the busy ones lead. */
 .board-card[data-tone='idle'] .board-card-body {
   color: var(--text-soft);
