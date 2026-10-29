@@ -27,7 +27,14 @@ describe('mergeBlock: why Approve & merge is off', () => {
 
   it.each([
     [{ isDraft: true }, 'A draft. Mark it ready for review first.', 'ready'],
-    [{ outcomes: ['success', 'failure', 'failure'] }, '2 checks failing.', null],
+    [
+      { outcomes: ['success', 'failure', 'failure'] },
+      '2 checks failing. Ask the agent to fix them.',
+      'ci',
+    ],
+    [{ outcomes: ['error'] }, '1 check failing. Ask the agent to fix them.', 'ci'],
+    // Cancelled isn't a failure: nothing to send the agent.
+    [{ outcomes: ['success', 'cancelled'] }, null, null],
     [{ outcomes: ['success', 'pending'] }, '1 check still running.', null],
     [
       { mergeable: 'conflicting' },
@@ -40,15 +47,16 @@ describe('mergeBlock: why Approve & merge is off', () => {
     [{ mergeable: 'unknown' }, 'GitHub is still working out whether it merges cleanly.', null],
     [{ state: 'merged' }, 'Already merged.', null],
     [{ state: 'closed' }, 'Closed without merging.', null],
-  ] as [Partial<MergeFacts>, string, string | null][])('%o → %s', (over, why, fix) => {
-    expect(mergeBlock({ ...ready, ...over })).toEqual({ why, fix });
+  ] as [Partial<MergeFacts>, string | null, string | null][])('%o → %s', (over, why, fix) => {
+    expect(mergeBlock({ ...ready, ...over })).toEqual(why === null ? null : { why, fix });
   });
 
   it('names a draft before its checks, and failures before conflicts', () => {
     expect(mergeBlock({ ...ready, isDraft: true, outcomes: ['failure'] })?.fix).toBe('ready');
-    expect(mergeBlock({ ...ready, mergeable: 'conflicting', outcomes: ['failure'] })?.why).toBe(
-      '1 check failing.',
-    );
+    expect(mergeBlock({ ...ready, mergeable: 'conflicting', outcomes: ['failure'] })).toEqual({
+      why: '1 check failing. Ask the agent to fix them.',
+      fix: 'ci',
+    });
     // Failing checks name the block, but the conflicts are still there to resolve.
     const both: MergeFacts = { ...ready, mergeable: 'conflicting', outcomes: ['failure'] };
     expect(hasConflicts(both)).toBe(true);

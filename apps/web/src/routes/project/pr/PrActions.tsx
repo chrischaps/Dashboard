@@ -14,6 +14,7 @@ import { useSignal } from '../../../store/signal';
 import { Button, asksFirst } from '../../../ui/primitives';
 import { PR_ACTIONS } from './actions';
 import { postPrAction } from './post';
+import { RequestCiFix } from './RequestCiFix';
 import { RequestResolution } from './RequestResolution';
 
 type Step = 'merge' | 'close' | null;
@@ -26,8 +27,8 @@ type Outcome = {
 } | null;
 
 /**
- * The actions in PR focus's "why" column: Approve & merge, Update branch, Request resolution
- * (`RequestResolution.tsx`), Mark ready, Close, and
+ * The actions in PR focus's "why" column: Approve & merge, Update branch, Request CI fix
+ * (`RequestCiFix.tsx`), Request resolution (`RequestResolution.tsx`), Mark ready, Close, and
  * the seams still waiting (`PR_ACTIONS`). Approve & merge is off, with the reason under it, until
  * the PR can merge; it opens a confirmation that says exactly what will happen, and the merge is
  * pinned to `detail.headSha`, the commit whose diff is on screen.
@@ -134,6 +135,13 @@ export function PrActions({
               {block.why}
             </p>
           )}
+          <RequestCiFix
+            projectId={projectId}
+            pr={pr}
+            detail={detail}
+            known={known}
+            onActed={onActed}
+          />
           <RequestResolution
             projectId={projectId}
             pr={pr}

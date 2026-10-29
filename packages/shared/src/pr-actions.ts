@@ -149,12 +149,16 @@ export function mergeFacts(detail: PullDetail): MergeFacts {
 /**
  * Why Approve & merge is off, in words, or null when it can go. `fix` names the button that
  * clears it: Update branch for a branch that's behind, Mark ready for a draft, Request
- * resolution for conflicts (only an agent can resolve them, so it's asked to).
+ * resolution for conflicts and Request CI fix for failing checks (only an agent can fix either,
+ * so it's asked to).
  */
 export interface MergeBlock {
   why: string;
-  fix: 'update' | 'ready' | 'resolve' | null;
+  fix: 'update' | 'ready' | 'resolve' | 'ci' | null;
 }
+
+/** A check outcome that blocks the merge: it ran and failed. Pending and cancelled don't count. */
+export const isFailing = (outcome: string): boolean => outcome === 'failure' || outcome === 'error';
 
 /** Whether the PR conflicts with its base, whatever else blocks it. */
 export const hasConflicts = (f: Pick<MergeFacts, 'mergeable' | 'mergeState'>): boolean =>
@@ -165,9 +169,12 @@ export function mergeBlock(f: MergeFacts): MergeBlock | null {
   if (f.state === 'closed') return { why: 'Closed without merging.', fix: null };
   if (f.isDraft || f.mergeState === 'draft')
     return { why: 'A draft. Mark it ready for review first.', fix: 'ready' };
-  const failing = f.outcomes.filter((o) => o === 'failure' || o === 'error').length;
+  const failing = f.outcomes.filter(isFailing).length;
   if (failing > 0)
-    return { why: `${failing} check${failing === 1 ? '' : 's'} failing.`, fix: null };
+    return {
+      why: `${failing} check${failing === 1 ? '' : 's'} failing. Ask the agent to fix them.`,
+      fix: 'ci',
+    };
   const running = f.outcomes.filter((o) => o === 'pending' || o === 'expected').length;
   if (running > 0)
     return { why: `${running} check${running === 1 ? '' : 's'} still running.`, fix: null };

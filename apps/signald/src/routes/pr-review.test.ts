@@ -6,6 +6,8 @@ import {
   TOKEN_HEADER,
   prActionPath,
   type PrActionResponse,
+  type PullCheck,
+  type PullDetail,
   type PullRequest,
   type ReviewDraft,
   type Session,
@@ -114,7 +116,12 @@ const session = (over: Partial<Session> = {}): Session => ({
   ...over,
 });
 
-function setup(extra: SignalEvent[] = []) {
+function setup(
+  extra: SignalEvent[] = [],
+  opts: { review?: typeof REVIEW; detail?: Pick<PullDetail, 'checks'> } = {},
+) {
+  const sent = opts.review ?? REVIEW;
+  const read: string[] = [];
   const home = mkdtempSync(join(tmpdir(), 'signal-home-'));
   const config = loadConfig(['--dev'], { SIGNAL_HOME: home });
   const store = Store.open({ path: ':memory:' });
@@ -156,9 +163,9 @@ function setup(extra: SignalEvent[] = []) {
     gh: (args, options) => {
       gh.push({ args: [...args], input: options?.input });
       const path = args.find((a) => a.startsWith('repos/')) ?? '';
-      if (args.includes('POST')) return Promise.resolve(ok(JSON.stringify(REVIEW)));
+      if (args.includes('POST')) return Promise.resolve(ok(JSON.stringify(sent)));
       if (path.includes('/comments')) return Promise.resolve(ok(JSON.stringify(COMMENTS)));
-      return Promise.resolve(ok(JSON.stringify(REVIEW)));
+      return Promise.resolve(ok(JSON.stringify(sent)));
     },
     claude: (args, options) => {
       claude.push({ args: [...args], cwd: options?.cwd });
@@ -180,7 +187,14 @@ function setup(extra: SignalEvent[] = []) {
       return Promise.resolve(ok());
     },
     pulls: {
-      get: () => Promise.resolve({ ok: false, status: 404, error: 'unused' }),
+      get: (projectId, n) => {
+        read.push(`${projectId}#${n}`);
+        return Promise.resolve(
+          opts.detail
+            ? { ok: true, detail: { ...pr, ...opts.detail } as unknown as PullDetail }
+            : { ok: false, status: 404, error: 'unused' },
+        );
+      },
       since: () => Promise.resolve({ ok: false, status: 404, error: 'unused' }),
       forget: () => undefined,
     },
@@ -191,7 +205,7 @@ function setup(extra: SignalEvent[] = []) {
       headers: { [TOKEN_HEADER]: config.token, 'content-type': 'application/json' },
       body: JSON.stringify(body),
     });
-  return { post, gh, claude, store };
+  return { post, gh, claude, store, read };
 }
 
 describe('POST …/review: the line comments as one review', () => {
@@ -326,6 +340,43 @@ describe('POST …/handoff: the review to the agent', () => {
     ]);
     await post('handoff', { reviewId: 3412, interrupt: true });
     expect(claude.map((c) => c.args[0])).toEqual(['stop', '--bg']);
+  });
+
+  it('reads the PR for a CI fix request, and lists only its failing checks with their logs', async () => {
+    const job = `https://github.com/${ID}/actions/runs/77/job/88`;
+    const check = (name: string, outcome: PullCheck['outcome'], url: string | null) => ({
+      name,
+      workflow: 'CI',
+      outcome,
+      startedAt: null,
+      completedAt: null,
+      url,
+    });
+    const { post, claude, read } = setup([], {
+      review: { ...REVIEW, body: 'Changes requested: Fix the failing check: test.' },
+      detail: {
+        checks: [
+          check('test', 'failure', job),
+          check('lint', 'success', null),
+          check('e2e', 'pending', null),
+        ],
+      },
+    });
+    const body = (await (await post('handoff', { reviewId: 3412 })).json()) as PrActionResponse;
+    expect(read).toEqual([`${ID}#95`]);
+    const brief = claude.find((c) => c.args[0] === '--bg')!.args.at(-1)!;
+    expect(brief).toContain('The checks that failed (1):');
+    expect(brief).toContain(`1. CI / test: ${job}`);
+    expect(brief).toContain(`gh run view 77 --job 88 --log-failed -R ${ID}`);
+    expect(brief).not.toContain('lint');
+    expect(brief).not.toContain('e2e');
+    expect(body.handoff?.brief).toBe(brief);
+  });
+
+  it("doesn't read the PR's checks for a review that isn't a CI fix request", async () => {
+    const { post, read } = setup();
+    await post('handoff', { reviewId: 3412 });
+    expect(read).toEqual([]);
   });
 
   it('needs a review to hand over', async () => {

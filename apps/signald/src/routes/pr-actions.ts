@@ -6,7 +6,9 @@ import {
   handoffBrief,
   handoffRoute,
   heldAfterMerge,
+  isCiRequest,
   isCommitSha,
+  isFailing,
   pullKey,
   pullSession,
   reviewPayload,
@@ -379,7 +381,10 @@ async function requestChanges(
   });
   if (!review) return answer(record, false, `Couldn't read the review back: ${said(read)}`, {});
 
-  const brief = handoffBrief(known, review, route.how);
+  // Request CI fix (#142): the brief names each failing check and its log, read from the PR.
+  const detail = isCiRequest(review.body) ? await deps.pulls.get(projectId, n) : null;
+  const failing = detail?.ok ? detail.detail.checks.filter((ch) => isFailing(ch.outcome)) : [];
+  const brief = handoffBrief(known, review, route.how, failing);
   const done = await handOff(route, brief, known, {
     claude: deps.actions.claude,
     launcher: launcherOf(),

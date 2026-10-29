@@ -9,6 +9,7 @@
 import type { PullRequest, Session } from './model.ts';
 import type { Run } from './actions.ts';
 import type { Snapshot } from './events.ts';
+import type { PullCheck } from './pulls.ts';
 import { pullSession } from './model.ts';
 
 /** The words a review starts with when it asks for changes; the collector looks for them. */
@@ -62,6 +63,26 @@ export function conflictsSummary(baseRef: string, note = ''): string {
 /** Whether a review is Request resolution's, so the brief says how to resolve them. */
 export const isConflictsRequest = (body: string | null | undefined): boolean =>
   !!body && body.trimStart().startsWith(`${CHANGES_PREFIX} Resolve the merge conflicts with `);
+
+/** The most check names Request CI fix's summary spells out; the brief has them all. */
+const CI_NAMES = 6;
+
+/**
+ * Request CI fix's summary (#142): Request resolution's sibling for a PR whose checks failed. A
+ * request for changes like any other, so the PR reads "agent working" until a push, whose one
+ * change is to make the named checks pass. Chris's note follows it.
+ */
+export function ciSummary(failing: readonly Pick<PullCheck, 'name'>[], note = ''): string {
+  const names = [...new Set(failing.map((c) => c.name.trim()).filter(Boolean))];
+  const shown = names.slice(0, CI_NAMES).join(', ');
+  const more = names.length > CI_NAMES ? ` and ${names.length - CI_NAMES} more` : '';
+  const said = note.trim();
+  return `Fix the failing check${names.length === 1 ? '' : 's'}${names.length ? `: ${shown}${more}` : ''}.${said ? ` ${said}` : ''}`;
+}
+
+/** Whether a review is Request CI fix's, so the brief lists the checks and their logs. */
+export const isCiRequest = (body: string | null | undefined): boolean =>
+  !!body && body.trimStart().startsWith(`${CHANGES_PREFIX} Fix the failing check`);
 
 const SIDE = { old: 'LEFT', new: 'RIGHT' } as const;
 
@@ -324,11 +345,22 @@ export const reviewSessionName = (pr: Pick<PullRequest, 'n' | 'issueN' | 'title'
 const lineSpan = (c: { line: number | null; startLine?: number | null }): string =>
   c.line ? `:${c.startLine && c.startLine !== c.line ? `${c.startLine}–` : ''}${c.line}` : '';
 
-/** What the agent is told: the review word for word, every comment with its link, and how. */
+/** The `gh` that prints a failing job's log, from its page's URL; null for a commit status. */
+export function failedLogCommand(projectId: string, url: string | null): string | null {
+  const job = url?.match(/\/actions\/runs\/(\d+)\/job\/(\d+)/);
+  return job ? `gh run view ${job[1]} --job ${job[2]} --log-failed -R ${projectId}` : null;
+}
+
+/**
+ * What the agent is told: the review word for word, every comment with its link, and how. A
+ * Request CI fix review also gets `failing`, the checks that failed on the PR's head (the
+ * daemon reads them from the PR), each with its log.
+ */
 export function handoffBrief(
   pr: Pick<PullRequest, 'projectId' | 'n' | 'url' | 'headRef' | 'baseRef' | 'title'>,
   review: Pick<SentReview, 'url' | 'body' | 'commitId' | 'comments'>,
   how: HandoffRoute['how'],
+  failing: readonly Pick<PullCheck, 'name' | 'workflow' | 'url'>[] = [],
 ): string {
   const lines = [
     `Chris reviewed pull request #${pr.n} in ${pr.projectId} ("${pr.title}", ${pr.url}) in Signal and asked for changes.`,
@@ -362,6 +394,37 @@ export function handoffBrief(
       `Push to the same branch, ${pr.headRef}, so it lands on PR #${pr.n}. Don't open a new pull request.`,
       "If a conflict needs a decision the code can't make for you, stop and say which. If the claim hook refuses a commit, stop and say so; don't steal the claim.",
       "When you've pushed, say which files conflicted and how each was resolved, in a line or two.",
+    );
+    return lines.join('\n');
+  }
+  if (isCiRequest(review.body)) {
+    lines.push('');
+    if (failing.length > 0) {
+      lines.push(`The checks that failed (${failing.length}):`);
+      failing.forEach((c, i) => {
+        const log = failedLogCommand(pr.projectId, c.url);
+        lines.push(
+          `${i + 1}. ${c.workflow ? `${c.workflow} / ` : ''}${c.name}: ${c.url ?? 'GitHub gives no log link for it'}`,
+          ...(log ? [`   \`${log}\``] : []),
+        );
+      });
+    } else {
+      lines.push(
+        `Signal couldn't read which checks failed: \`gh pr checks ${pr.n} -R ${pr.projectId}\` lists them.`,
+      );
+    }
+    lines.push(
+      '',
+      how === 'launch'
+        ? `You're new to this PR. Its branch is ${pr.headRef}: work on that branch (if this worktree isn't on it, \`git fetch origin ${pr.headRef}\` and switch to it), and read the PR with gh.`
+        : `Work on ${pr.headRef}, the PR's branch.`,
+      'Read each failing log first (`gh run view <run> --log-failed`, as above), then reproduce the failure locally before changing anything.',
+      'Fix the cause in the code, not the check: no skipping, disabling or loosening a test or a workflow to make it pass. Fix only the checks named here; leave alone any that were still pending.',
+      "If the logs show the failure has nothing to do with this PR's change (a flaky test, an outage, a runner or network problem), stop and say so instead of editing code.",
+      'Run the tests and the typecheck, then commit the fix.',
+      `Push to the same branch, ${pr.headRef}, so it lands on PR #${pr.n} and the checks run again. Don't open a new pull request, and don't force-push.`,
+      "If the claim hook refuses a commit, stop and say so; don't steal the claim.",
+      "When you've pushed, say what each check failed on and what you changed, in a line or two.",
     );
     return lines.join('\n');
   }

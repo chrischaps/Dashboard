@@ -813,6 +813,39 @@
   color: var(--attention-ink);
   border-color: var(--attention);
 }
+/* Request CI fix: the way past a red check, in the failing check's colour. */
+.prcifix-go:not([aria-disabled='true']) {
+  color: var(--alarm);
+  border-color: rgb(255 107 129 / 0.5);
+}
+.prconfirm[data-tone='failure'] {
+  border-left-color: var(--alarm);
+}
+.prcifix-checks {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--fs-small);
+}
+.prcifix-checks li {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  min-width: 0;
+}
+.prcifix-checks a {
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.prcifix-mark {
+  color: var(--alarm);
+}
+.prcifix-wf {
+  color: var(--muted);
+}
 .prchanges-list {
   display: flex;
   flex-direction: column;

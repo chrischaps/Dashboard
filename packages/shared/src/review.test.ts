@@ -3,10 +3,13 @@ import type { Run } from './actions.ts';
 import type { PullRequest, Session, Worktree } from './model.ts';
 import {
   checkDrafts,
+  ciSummary,
   conflictsSummary,
+  failedLogCommand,
   handoffBrief,
   handoffRoute,
   isChangesRequest,
+  isCiRequest,
   isConflictsRequest,
   reviewBody,
   reviewPayload,
@@ -316,5 +319,78 @@ describe('Request resolution', () => {
     expect(brief).toContain(`Push to the same branch, ${pr.headRef}`);
     expect(brief).not.toContain('Make the changes it asks for.');
     expect(handoffBrief(pr, review, 'launch')).toContain(`git fetch origin ${pr.headRef}`);
+  });
+});
+
+describe('Request CI fix', () => {
+  const failing = [
+    {
+      name: 'test',
+      workflow: 'CI',
+      url: `https://github.com/${ID}/actions/runs/1234/job/5678`,
+    },
+    { name: 'deploy/preview', workflow: null, url: null },
+  ];
+  const body = reviewBody(ciSummary(failing), 0);
+  const review = { url: `${pr.url}#pullrequestreview-3`, body, commitId: SHA, comments: [] };
+
+  it('is a request for changes that names the checks, and only its own detector takes it', () => {
+    expect(body).toBe('Changes requested: Fix the failing checks: test, deploy/preview.');
+    expect(isChangesRequest(body)).toBe(true);
+    expect(isCiRequest(body)).toBe(true);
+    expect(isConflictsRequest(body)).toBe(false);
+    expect(isCiRequest(reviewBody(conflictsSummary('main'), 0))).toBe(false);
+    expect(isCiRequest('Changes requested: two things.')).toBe(false);
+  });
+
+  it("says one check in the singular, names each once, caps the list, and carries Chris's note", () => {
+    expect(ciSummary([{ name: 'lint' }], '  The snapshot is stale.  ')).toBe(
+      'Fix the failing check: lint. The snapshot is stale.',
+    );
+    expect(ciSummary([{ name: 'a' }, { name: 'a' }])).toBe('Fix the failing check: a.');
+    const many = 'abcdefgh'.split('').map((name) => ({ name }));
+    expect(ciSummary(many)).toBe('Fix the failing checks: a, b, c, d, e, f and 2 more.');
+    expect(isCiRequest(reviewBody(ciSummary([]), 0))).toBe(true);
+  });
+
+  it('finds the job log command in an Actions URL, and none for a status', () => {
+    expect(failedLogCommand(ID, failing[0]!.url)).toBe(
+      `gh run view 1234 --job 5678 --log-failed -R ${ID}`,
+    );
+    expect(failedLogCommand(ID, 'https://ci.example.com/build/9')).toBeNull();
+    expect(failedLogCommand(ID, null)).toBeNull();
+  });
+
+  it('lists each failing check with its log, and says to fix it on the same branch', () => {
+    const brief = handoffBrief(pr, review, 'resume', failing);
+    expect(brief).toContain('Changes requested: Fix the failing checks: test, deploy/preview.');
+    expect(brief).toContain(`1. CI / test: ${failing[0]!.url}`);
+    expect(brief).toContain(`   \`gh run view 1234 --job 5678 --log-failed -R ${ID}\``);
+    expect(brief).toContain('2. deploy/preview: GitHub gives no log link for it');
+    expect(brief).toContain('reproduce the failure locally');
+    expect(brief).toContain('leave alone any that were still pending');
+    expect(brief).toContain('stop and say so instead of editing code');
+    expect(brief).toContain(`Push to the same branch, ${pr.headRef}`);
+    expect(brief).toContain("Don't open a new pull request, and don't force-push.");
+    expect(brief).toContain("don't steal the claim");
+    expect(brief).not.toContain('Make the changes it asks for.');
+    expect(brief).not.toContain("Merge, don't rebase");
+    expect(handoffBrief(pr, review, 'launch', failing)).toContain(`fetch origin ${pr.headRef}`);
+  });
+
+  it("points at gh pr checks when Signal couldn't read the checks", () => {
+    expect(handoffBrief(pr, review, 'resume')).toContain(`\`gh pr checks 95 -R ${ID}\` lists them`);
+  });
+
+  it('leaves Request changes and Request resolution briefs as they were', () => {
+    const plain = { ...review, body: 'Changes requested: two things.' };
+    const conflicts = { ...review, body: reviewBody(conflictsSummary('main'), 0) };
+    // The failing checks only ever change a CI request's brief.
+    expect(handoffBrief(pr, plain, 'resume', failing)).toBe(handoffBrief(pr, plain, 'resume'));
+    expect(handoffBrief(pr, plain, 'resume')).not.toContain('failing');
+    expect(handoffBrief(pr, conflicts, 'resume', failing)).toBe(
+      handoffBrief(pr, conflicts, 'resume'),
+    );
+    expect(handoffBrief(pr, conflicts, 'resume')).toContain('merge origin/main');
   });
 });
