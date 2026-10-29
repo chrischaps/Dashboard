@@ -320,10 +320,22 @@ export function diffPulls(
   if (!repo.openPulls) return [];
   const events: PullEvent[] = [];
   const since = midnight.getTime();
-  const fresh = [
+  // #148: a merge moves its base, and GitHub resets every other PR on that base to UNKNOWN. The
+  // list can still say MERGEABLE in the same poll, so a PR the store had open and now sees merged
+  // marks its siblings unknown until the next poll (a minute away, since this one changed
+  // something) answers. Only a 'mergeable' is downgraded: a conflict stays a conflict.
+  const rebased = new Set(
+    (repo.mergedPulls?.nodes ?? [])
+      .filter((p) => state.pulls[pullKey(projectId, p.number)]?.state === 'open')
+      .map((p) => p.baseRefName),
+  );
+  const fresh: PullRequest[] = [
     ...(repo.mergedPulls?.nodes ?? []).filter((p) => p.mergedAt && Date.parse(p.mergedAt) >= since),
     ...repo.openPulls.nodes,
   ].map((node) => toPullRequest(projectId, node));
+  for (const [i, pr] of fresh.entries())
+    if (pr.state === 'open' && pr.mergeable === 'mergeable' && rebased.has(pr.baseRef))
+      fresh[i] = { ...pr, mergeable: 'unknown', mergeState: 'unknown' };
 
   const seen = new Set<number>();
   for (const pr of fresh) {

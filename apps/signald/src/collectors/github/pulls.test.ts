@@ -184,6 +184,33 @@ describe('diffPulls', () => {
     expect(store.snapshot().stream[0]!.summary).toBe('PR #101 merged · PR 101');
   });
 
+  it('marks the other PRs on a base unknown when one merges into it, until GitHub answers (#148)', () => {
+    const { poll, store, client } = harness();
+    const mergeable = (n: number) => store.snapshot().pulls[pullKey('a/b', n)]!.mergeable;
+    const conflicted = { mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY' };
+    const elsewhere = { baseRefName: 'release' };
+    poll(repo([pull(101), pull(102), pull(103, conflicted), pull(104, elsewhere)]));
+    expect(mergeable(102)).toBe('mergeable');
+
+    // 101 merges into main. GitHub's list still says 102 merges cleanly; the store doesn't.
+    const merged = [pull(101, { mergedAt: at(3) })];
+    const after = [pull(102), pull(103, conflicted), pull(104, elsewhere)];
+    expect(poll(repo(after, merged))).toEqual(['pr.merged 101', 'pr.updated 102']);
+    expect(store.snapshot().pulls[pullKey('a/b', 102)]).toMatchObject({
+      mergeable: 'unknown',
+      mergeState: 'unknown',
+    });
+    expect(client().pulls[pullKey('a/b', 102)]!.mergeable).toBe('unknown');
+    // A conflict stays a conflict, and a PR on another base isn't touched.
+    expect(mergeable(103)).toBe('conflicting');
+    expect(mergeable(104)).toBe('mergeable');
+
+    // The next poll: GitHub has worked it out, and 102 is mergeable again by itself.
+    expect(poll(repo(after, merged))).toEqual(['pr.updated 102']);
+    expect(mergeable(102)).toBe('mergeable');
+    expect(poll(repo(after, merged))).toEqual([]);
+  });
+
   it('removes a PR closed without merging, or merged before today', () => {
     const { poll, store } = harness();
     poll(repo([pull(101), pull(102)], [pull(90, { mergedAt: at(1) })]));
