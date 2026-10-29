@@ -68,6 +68,80 @@ describe('checkSchema', () => {
       '$.o: matches 2 of its oneOf choices, not exactly 1',
     ]);
   });
+
+  it('applies then or else by whether if holds, and refuses what not forbids', () => {
+    const s = {
+      if: { properties: { kind: { const: 'a' } } },
+      then: { required: ['x'] },
+      else: { required: ['y'] },
+      not: { properties: { kind: { const: 'z' } }, required: ['kind'] },
+    };
+    expect(checkSchema({ kind: 'a', x: 1 }, s)).toEqual([]);
+    expect(checkSchema({ kind: 'a', y: 1 }, s)).toEqual(['$: is missing x']);
+    expect(checkSchema({ kind: 'b', x: 1 }, s)).toEqual(['$: is missing y']);
+    expect(checkSchema({ kind: 'z', y: 1 }, s)).toEqual(['$: matches what its not forbids']);
+  });
+
+  // Sweep's invariant (#27): a worktree marked safe holds no work and nothing is in it.
+  describe("sweep's safe worktree", () => {
+    const sweep = JSON.parse(
+      readFileSync(
+        fileURLToPath(new URL('../../../../skills/sweep/result.schema.json', import.meta.url)),
+        'utf8',
+      ),
+    ) as { $defs: unknown };
+    const item = { $defs: sweep.$defs, $ref: '#/$defs/Item' };
+    const evidence: Record<string, unknown> = {
+      repoPath: 'C:\\dev\\TheCapitol',
+      branch: 'issue-469',
+      head: 'ab12',
+      detached: false,
+      locked: false,
+      prunable: false,
+      exists: true,
+      issueNumber: 469,
+      defaultRef: 'origin/master',
+      dirtyCount: 0,
+      dirtySample: [],
+      aheadCount: 0,
+      unmergedCount: 0,
+      onDefault: true,
+      claimsKnown: true,
+      claim: null,
+      usedBy: [],
+      liveSessions: [],
+    };
+    const worktree = (e: Record<string, unknown>, verdict = 'safe') => ({
+      id: 'worktree:c:/dev/thecapitol-469',
+      kind: 'worktree',
+      verdict,
+      reason: 'test',
+      label: 'TheCapitol-469',
+      path: 'C:/dev/TheCapitol-469',
+      evidence: { ...evidence, ...e },
+      action: { type: 'worktree-remove', manual: false, command: ['git'], note: '' },
+    });
+
+    it('passes when it is clean, merged and empty, or already gone', () => {
+      expect(checkSchema(worktree({}), item)).toEqual([]);
+      expect(checkSchema(worktree({ exists: false, dirtyCount: null }), item)).toEqual([]);
+    });
+
+    it.each([
+      ['uncommitted files', { dirtyCount: 1 }],
+      ['unmerged commits', { unmergedCount: 2 }],
+      ['git state it could not read', { unmergedCount: null }],
+      ['a live claim', { claim: 'c0ffee' }],
+      ['claims it could not check', { claimsKnown: false }],
+      ['a lock', { locked: true }],
+      ['a process in it', { usedBy: ['rustc (4242)'] }],
+      ['a session in it', { liveSessions: [{ name: '#469' }] }],
+      ['a claim, though its folder is gone', { exists: false, claim: 'c0ffee' }],
+    ])('refuses safe with %s', (_, e) => {
+      expect(checkSchema(worktree(e), item)).not.toEqual([]);
+      expect(checkSchema(worktree(e, 'review'), item)).toEqual([]);
+    });
+  });
 });
 
 describe('inputText', () => {

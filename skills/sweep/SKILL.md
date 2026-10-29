@@ -27,7 +27,7 @@ Run them with `powershell -NoProfile -ExecutionPolicy Bypass -File "<this folder
 ## What it looks at
 
 - **Sessions**: `claude agents --json`, the RAM of each pid and its children, and the state of the issue `#N` in the session's name (looked up in the repo that holds its cwd).
-- **Worktrees**: `git worktree list --porcelain` for every repo directly under `~/dev`, including worktrees that live elsewhere, such as scratchpads. For each one it checks the issue state (from an `issue-N` branch or a `-N` folder suffix), `git status --porcelain`, commits not in origin's default branch (`git cherry`, plus merge commits), live `claim/issue-N` branches on origin (`git ls-remote`), Claude sessions in it, and processes whose command line names it.
+- **Worktrees**: `git worktree list --porcelain` for every repo directly under `~/dev`, including worktrees that live elsewhere, such as scratchpads. For each one it checks the issue state (from an `issue-N` branch, Signal's `signal-N-<tag>` folder, or a `-N` folder suffix, though never a random tag such as the 6 hex characters the Claude app ends a name with), `git status --porcelain`, commits not in origin's default branch (`git cherry`, plus merge commits), live `claim/issue-N` branches on origin (`git ls-remote`), Claude sessions in it, and processes whose command line names it.
 - **Cargo caches**: `~/dev/target-*`, with the last write time and any process using them.
 - **Main-repo `target/` dirs**: information only.
 - **Claude data for deleted paths**: `claude purge <path> --dry-run` for project paths that no longer exist. These are for review only.
@@ -104,4 +104,4 @@ Report the GB freed (`freedBytes`, measured on the drive) against what the plan 
 - Never mark a worktree `safe` when it has uncommitted or unmerged work, a live claim, or a session or process in it. Never edit a plan to change a verdict.
 - Never run `claude purge --all`, and never purge a path inside a repo: `claude purge <worktree path>` resolves to the **main repo's** project and would delete its transcripts.
 - Never close or stop interactive desktop sessions, and never `cargo clean` a main repo.
-- Never `git fetch` during the inventory. It must have no side effects.
+- Never `git fetch` during the inventory. It must have no side effects, so every git call goes through `Invoke-Git` with `--no-optional-locks`, which keeps `git status` from rewriting a worktree's index.

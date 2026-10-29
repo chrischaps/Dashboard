@@ -17,9 +17,12 @@ function Test-PathWithin([string]$Child, [string]$Parent) {
     return ($c -eq $p) -or $c.StartsWith($p + '/')
 }
 
+# --no-optional-locks: otherwise `git status` takes index.lock and rewrites the index of
+# every worktree it reads, which is a write, can collide with a live agent's commit, and
+# moves the lastIndexWriteAt that the evidence reports.
 function Invoke-Git([string]$Dir, [string[]]$GitArgs) {
     $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-    $out = & git -C $Dir @GitArgs 2>$null
+    $out = & git --no-optional-locks -C $Dir @GitArgs 2>$null
     $code = $LASTEXITCODE
     $ErrorActionPreference = $prev
     return [pscustomobject]@{ Code = $code; Out = @($out | Where-Object { $_ -ne $null }) }
@@ -245,9 +248,16 @@ function Get-Worktrees([string]$RepoPath) {
     return @($all | Select-Object -Skip 1)
 }
 
+# Names end in a random tag that can be all digits, so a bare `-N` suffix is trusted only
+# when no tag is there: Signal's launcher makes `signal-<n>-<4 hex>` (or several issues, or a
+# skill's name, before the tag), and the Claude app makes `claude/<slug>-<6 hex>` branches.
 function Get-WorktreeIssueNumber($Wt) {
     if ($Wt.branch -and $Wt.branch -match '(?:^|/)issue-(\d+)$') { return [int]$Matches[1] }
-    if ((Split-Path -Leaf $Wt.path) -match '-(\d+)$') { return [int]$Matches[1] }
+    $leaf = Split-Path -Leaf $Wt.path
+    if ($leaf -match '^signal-(\d+)-[0-9a-f]{4}$') { return [int]$Matches[1] }
+    if ($leaf -match '^signal-') { return $null }
+    if ($Wt.branch -like 'claude/*' -and $leaf -match '-[0-9a-f]{6}$') { return $null }
+    if ($leaf -match '-(\d+)$') { return [int]$Matches[1] }
     return $null
 }
 
@@ -307,7 +317,7 @@ function Get-WorktreeVerdict($E) {
     if ($null -eq $E.claimsKnown -or -not $E.claimsKnown) { return @('review', "Couldn't reach origin to check for claim branches.") }
     if ($E.claim) { return @('keep', "Issue #$($E.issueNumber) has a live claim (claim/issue-$($E.issueNumber)).") }
     if ($E.prunable -or -not $E.git.exists) { return @('safe', 'The directory is gone; only its worktree record is left to prune.') }
-    if ($null -eq $E.issueNumber) { return @('keep', 'Not tied to an issue (no issue-N branch or -N suffix).') }
+    if ($null -eq $E.issueNumber) { return @('keep', 'Not tied to one issue (no issue-N branch, and no issue number in its name).') }
     if (-not $E.issue) { return @('review', "Couldn't read the state of #$($E.issueNumber).") }
     if (-not $E.issue.closed) { return @('keep', "Issue #$($E.issueNumber) is $($E.issue.state.ToLower()).") }
     if ($null -eq $E.git.dirtyCount) { return @('review', "Couldn't read git status.") }
