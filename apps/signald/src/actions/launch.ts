@@ -1,7 +1,8 @@
 import { randomBytes } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   LAUNCH_MODELS,
   LAUNCH_MODES,
@@ -196,28 +197,41 @@ export function laptopDir(projectPath: string, home = homedir()): string | null 
   return `~/${rel.replaceAll('\\', '/')}`;
 }
 
-/** Windows Terminal reads `;` in its arguments as "next command"; `\;` is a literal one. */
-export const wtEscape = (arg: string): string => arg.replaceAll(';', '\\;');
+/**
+ * A tab title Windows Terminal will carry: it reads `;` as "next command", drops `"`, and a
+ * newline loses the tab, so those go (measured 2026-10-28).
+ */
+export const wtTitle = (title: string): string =>
+  title
+    .replace(/[;"\r\n]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim() || 'claude --cloud';
 
+/** `cloud-tab.mjs`, which the tab runs with node: it starts `claude --cloud` from a prompt file. */
+export const CLOUD_TAB = fileURLToPath(new URL('./cloud-tab.mjs', import.meta.url));
+
+/**
+ * The tab a cloud launch opens. Only plain paths go through Windows Terminal's command line
+ * (it mangles anything else); the prompt goes through a file.
+ */
 export function cloudTerminalArgs(
   title: string,
   cwd: string,
-  prompt: string,
+  promptFile: string,
   debugFile: string,
-  bin = 'claude',
+  node = process.execPath,
 ): string[] {
   return [
     '-w',
     'new',
     'new-tab',
     '--title',
-    wtEscape(title),
+    wtTitle(title),
     '-d',
     cwd,
-    bin,
-    '--cloud',
-    wtEscape(prompt),
-    '--debug-file',
+    node,
+    CLOUD_TAB,
+    promptFile,
     debugFile,
   ];
 }
@@ -309,6 +323,7 @@ export interface LauncherDeps {
   /** Other programs (`git`, `ssh`, `wt.exe`), argument arrays only. Tests pass a recorder. */
   spawn?: (file: string, args: readonly string[], options?: { cwd?: string }) => Promise<RunResult>;
   readText?: (path: string) => Promise<string>;
+  writeText?: (path: string, text: string) => Promise<void>;
   sleep?: (ms: number) => Promise<void>;
   /** How long to look for a session in `claude agents` / the cloud's debug log. */
   linkTimeoutMs?: number;
@@ -333,6 +348,7 @@ export interface Launcher {
 export function launcher(deps: LauncherDeps): Launcher {
   const spawn = deps.spawn ?? spawnRun;
   const readText = deps.readText ?? ((p: string) => readFile(p, 'utf8'));
+  const writeText = deps.writeText ?? ((p: string, text: string) => writeFile(p, text, 'utf8'));
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const pollMs = deps.pollMs ?? 250;
   const { claude, runs } = deps;
@@ -405,7 +421,9 @@ export function launcher(deps: LauncherDeps): Launcher {
     tmp: string,
   ): Promise<LaunchOutcome> => {
     const debugFile = join(tmp, `signal-cloud-${run.id}.log`);
-    const t = await spawn('wt.exe', cloudTerminalArgs(p.name, project.path, p.prompt, debugFile));
+    const promptFile = join(tmp, `signal-cloud-${run.id}.prompt`);
+    await writeText(promptFile, p.prompt);
+    const t = await spawn('wt.exe', cloudTerminalArgs(p.name, project.path, promptFile, debugFile));
     if (t.exitCode !== 0) return failed(run, p, refusal(t));
     const until = Date.now() + (deps.cloudTimeoutMs ?? 45_000);
     for (;;) {

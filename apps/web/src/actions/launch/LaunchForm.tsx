@@ -42,6 +42,9 @@ const FROM: Record<LaunchRequest['from'], string> = {
   command: 'the command bar',
 };
 
+/** claude --cloud takes neither --model nor --permission-mode (#21 §6): the cloud picks. */
+const CLOUD_HINT = 'not passed to the cloud, which picks its own';
+
 const MODE_HINT: Record<LaunchBody['mode'], string> = {
   auto: 'claude decides what needs asking',
   acceptEdits: 'edits go ahead, commands ask',
@@ -113,6 +116,7 @@ export function LaunchForm({ request, onClose }: { request: LaunchRequest; onClo
     present: prefs.present,
   };
   const blocker = launchBlocker(body);
+  const cloud = target === 'cloud';
 
   const submit = async (e?: FormEvent) => {
     e?.preventDefault();
@@ -252,7 +256,7 @@ export function LaunchForm({ request, onClose }: { request: LaunchRequest; onClo
               />
             </Field>
 
-            <Field label="model">
+            <Field label="model" hint={cloud ? CLOUD_HINT : undefined}>
               <Segmented
                 name="model"
                 value={prefs.model}
@@ -261,7 +265,7 @@ export function LaunchForm({ request, onClose }: { request: LaunchRequest; onClo
               />
             </Field>
 
-            <Field label="mode" hint={MODE_HINT[prefs.mode]}>
+            <Field label="mode" hint={cloud ? CLOUD_HINT : MODE_HINT[prefs.mode]}>
               <Segmented
                 name="mode"
                 value={prefs.mode}
@@ -310,7 +314,7 @@ export function LaunchForm({ request, onClose }: { request: LaunchRequest; onClo
                     <span className="lf-trace-name">{p.name}</span>
                     <span className="lf-trace-line" aria-hidden="true" />
                     <span className="lf-trace-where">
-                      {prefs.model} · {target}
+                      {cloud ? 'cloud' : `${prefs.model} · ${target}`}
                     </span>
                   </li>
                 ))}

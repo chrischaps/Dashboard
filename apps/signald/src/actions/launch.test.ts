@@ -9,6 +9,7 @@ import type { RunResult } from '../run.js';
 import { Store } from '../store/store.js';
 import { claudeCli, type Claude } from './claude.js';
 import {
+  CLOUD_TAB,
   bgArgs,
   checkBody,
   cloudTerminalArgs,
@@ -226,10 +227,22 @@ describe('what Signal says to claude', () => {
     ]);
   });
 
-  it('escapes ; for Windows Terminal in the cloud tab', () => {
-    const args = cloudTerminalArgs('#1 a;b', 'C:/r', 'do x; then y', 'C:/t/log');
-    expect(args).toContain('do x\\; then y');
-    expect(args.slice(-3)).toEqual(['do x\\; then y', '--debug-file', 'C:/t/log']);
+  it('passes only plain paths through Windows Terminal; the prompt goes by file', () => {
+    const args = cloudTerminalArgs('#1 "a";b\nc', 'C:/r', 'C:/t/p.prompt', 'C:/t/log', 'node');
+    expect(args).toEqual([
+      '-w',
+      'new',
+      'new-tab',
+      '--title',
+      '#1 a b c',
+      '-d',
+      'C:/r',
+      'node',
+      CLOUD_TAB,
+      'C:/t/p.prompt',
+      'C:/t/log',
+    ]);
+    expect(CLOUD_TAB).toMatch(/cloud-tab\.mjs$/);
   });
 
   it('checks the body against the state and the offered targets', () => {
@@ -304,6 +317,7 @@ describe('launcher', () => {
   it('launches in the cloud through a terminal tab and reads the id from the debug log', async () => {
     const store = seeded();
     const spawned: { file: string; args: readonly string[] }[] = [];
+    const written: [string, string][] = [];
     const l = launcher({
       claude: () => Promise.reject(new Error('cloud never calls --bg')),
       runs: runsOf(store),
@@ -313,6 +327,10 @@ describe('launcher', () => {
         spawned.push({ file, args });
         // Up to date with its upstream: nothing to push.
         return Promise.resolve(ok(file === 'git' ? '0\n' : ''));
+      },
+      writeText: (path, text) => {
+        written.push([path, text]);
+        return Promise.resolve();
       },
       readText: () =>
         Promise.resolve('[DEBUG] Successfully created remote session: session_01abc\n'),
@@ -328,6 +346,9 @@ describe('launcher', () => {
     });
     expect(spawned.map((s) => s.file)).toEqual(['git', 'wt.exe']);
     expect(spawned.some((s) => s.args.includes('push'))).toBe(false);
+    // The prompt went to a file, and only its path to the terminal.
+    expect(written[0]![1]).toContain('Issue #557');
+    expect(spawned[1]!.args).toContain(written[0]![0]);
     store.close();
   });
 });
