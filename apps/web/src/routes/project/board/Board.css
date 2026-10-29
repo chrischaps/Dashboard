@@ -116,6 +116,11 @@ a.board-card-body:focus-visible {
   color: var(--muted);
 }
 
+/* A decision with a memo drafted (#68): ready to read, not only waiting. */
+.board-memo {
+  color: var(--attention-ink);
+}
+
 .board-here {
   color: var(--live);
 }

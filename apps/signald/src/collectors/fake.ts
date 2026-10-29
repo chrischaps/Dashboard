@@ -1,13 +1,17 @@
 import {
+  DECISION_MEMO_MARKER,
+  findMemo,
   issueKey,
   type Issue,
+  type IssueDetail,
   type Session,
   type SignalEvent,
   type UsageReading,
 } from '@signal/shared';
 import type { Collector, CollectorContext } from './collector.js';
+import type { IssueDetails } from './github/issue.js';
 
-const PROJECT = 'demo';
+const PROJECT = 'demo/workshop';
 const ISSUES = [
   'Thread the faucet through the courtyard',
   'Lantern glow follows the cursor',
@@ -16,6 +20,8 @@ const ISSUES = [
   'Teach the gate to remember faces',
   'Moss on the north wall',
 ];
+/** The demo's decision: always open and labelled `needs-decision`, with a memo drafted (#68). */
+const DECIDING = 1;
 const SESSIONS = ['lantern-glow #2', 'map-room #4', 'bell-tower #3'];
 const STATUSES: Session['status'][] = ['working', 'waiting', 'working', 'idle'];
 const NOTES = [
@@ -87,7 +93,11 @@ export function step(ctx: CollectorContext, tick: number, now: Date): SignalEven
       const current = state.issues[issueKey(PROJECT, n)] ?? issue(n, ISSUES[n - 1]!, at);
       return {
         kind: 'issue.updated',
-        issue: { ...current, state: current.state === 'open' ? 'closed' : 'open', updatedAt: at },
+        issue: {
+          ...current,
+          state: n === DECIDING || current.state === 'closed' ? 'open' : 'closed',
+          updatedAt: at,
+        },
       };
     }
     case 1: {
@@ -121,7 +131,7 @@ function issue(n: number, title: string, at: string): Issue {
     n,
     title,
     state: 'open',
-    labels: ['demo'],
+    labels: n === DECIDING ? ['demo', 'needs-decision'] : ['demo'],
     updatedAt: at,
     claimedBy: null,
     claimedAt: null,
@@ -181,5 +191,70 @@ export function usageAt(at: Date): UsageReading {
       resetsAt: new Date((hours - sinceReset + 7 * 24) * 3_600_000).toISOString(),
     },
     tiers: {},
+  };
+}
+
+const DEMO_BODY = `The courtyard fountain runs dry by noon. Water reaches it through the old faucet line, which also feeds the kitchens, so in the morning rush the courtyard gets what's left.
+
+Two ways out came up in #4: a second line from the cistern, or a timer that shares the old one.`;
+
+const DEMO_MEMO = `${DECISION_MEMO_MARKER}
+**Decision memo for #1**: give the courtyard its own water, or share the line it has?
+
+## The question
+The fountain runs dry by noon because the kitchens draw first. Deciding now keeps the summer festival (#5) from opening on an empty basin.
+
+## Options
+### A. A second line from the cistern
+Lay a new pipe under the north wall. **Costs:** about a week, and the moss there (#6) comes up. **Touches:** the north wall, the cistern's valves.
+
+### B. A timer on the old line
+The kitchens and the courtyard take turns, an hour each. **Costs:** a day; the kitchens wait at eleven. **Touches:** the faucet, the bell tower's hours (#3).
+
+### C. Leave it
+**Costs:** nothing now; the basin is empty every afternoon.
+
+## What we already know
+- "What the courtyard taught me" says the flow halves when the kitchens open.
+- #3's quiet hours already move the bell, which a timer could ride.
+
+## Recommendation
+**B, a timer on the old line.** It's a day's work, it's reversible, and it tells us how much water the courtyard really needs before anyone digs. If the basin still runs dry by two, do A.`;
+
+/**
+ * Issue focus for the demo (`--fake`): every demo issue has a body, and the deciding one a
+ * decision memo, so the overlay, the memo and the Board's Decide lane can be seen without GitHub.
+ */
+export function fakeIssueDetails(snapshot: () => { issues: Record<string, Issue> }): IssueDetails {
+  return {
+    async get(projectId, n) {
+      const known = snapshot().issues[issueKey(projectId, n)];
+      if (projectId !== PROJECT || !known)
+        return { ok: false, status: 404, error: `${projectId}#${n} isn't a demo issue` };
+      const opened = new Date(Date.now() - 3 * 86_400_000).toISOString();
+      const memo =
+        n === DECIDING
+          ? findMemo([
+              { body: DEMO_MEMO, url: 'https://github.com/demo/issues/1', createdAt: opened },
+            ])
+          : null;
+      const detail: IssueDetail = {
+        projectId,
+        n,
+        title: known.title,
+        state: known.state,
+        body: n === DECIDING ? DEMO_BODY : `A demo issue: ${known.title.toLowerCase()}.`,
+        labels: known.labels,
+        comments: memo ? 1 : 0,
+        author: 'demo',
+        url: `https://github.com/demo/issues/${n}`,
+        createdAt: opened,
+        updatedAt: known.updatedAt,
+        fetchedAt: new Date().toISOString(),
+        presentations: [],
+        memo,
+      };
+      return { ok: true, detail };
+    },
   };
 }

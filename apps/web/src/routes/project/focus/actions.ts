@@ -1,5 +1,6 @@
-import type { IssueDetail } from '@signal/shared';
+import { decisionMemoSkill, type IssueDetail, type Skill } from '@signal/shared';
 import { openLaunch } from '../../../actions/launch';
+import { useSignal } from '../../../store/signal';
 
 /** The issue an action acts on: its project and number, and the detail once it's fetched. */
 export interface IssueTarget {
@@ -21,13 +22,17 @@ export interface IssueAction {
   asks: boolean;
   run: ((target: IssueTarget) => void) | null;
   pending: string;
+  /** Offered only on an open `needs-decision` issue. */
+  deciding?: boolean;
+  /** Why it can't run here yet (a skill that isn't installed), or null when it can. */
+  blocked?: (skills: Record<string, Skill>, projectId: string) => string | null;
 }
 
 /**
  * The seams M4 fills. `send-agent` opens the launch form with this issue picked (#24 wired it
- * to `openLaunch`, #22 filled the form).
- * The decision-memo skill sets `run` on `memo`. Open in GitHub isn't here: it's a plain link
- * and works now.
+ * to `openLaunch`, #22 filled the form). `memo` (#68) opens it with the decision-memo skill
+ * picked too; the skill posts the memo as a comment on the issue, and Issue focus shows it.
+ * Open in GitHub isn't here: it's a plain link and works now.
  */
 export const ISSUE_ACTIONS: IssueAction[] = [
   {
@@ -41,9 +46,16 @@ export const ISSUE_ACTIONS: IssueAction[] = [
   {
     key: 'memo',
     label: 'Draft a decision memo',
-    // Inert until #68 wires it; set `asks` then, by whether it opens a form or just runs.
-    asks: false,
-    run: null,
-    pending: 'Decision memos arrive with M4',
+    asks: true,
+    run: ({ projectId, issue }) => {
+      const skill = decisionMemoSkill(useSignal.getState().state.skills, projectId);
+      if (skill) openLaunch({ projectId, issues: [issue], skillId: skill.id, from: 'focus' });
+    },
+    pending: '',
+    deciding: true,
+    blocked: (skills, projectId) =>
+      decisionMemoSkill(skills, projectId)
+        ? null
+        : 'Install the skill first: copy skills/decision-memo to ~/.claude/skills',
   },
 ];

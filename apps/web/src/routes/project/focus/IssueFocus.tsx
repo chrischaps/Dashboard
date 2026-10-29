@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { Link, useLocation } from 'react-router';
-import { issueKey, type PullRequest } from '@signal/shared';
+import { issueKey, type DecisionMemo, type PullRequest } from '@signal/shared';
 import { useSignal } from '../../../store/signal';
 import { Pane } from '../../../ui/Pane';
 import { Button, Chip, asksFirst } from '../../../ui/primitives';
@@ -19,8 +19,9 @@ const DAY = 86_400_000;
 /**
  * Issue focus (#17, DESIGN.md §4): one issue over the project shell, with what deciding needs
  * in one place. The title, state and labels come from the snapshot and paint at once; the body
- * and comment count are fetched from signald as it opens. Beside the body: the presentations
- * that show the issue's change, the Vault's threads on it (#19) and the actions.
+ * and comment count are fetched from signald as it opens. Above the body, its decision memo
+ * when one has been drafted (#68). Beside it: the presentations that show the issue's change,
+ * the Vault's threads on it (#19) and the actions.
  */
 export function IssueFocus({
   projectId,
@@ -33,6 +34,7 @@ export function IssueFocus({
 }) {
   const known = useSignal((s) => s.state.issues[issueKey(projectId, issue)]);
   const project = useSignal((s) => s.state.projects[projectId]);
+  const skills = useSignal((s) => s.state.skills);
   const loaded = useIssueDetail(projectId, issue);
   const threads = useIssueThreads(projectId, issue);
   const detail = loaded.detail;
@@ -104,6 +106,7 @@ export function IssueFocus({
             aria-label="Issue body"
             aria-busy={loaded.status === 'loading'}
           >
+            {detail?.memo && <Memo memo={detail.memo} />}
             {loaded.status === 'ok' ? (
               detail!.body.trim() ? (
                 <Markdown source={detail!.body} />
@@ -128,19 +131,25 @@ export function IssueFocus({
               <h3 id="ifocus-actions" className="label">
                 act
               </h3>
-              {ISSUE_ACTIONS.map((a) => (
-                <Button
-                  key={a.key}
-                  variant="ghost"
-                  className="ifocus-action"
-                  aria-disabled={a.run ? undefined : true}
-                  title={a.run ? undefined : a.pending}
-                  onClick={() => a.run?.(target)}
-                >
-                  <span>{asksFirst(a.label, a.asks)}</span>
-                  {a.pending && <span className="ifocus-soon">{a.pending}</span>}
-                </Button>
-              ))}
+              {ISSUE_ACTIONS.filter((a) => deciding || !a.deciding).map((a) => {
+                const why = a.blocked?.(skills, projectId) ?? null;
+                const run = why ? null : a.run;
+                const note =
+                  why ?? (a.key === 'memo' && detail?.memo ? redraft(detail.memo) : a.pending);
+                return (
+                  <Button
+                    key={a.key}
+                    variant="ghost"
+                    className="ifocus-action"
+                    aria-disabled={run ? undefined : true}
+                    title={run ? undefined : note}
+                    onClick={() => run?.(target)}
+                  >
+                    <span>{asksFirst(a.label, a.asks)}</span>
+                    {note && <span className="ifocus-soon">{note}</span>}
+                  </Button>
+                );
+              })}
               {href && (
                 <a
                   className="button ifocus-action ifocus-github"
@@ -159,6 +168,39 @@ export function IssueFocus({
     </div>
   );
 }
+
+/**
+ * The decision memo (#68): the newest comment the decision-memo skill posted, drawn above the
+ * body because it's what deciding reads first. Its heading links the comment on GitHub, where
+ * the talk about it goes on.
+ */
+function Memo({ memo }: { memo: DecisionMemo }) {
+  return (
+    <section className="ifocus-memo" id="memo" aria-labelledby="ifocus-memo">
+      <header className="ifocus-memo-head">
+        <h3 id="ifocus-memo" className="label">
+          ✎ decision memo
+        </h3>
+        <span className="ifocus-terms">
+          drafted {day(memo.createdAt)}
+          {memo.drafts > 1 && ` · draft ${memo.drafts}`}
+          {' · '}
+          <a href={memo.url} target="_blank" rel="noreferrer noopener">
+            on GitHub ↗
+          </a>
+        </span>
+      </header>
+      <Markdown source={memo.body} />
+    </section>
+  );
+}
+
+/** Under the memo button once one exists: drafting again adds a newer one. */
+const redraft = (memo: DecisionMemo) =>
+  `one drafted ${day(memo.createdAt)}; this drafts a newer one`;
+
+const day = (iso: string) =>
+  new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 
 /**
  * The PRs for this issue (#79): ones that close it, or whose branch is named for it. Each opens

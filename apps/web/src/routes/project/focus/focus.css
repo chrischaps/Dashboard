@@ -99,6 +99,34 @@
   color: var(--attention-ink);
 }
 
+/* The decision memo (#68): the answer above the question, ruled in amber like the Decide lane. */
+.ifocus-memo {
+  margin: 0 0 18px;
+  padding: 12px 16px 4px;
+  border-left: 2px solid var(--attention);
+  background: linear-gradient(90deg, rgb(255 159 67 / 0.07), transparent 70%);
+}
+.ifocus-memo-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 12px;
+  margin-bottom: 6px;
+}
+.ifocus-memo-head h3 {
+  margin: 0;
+  font-weight: 400;
+  color: var(--attention-ink);
+}
+.ifocus-memo-head a {
+  color: inherit;
+}
+.ifocus-memo + * {
+  padding-top: 14px;
+  border-top: 1px solid var(--edge-faint);
+}
+
 .ifocus-side {
   display: flex;
   flex-direction: column;
