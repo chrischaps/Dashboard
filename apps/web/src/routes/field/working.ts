@@ -1,0 +1,118 @@
+import { issueKey, type Session, type SessionStatus, type Snapshot } from '@signal/shared';
+
+// The Working pane (#89): every session at work across the projects, in one column beside the
+// Field. The sessions collector (#9) already knows all of it; this only arranges it.
+
+/** Shown one row each, in the order they started. */
+export const BUSY: readonly SessionStatus[] = ['working', 'waiting'];
+/** Folded into one "n idle" line under the rows. Done sessions belong to Landed (#86). */
+export const RESTING: readonly SessionStatus[] = ['idle', 'failed'];
+
+/** One session as the pane draws it. */
+export interface WorkingRow {
+  key: string;
+  session: Session;
+  /** null for a session in a folder that isn't a registered project. */
+  projectId: string | null;
+  /** The project's name, or the folder's last segment when there's no project. */
+  projectName: string;
+  /** The issue it works on, with its title once GitHub has reported it. */
+  issue: { n: number; title: string | null } | null;
+  /** The session's name, or the start of its id when it has none. */
+  name: string;
+  /** How long it has been running, in ms; null when `startedAt` doesn't parse. */
+  ms: number | null;
+}
+
+export interface WorkingView {
+  /** Working and waiting, the longest-running first. */
+  busy: WorkingRow[];
+  /** Idle and failed, in the same order, behind the "n idle" line. */
+  resting: WorkingRow[];
+  /** How many projects the busy rows span. */
+  projects: number;
+}
+
+const leaf = (p: string) =>
+  p
+    .replace(/[\\/]+$/, '')
+    .split(/[\\/]/)
+    .pop() || p;
+
+/**
+ * The pane's rows from the snapshot. Sessions in hidden projects stay out, as they do
+ * everywhere on the Field; sessions outside any project stay in, named by their folder.
+ */
+export function workingView(state: Snapshot, now = Date.now()): WorkingView {
+  const busy: WorkingRow[] = [];
+  const resting: WorkingRow[] = [];
+  for (const session of Object.values(state.sessions)) {
+    const into = BUSY.includes(session.status)
+      ? busy
+      : RESTING.includes(session.status)
+        ? resting
+        : null;
+    if (!into) continue;
+    const project = session.projectId ? state.projects[session.projectId] : undefined;
+    if (project?.hidden) continue;
+    const projectId = project ? session.projectId : null;
+    const started = Date.parse(session.startedAt);
+    into.push({
+      key: session.sessionId,
+      session,
+      projectId,
+      projectName: project?.name ?? leaf(session.cwd),
+      issue:
+        session.issueN === null
+          ? null
+          : {
+              n: session.issueN,
+              title:
+                (projectId && state.issues[issueKey(projectId, session.issueN)]?.title) || null,
+            },
+      name: session.name || session.sessionId.slice(0, 8),
+      ms: Number.isNaN(started) ? null : Math.max(0, now - started),
+    });
+  }
+  const order = (a: WorkingRow, b: WorkingRow) =>
+    a.session.startedAt.localeCompare(b.session.startedAt) ||
+    a.projectName.localeCompare(b.projectName) ||
+    a.name.localeCompare(b.name);
+  busy.sort(order);
+  resting.sort(order);
+  return { busy, resting, projects: new Set(busy.map((r) => r.projectName)).size };
+}
+
+/** "3 idle", "2 idle · 1 failed": the folded line, saying what's folded. */
+export function restingLabel(resting: readonly WorkingRow[]): string {
+  const idle = resting.filter((r) => r.session.status === 'idle').length;
+  const failed = resting.length - idle;
+  return [idle > 0 && `${idle} idle`, failed > 0 && `${failed} failed`].filter(Boolean).join(' · ');
+}
+
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+const DAY = 24 * HOUR;
+
+/** `<1m`, `42m`, `3h 05m`, `2d 4h`: how long a session has run, to the minute. */
+export function elapsed(ms: number | null): string {
+  if (ms === null) return '—';
+  if (ms < MIN) return '<1m';
+  if (ms < HOUR) return `${Math.floor(ms / MIN)}m`;
+  if (ms < DAY)
+    return `${Math.floor(ms / HOUR)}h ${String(Math.floor((ms % HOUR) / MIN)).padStart(2, '0')}m`;
+  return `${Math.floor(ms / DAY)}d ${Math.floor((ms % DAY) / HOUR)}h`;
+}
+
+/**
+ * The sessions that arrived or changed status between two snapshots, by id. The pane pulses
+ * those rows once, in the color of where they are now.
+ */
+export function moved(
+  before: Readonly<Record<string, Session>>,
+  after: Readonly<Record<string, Session>>,
+): Set<string> {
+  const out = new Set<string>();
+  for (const [id, s] of Object.entries(after)) if (before[id]?.status !== s.status) out.add(id);
+  return out;
+}

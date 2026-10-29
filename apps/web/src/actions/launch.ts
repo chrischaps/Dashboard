@@ -12,7 +12,7 @@ export interface LaunchRequest {
   /** `Skill.id` to launch with, e.g. `repo:chrischaps/TheCapitol:next-issue`. */
   skillId: string | null;
   /** Who opened it, so the form can say why it's prefilled. */
-  from: 'issues' | 'focus' | 'dock' | 'command';
+  from: 'issues' | 'focus' | 'dock' | 'command' | 'field';
 }
 
 interface LaunchStore {
