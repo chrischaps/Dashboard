@@ -116,6 +116,51 @@ describe('direct links', () => {
   });
 });
 
+describe('presentations', () => {
+  it('carries the pages a direct note links, and none from a keyword note', () => {
+    notes(
+      {
+        title: 'The Capitol - the faucet (#557)',
+        body: 'Presentation: https://claude.ai/artifact/Faucet557 (the cap, before and after)',
+        mentions: [title(557, true)],
+      },
+      { title: 'The Capitol - questions', body: 'faucet https://claude.ai/artifact/Other1' },
+    );
+    const got = threads(557, 'Grass caps the faucet').threads;
+    expect(got.map((t) => [t.kind, t.presentations])).toEqual([
+      [
+        'direct',
+        [
+          {
+            url: 'https://claude.ai/artifact/Faucet557',
+            label: 'Presentation (the cap, before and after)',
+          },
+        ],
+      ],
+      ['keyword', undefined],
+    ]);
+  });
+
+  it('leaves out the pages of a note whose title names another issue, and labels by title', () => {
+    notes(
+      {
+        title: 'The Capitol - the command bar (#558)',
+        body: 'Built after #557. https://claude.ai/artifact/Bar558',
+        mentions: [title(558, true), body(557)],
+      },
+      {
+        title: 'The Capitol - M4 at once - 2026-10-28',
+        body: 'Did #557 and #558. Overview: https://claude.ai/artifact/M4all',
+        mentions: [body(557)],
+      },
+    );
+    const got = threads(557).threads.filter((t) => t.presentations);
+    expect(got.map((t) => t.presentations)).toEqual([
+      [{ url: 'https://claude.ai/artifact/M4all', label: 'M4 at once' }],
+    ]);
+  });
+});
+
 describe('keyword links', () => {
   it('drops stop words, issue verbs, short words and numbers from the title', () => {
     expect(

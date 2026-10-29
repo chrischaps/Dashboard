@@ -1,5 +1,5 @@
-import type { IssueDetail, Snapshot } from '@signal/shared';
-import { issueKey } from '@signal/shared';
+import type { FoundPresentation, IssueDetail, PresentationSource, Snapshot } from '@signal/shared';
+import { findPresentations, issueKey, mergePresentations } from '@signal/shared';
 import { run, type RunResult } from '../../run.js';
 import { githubProjects } from '../github.js';
 import { parseGhOutput, rateLimitWait } from './response.js';
@@ -9,6 +9,11 @@ import { parseGhOutput, rateLimitWait } from './response.js';
  * 100 bodies a repo a minute would grow every snapshot, every replay and every SSE patch for
  * text that's read one issue at a time. So the body and the comment count are asked for when
  * an issue is focused, 1 point each, and kept until GitHub says the issue changed.
+ *
+ * The same query reads the comments and the PRs that closed the issue, for the presentations
+ * they link (`@signal/shared`'s `presentations.ts`): a task's page is linked from its PR's body
+ * or closing comment, and from the issue's own comments. Their text is scanned here and only
+ * the links leave signald.
  */
 export const ISSUE_QUERY = `
 query ($owner: String!, $name: String!, $n: Int!) {
@@ -17,11 +22,24 @@ query ($owner: String!, $name: String!, $n: Int!) {
     issue(number: $n) {
       number title state body url createdAt updatedAt
       author { login }
-      comments { totalCount }
+      comments(last: 50) { totalCount nodes { ...Said } }
       labels(first: 30) { nodes { name } }
+      closedByPullRequestsReferences(first: 10, includeClosedPrs: true) {
+        nodes {
+          number title body url createdAt
+          comments(last: 30) { nodes { ...Said } }
+        }
+      }
     }
   }
-}`;
+}
+fragment Said on IssueComment { body url createdAt }`;
+
+interface Said {
+  body: string;
+  url: string;
+  createdAt: string;
+}
 
 interface IssueNode {
   number: number;
@@ -32,8 +50,43 @@ interface IssueNode {
   createdAt: string;
   updatedAt: string;
   author: { login: string } | null;
-  comments: { totalCount: number };
+  comments: { totalCount: number; nodes?: Said[] };
   labels: { nodes: { name: string }[] };
+  closedByPullRequestsReferences?: {
+    nodes: {
+      number: number;
+      title: string;
+      body: string;
+      url: string;
+      createdAt: string;
+      comments: { nodes: Said[] };
+    }[];
+  };
+}
+
+/**
+ * The presentations an issue's comments and its closing PRs link to. Not its body: that was
+ * written before the work (its links are mock-ups and designs) and Issue focus shows it anyway.
+ */
+export function issuePresentations(node: IssueNode) {
+  const n = node.number;
+  const found: { source: PresentationSource; links: FoundPresentation[] }[] = [];
+  const add = (source: PresentationSource, body: string, title?: string) => {
+    const links = findPresentations(body, n, title);
+    if (links.length > 0) found.push({ source, links });
+  };
+  for (const c of node.comments.nodes ?? [])
+    add({ kind: 'comment', name: 'a comment', url: c.url, at: c.createdAt }, c.body);
+  for (const pr of node.closedByPullRequestsReferences?.nodes ?? []) {
+    add({ kind: 'pr', name: `PR #${pr.number}`, url: pr.url, at: pr.createdAt }, pr.body, pr.title);
+    for (const c of pr.comments.nodes)
+      add(
+        { kind: 'pr-comment', name: `a comment on PR #${pr.number}`, url: c.url, at: c.createdAt },
+        c.body,
+        pr.title,
+      );
+  }
+  return mergePresentations(found);
 }
 
 export function toIssueDetail(projectId: string, node: IssueNode, fetchedAt: Date): IssueDetail {
@@ -50,6 +103,7 @@ export function toIssueDetail(projectId: string, node: IssueNode, fetchedAt: Dat
     createdAt: node.createdAt,
     updatedAt: node.updatedAt,
     fetchedAt: fetchedAt.toISOString(),
+    presentations: issuePresentations(node),
   };
 }
 

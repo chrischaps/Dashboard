@@ -1,5 +1,6 @@
 import type { Database } from 'better-sqlite3';
 import type { IssueThread, IssueThreads, Note } from '@signal/shared';
+import { findPresentations } from '@signal/shared';
 import type { VaultQuery } from './query.js';
 
 /**
@@ -80,6 +81,18 @@ export function issueThreads(db: Database, vault: VaultQuery, input: ThreadsInpu
     if (!had || via === 'title') direct.set(m.note.path, { note: m.note, kind: 'direct', via });
   }
 
+  // A direct note's presentations: the page its session made, linked where it wrote it up.
+  // Keyword notes are only maybe about the issue, so their links aren't offered as its pages,
+  // and nor are a note's whose title names another issue: "the command bar (#25)" mentions
+  // #23 in passing, and its page is #25's.
+  for (const thread of direct.values()) {
+    const named = [...thread.note.title.matchAll(/\(#(\d+)\)/g)].map((m) => Number(m[1]));
+    if (named.length > 0 && !named.includes(n)) continue;
+    const read = vault.noteBody(thread.note.path);
+    const links = read.ok ? findPresentations(read.body, n, noteLabel(thread.note.title)) : [];
+    if (links.length > 0) thread.presentations = links;
+  }
+
   // Keyword: the title's rarest words within the project, then the notes that use them. FTS
   // is asked on its own and the project applied after: joined to `note`, SQLite runs the
   // match once per note.
@@ -138,6 +151,15 @@ function matching(db: Database, project: Map<string, Note>, match: string): stri
     )
     .all(match) as { path: string }[];
   return rows.map((r) => r.path).filter((p) => project.has(p));
+}
+
+/** A note's title as a presentation's label: without its project, date or issue number. */
+export function noteLabel(title: string): string {
+  return title
+    .replace(/^[^-]{1,40} - /, '')
+    .replace(/\s*-?\s*\d{4}-\d{2}-\d{2}\s*-?\s*/g, ' ')
+    .replace(/\s*\(#\d+\)/g, '')
+    .trim();
 }
 
 /** The issue's title as the store last saw it, or null. */
