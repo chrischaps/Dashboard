@@ -7,6 +7,7 @@ import {
   emptySnapshot,
   requestWorkSkill,
   type Project,
+  type RequestWorkStatus,
   type Run,
   type Skill,
 } from '@signal/shared';
@@ -14,7 +15,7 @@ import { useSignal } from '../../store/signal';
 import { commandsFor, type CommandContext } from '../seams';
 import { openSkillRun, useSkillRunStore } from '../runs/skillRun';
 import { dockFor } from '../skills/model';
-import { RequestSlot } from './RequestPane';
+import { Readiness, RequestSlot } from './RequestPane';
 import { requestCommands } from './commands';
 import { EMPTY_DRAFT, inputsFor, paneRun, useRequestStore } from './request';
 
@@ -296,5 +297,35 @@ describe('the pane', () => {
     expect(html).toContain('gh: not logged in');
     expect(html).toContain('your draft is kept');
     expect(html).toContain('edit and try again…');
+  });
+});
+
+describe('an installed copy behind Signal’s (#101)', () => {
+  const status = (over: Partial<RequestWorkStatus>): RequestWorkStatus => ({
+    gh: 'ok',
+    ghSaid: null,
+    installable: false,
+    installed: 'current',
+    behind: [],
+    ...over,
+  });
+  const ready = (s: Skill, st: RequestWorkStatus) =>
+    renderToStaticMarkup(<Readiness skill={s} status={st} onInstalled={() => {}} />);
+
+  it('says which files differ and offers the update, without blocking the send', () => {
+    const html = ready(
+      skill,
+      status({ installed: 'behind', behind: ['SKILL.md', 'scripts/file.mjs'] }),
+    );
+    expect(html).toContain('behind Signal’s');
+    expect(html).toContain('2 files differ');
+    expect(html).toContain('scripts/file.mjs');
+    expect(html).toContain('update from Signal’s copy');
+  });
+
+  it('says nothing when current, or when the project runs its own copy', () => {
+    expect(ready(skill, status({}))).toBe('');
+    const own: Skill = { ...skill, id: `repo:${P}:request-work`, source: 'repo', projectId: P };
+    expect(ready(own, status({ installed: 'behind', behind: ['SKILL.md'] }))).toBe('');
   });
 });

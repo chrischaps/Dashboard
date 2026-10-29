@@ -169,6 +169,8 @@ Signal runs this skill with `request=…` arguments and a JSON schema for the an
    node "<skill>/scripts/file.mjs" "<that file>"
    ```
 
+   With screenshots, add `--images "<the folder they're in>"`: it finds each image id there with or without its extension (the default folder is Signal's uploads, `~/.signal/uploads`). If they're in different folders, copy them into one under `~/.signal/requests/` first. An attachment with no path (`image-1`) can't be filed; say so before asking, and leave it out of `images`.
+
    It creates any labels it needs, the epic, then each ticket in dependency order, then links them (sub-issues, blocked-by). If it fails partway, run it again with the same file: the record next to it keeps what was filed, so nothing is filed twice. Show the filed issues as links.
 
 ## Worked examples

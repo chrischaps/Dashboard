@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import type { RequestWorkStatus } from '@signal/shared';
+import type { RequestWorkInstalled, RequestWorkStatus } from '@signal/shared';
 import { createApp } from '../app.js';
 import { loadConfig } from '../config.js';
 import type { RunResult } from '../run.js';
@@ -31,8 +31,13 @@ function setup(gh: (args: string[]) => Promise<RunResult>) {
     calls,
     skillsDir,
     status: (token = true) => app.request(url('status'), { headers: token ? headers : {} }),
-    install: (token = true) =>
-      app.request(url('install'), { method: 'POST', headers: token ? headers : {} }),
+    source,
+    install: (token = true, body?: unknown) =>
+      app.request(url('install'), {
+        method: 'POST',
+        headers: token ? { ...headers, 'content-type': 'application/json' } : {},
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      }),
   };
 }
 
@@ -49,6 +54,8 @@ describe('GET /api/request-work/status', () => {
       gh: 'ok',
       ghSaid: null,
       installable: true,
+      installed: 'none',
+      behind: [],
     });
     expect(t.calls).toEqual([['auth', 'status', '--hostname', 'github.com']]);
     // Signed in stands for a minute: the second open doesn't ask gh again.
@@ -87,10 +94,43 @@ describe('POST /api/request-work/install', () => {
     expect(readFileSync(join(to, 'SKILL.md'), 'utf8')).toContain('name: request-work');
     expect(existsSync(join(to, 'scripts', 'context.mjs'))).toBe(true);
     expect(existsSync(join(to, 'eval'))).toBe(false);
-    expect(await (await t.status()).json()).toMatchObject({ installable: false });
+    expect(await (await t.status()).json()).toMatchObject({
+      installable: false,
+      installed: 'current',
+      behind: [],
+    });
 
-    // Never over the top of one that's there.
+    // Never over the top of one that's there, nor "updating" one that's the same.
     expect((await t.install()).status).toBe(409);
+    expect((await t.install(true, { update: true })).status).toBe(409);
+  });
+
+  // #101: every project but Signal runs the global copy, and an install never overwrote it, so
+  // it stayed at whatever Signal carried that day while the repo's copy took fixes.
+  it('says when the installed copy is behind, and updates it keeping the old one', async () => {
+    const t = setup(said(0));
+    await t.install();
+    const to = join(t.skillsDir, 'request-work');
+    writeFileSync(join(t.source, 'scripts', 'context.mjs'), '// fixed\n');
+    writeFileSync(join(t.source, 'scripts', 'file.mjs'), '// new\n');
+    writeFileSync(join(t.source, 'eval', 'run.mjs'), '// the eval never counts\n');
+    writeFileSync(join(to, 'NOTES.md'), 'mine\n');
+    expect(await (await t.status()).json()).toMatchObject({
+      installable: false,
+      installed: 'behind',
+      behind: ['scripts/context.mjs', 'scripts/file.mjs'],
+    });
+
+    // A plain install still refuses; an update moves the old copy aside, then copies.
+    expect((await t.install()).status).toBe(409);
+    const res = await t.install(true, { update: true });
+    expect(res.status).toBe(201);
+    const { keptAt } = (await res.json()) as RequestWorkInstalled;
+    expect(keptAt).toMatch(/\/skill-backups\/request-work-/);
+    expect(readFileSync(join(keptAt!, 'NOTES.md'), 'utf8')).toBe('mine\n');
+    expect(readFileSync(join(to, 'scripts', 'context.mjs'), 'utf8')).toBe('// fixed\n');
+    expect(existsSync(join(to, 'eval'))).toBe(false);
+    expect(await (await t.status()).json()).toMatchObject({ installed: 'current' });
   });
 
   it('refuses without the token', async () => {
