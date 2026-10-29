@@ -1,13 +1,16 @@
 import type { Hono, MiddlewareHandler } from 'hono';
+import type { MergePolicy } from '@signal/shared';
 import type { Claude } from '../actions/claude.js';
 import type { Runs } from '../actions/runs.js';
 import type { Config } from '../config.js';
 import type { IssueDetails } from '../collectors/github/issue.js';
 import type { PullDetails } from '../collectors/github/pull.js';
+import type { RunResult } from '../run.js';
 import type { Store } from '../store/store.js';
 import type { VaultQuery } from '../vault/query.js';
 import { issueRoutes } from './issue.js';
 import { launchRoutes } from './launch.js';
+import { prActionRoutes } from './pr-actions.js';
 import { pullRoutes } from './pull.js';
 import { sessionRoutes } from './sessions.js';
 import { skillRunRoutes } from './skill-runs.js';
@@ -45,6 +48,10 @@ export interface RouteDeps {
    * these rather than spawning or writing `run` themselves; tests swap `claude` for a fake.
    */
   actions: { claude: Claude; runs: Runs };
+  /** PR actions (#80): `gh` with an argument array. Tests swap it for a recorder. */
+  gh: (args: string[], options?: { input?: string }) => Promise<RunResult>;
+  /** A project's merge method and branch deletion, from `signal.config.json` (#80). */
+  mergePolicy: (projectId: string) => MergePolicy;
 }
 
 export type RouteModule = (api: Hono, deps: RouteDeps) => void;
@@ -70,4 +77,6 @@ export const ROUTES: RouteModule[] = [
   // --- M7 · Review ---
   /** #79: GET /api/pull/:owner/:repo/:n, one PR's body, checks, diff and conversation. */
   pullRoutes,
+  /** #80: POST /api/pull/:owner/:repo/:n/{merge,update,ready,close,comment}. */
+  prActionRoutes,
 ];

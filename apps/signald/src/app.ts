@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { Hono } from 'hono';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { proxy } from 'hono/proxy';
-import type { Health } from '@signal/shared';
+import { DEFAULT_MERGE_POLICY, type Health, type MergePolicy } from '@signal/shared';
 import { claudeCli, type Claude } from './actions/claude.js';
 import { runsOf } from './actions/runs.js';
 import type { Config } from './config.js';
@@ -12,6 +12,7 @@ import { Store } from './store/store.js';
 import { issueDetails, type IssueDetails } from './collectors/github/issue.js';
 import { pullDetails, type PullDetails } from './collectors/github/pull.js';
 import { ROUTES, type RouteDeps } from './routes/index.js';
+import { run } from './run.js';
 import { vaultQuery, type VaultQuery } from './vault/query.js';
 import { guardHostAndOrigin, requireToken, requireTokenToAct, withoutToken } from './security.js';
 
@@ -42,6 +43,10 @@ export interface Services {
   vault?: VaultQuery;
   /** M4 (#24): how `claude` is spawned. Defaults to the real CLI; tests pass a fake. */
   claude?: Claude;
+  /** PR actions (#80): how `gh` is spawned. Defaults to the real one; tests pass a recorder. */
+  gh?: RouteDeps['gh'];
+  /** A project's merge method and branch deletion (#80). Defaults to squash, keeping the branch. */
+  mergePolicy?: (projectId: string) => MergePolicy;
 }
 
 export function createApp(config: Config, services: Services = {}): Hono {
@@ -65,15 +70,18 @@ export function createApp(config: Config, services: Services = {}): Hono {
       uptimeMs: Date.now() - startedAt,
     }),
   );
+  const mergePolicy = services.mergePolicy ?? (() => DEFAULT_MERGE_POLICY);
   const deps: RouteDeps = {
     config,
     store,
     requireToken: requireToken(config.token),
     issues: services.issues ?? issueDetails({ snapshot: () => store.snapshot() }),
-    pulls: services.pulls ?? pullDetails({ snapshot: () => store.snapshot() }),
+    pulls: services.pulls ?? pullDetails({ snapshot: () => store.snapshot(), policy: mergePolicy }),
     sizes: services.sizes,
     vault: services.vault ?? vaultQuery(store.db, { hydrate: false }),
     actions: { claude: services.claude ?? claudeCli(), runs: runsOf(store) },
+    gh: services.gh ?? ((args, options) => run('gh', args, options)),
+    mergePolicy,
   };
   for (const mount of ROUTES) mount(api, deps);
   app.route('/api', api);

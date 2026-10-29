@@ -200,3 +200,8 @@ a.board-card-body:focus-visible {
 .board-lingering {
   color: var(--ice);
 }
+
+/* #80: landed, but its claim/issue-<n> is still held. Merging never releases it. */
+.board-held {
+  color: var(--attention-ink);
+}

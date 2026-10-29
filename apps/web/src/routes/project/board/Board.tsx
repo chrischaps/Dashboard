@@ -3,7 +3,7 @@ import { Link } from 'react-router';
 import { useSignal } from '../../../store/signal';
 import { Pane } from '../../../ui/Pane';
 import { waited } from '../../field/needs';
-import { prFocusPath } from '../../field/pr-focus';
+import { prFocusPath } from '../pr/open';
 import { blocker, checksLabel, mergeLabel, sizeLabel, type PullStatus } from '../../field/pulls';
 import { projectPath } from '../route';
 import { board, type WorkingCard } from './lanes';
@@ -172,10 +172,10 @@ export function Board({ projectId }: { projectId: string }) {
         meta={lingering ? `${lingering} still open` : 'closed or merged since midnight'}
         empty="nothing landed yet today"
       >
-        {lanes.landed.map(({ issue, pr, closedAt, earlier, lingering }) => (
+        {lanes.landed.map(({ issue, pr, closedAt, earlier, lingering, held }) => (
           <Card
             key={issue ? `i${issue.n}` : `p${pr!.n}`}
-            tone="landed"
+            tone={held ? 'attention' : 'landed'}
             n={issue?.n ?? pr!.n}
             to={issue ? focus(issue.n) : prFocus(pr!.n)}
             title={issue?.title ?? pr!.title}
@@ -190,12 +190,23 @@ export function Board({ projectId }: { projectId: string }) {
                     open · {gb(lingering.reduce((sum, s) => sum + s.rssBytes, 0))}
                   </span>
                 )}
+                {held && (
+                  <span className="board-held">
+                    {' '}
+                    · ◆ {pr ? 'merged' : 'closed'}, claim still held
+                  </span>
+                )}
               </>
             }
             hint={
-              lingering.length > 0
-                ? `Done, but still open: ${lingering.map((s) => s.name).join(', ')}`
-                : undefined
+              [
+                held &&
+                  `claim/issue-${held.n} is still held by ${held.by}: its session, or scripts/issue.sh land, releases it`,
+                lingering.length > 0 &&
+                  `Done, but still open: ${lingering.map((s) => s.name).join(', ')}`,
+              ]
+                .filter(Boolean)
+                .join(' · ') || undefined
             }
           />
         ))}

@@ -44,3 +44,5 @@ export * from './presentations.ts';
 export * from './pulls.ts';
 // Claude usage (#88): the session and weekly limits, from the status line.
 export * from './usage.ts';
+// Approve & merge (#80) and the PR actions #81 reuses: merge, update, ready, close, comment.
+export * from './pr-actions.ts';

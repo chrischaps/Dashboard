@@ -1,5 +1,5 @@
 import type { CommandSource, Command } from '../actions/seams';
-import { prFocusPath } from '../routes/field/pr-focus';
+import { prFocusPath } from '../routes/project/pr/open';
 import { blocker, openPulls, sizeLabel } from '../routes/field/pulls';
 import { projectPath } from '../routes/project/route';
 

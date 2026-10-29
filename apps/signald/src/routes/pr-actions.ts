@@ -1,0 +1,212 @@
+import type { Context } from 'hono';
+import {
+  PR_VERBS,
+  heldAfterMerge,
+  isCommitSha,
+  pullKey,
+  pullSession,
+  type HeldClaim,
+  type MergePolicy,
+  type PrActionRequest,
+  type PrActionResult,
+  type PrVerb,
+  type Run,
+} from '@signal/shared';
+import { githubProjects } from '../collectors/github.js';
+import type { RunResult } from '../run.js';
+import type { RouteDeps, RouteModule } from './index.js';
+
+/**
+ * PR actions (#80, DESIGN.md §5 Security): what PR focus does to a pull request, each one `gh`
+ * with an argument array, never a shell.
+ *
+ *   POST /api/pull/:owner/:repo/:n/merge    `{ headSha, body? }` Approve & merge, pinned to the
+ *                                           head PR focus showed; `body` is the approval note,
+ *                                           posted as a comment first
+ *   POST /api/pull/:owner/:repo/:n/update   update a branch that's behind its base
+ *   POST /api/pull/:owner/:repo/:n/ready    a draft becomes ready for review
+ *   POST /api/pull/:owner/:repo/:n/close    `{ comment? }` close it, saying why
+ *   POST /api/pull/:owner/:repo/:n/comment  `{ body }` one comment (#81's request for changes)
+ *
+ * Every one needs the token, acts only on a project Signal polls, and is recorded as a run of
+ * kind `action`, so it shows in the Stream. After any of them the PR's cached detail is
+ * dropped, so the pane's reload asks GitHub.
+ *
+ * Merging never releases `claim/issue-<n>`: only the claiming session may (CLAUDE.md). The
+ * answer says who still holds it, and which session, so PR focus can say so.
+ */
+export const prActionRoutes: RouteModule = (api, deps) => {
+  for (const verb of PR_VERBS)
+    api.post(`/pull/:owner/:repo/:n{[0-9]+}/${verb}`, deps.requireToken, (c) => act(c, verb, deps));
+};
+
+/** The longest comment Signal posts; GitHub's own limit is 65,536. */
+const MAX_BODY = 60_000;
+
+async function act(c: Context, verb: PrVerb, deps: RouteDeps) {
+  const projectId = `${c.req.param('owner')}/${c.req.param('repo')}`;
+  const n = Number(c.req.param('n'));
+  if (!githubProjects(deps.store.snapshot()).includes(projectId))
+    return c.json({ error: `${projectId} isn't a GitHub project Signal polls` }, 404);
+
+  const body = ((await c.req.json().catch(() => ({}))) ?? {}) as PrActionRequest;
+  const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null);
+  const note = text(body.body);
+  const comment = text(body.comment);
+  if ([note, comment].some((t) => t && t.length > MAX_BODY))
+    return c.json({ error: 'that comment is too long' }, 400);
+  if (verb === 'merge' && !isCommitSha(body.headSha))
+    return c.json({ error: 'merge needs the head commit PR focus showed, all 40 characters' }, 400);
+  if (verb === 'comment' && !note) return c.json({ error: 'the comment is empty' }, 400);
+
+  const policy = deps.mergePolicy(projectId);
+  const known = deps.store.snapshot().pulls[pullKey(projectId, n)];
+  const { runs } = deps.actions;
+  const started = performance.now();
+  const argv: string[][] = [];
+  const gh = async (args: string[], input?: string): Promise<RunResult> => {
+    argv.push(args);
+    try {
+      return await deps.gh(args, input === undefined ? undefined : { input });
+    } catch (err) {
+      return { stdout: '', stderr: (err as Error).message, exitCode: -1 };
+    }
+  };
+  const record = runs.create({
+    kind: 'action',
+    args: ghArgs(verb, projectId, n, { policy, headSha: body.headSha, comment }),
+    status: 'running',
+    projectId,
+    issueN: known?.issueN ?? null,
+  });
+
+  let noted = false;
+  let out: RunResult;
+  if (verb === 'merge' && note) {
+    // The approval goes on the record first; a failed note stops the merge rather than lose it.
+    // An approval of a head that has since moved mustn't post, so the head is checked first.
+    out = await gh(headArgs(projectId, n));
+    const head = out.exitCode === 0 ? out.stdout.trim() : null;
+    if (head && head !== body.headSha)
+      out = { stdout: '', stderr: `Head branch was modified: now ${head}`, exitCode: 1 };
+    else {
+      out = await gh(ghArgs('comment', projectId, n, { policy }), note);
+      noted = out.exitCode === 0;
+    }
+  } else out = { stdout: '', stderr: '', exitCode: 0 };
+  if (out.exitCode === 0)
+    out = await gh(
+      ghArgs(verb, projectId, n, { policy, headSha: body.headSha, comment }),
+      verb === 'comment' ? (note ?? '') : undefined,
+    );
+  deps.pulls.forget(projectId, n);
+
+  const ok = out.exitCode === 0;
+  const headMoved = verb === 'merge' && !ok && headMovedIn(out.stderr + out.stdout);
+  const claim = verb === 'merge' && ok ? heldClaim(deps, projectId, n) : null;
+  const result: PrActionResult = {
+    verb,
+    ok,
+    headMoved,
+    message: describe(verb, out, headMoved, policy),
+    output: (out.stderr.trim() || out.stdout.trim()).slice(0, 4000),
+    exitCode: out.exitCode,
+    argv,
+    noted,
+    claim,
+    ms: Math.round(performance.now() - started),
+  };
+  const finished: Run = runs.finish(record.id, ok ? 'done' : 'failed', result);
+  return c.json({ run: finished, ...result }, ok ? 200 : headMoved ? 409 : 502);
+}
+
+/**
+ * The gh argv for a verb, the binary left out. `--repo` always names the project, so gh never
+ * reads the daemon's own checkout, and with `--repo` `--delete-branch` deletes only the remote
+ * branch. A comment's text never rides the argv: it goes in on stdin (`--body-file -`).
+ */
+export function ghArgs(
+  verb: PrVerb,
+  projectId: string,
+  n: number,
+  opts: { policy: MergePolicy; headSha?: unknown; comment?: string | null },
+): string[] {
+  const pr = [String(n), '--repo', projectId];
+  switch (verb) {
+    case 'merge':
+      if (!isCommitSha(opts.headSha)) throw new Error('merge needs a full head commit');
+      return [
+        'pr',
+        'merge',
+        ...pr,
+        `--${opts.policy.method}`,
+        '--match-head-commit',
+        opts.headSha,
+        ...(opts.policy.deleteBranch ? ['--delete-branch'] : []),
+      ];
+    case 'update':
+      return ['pr', 'update-branch', ...pr];
+    case 'ready':
+      return ['pr', 'ready', ...pr];
+    case 'close':
+      // `--comment=` keeps a comment that starts with `-` a value, never a flag.
+      return ['pr', 'close', ...pr, ...(opts.comment ? [`--comment=${opts.comment}`] : [])];
+    case 'comment':
+      return ['pr', 'comment', ...pr, '--body-file', '-'];
+  }
+}
+
+/** The PR's head commit right now, one line: checked before an approval note goes up. */
+export const headArgs = (projectId: string, n: number): string[] => [
+  'pr',
+  'view',
+  String(n),
+  '--repo',
+  projectId,
+  '--json',
+  'headRefOid',
+  '--jq',
+  '.headRefOid',
+];
+
+/**
+ * GitHub's words when `--match-head-commit` no longer matches: "Head branch was modified.
+ * Review and try the merge again." (mergePullRequest), or, from the REST API, "Head branch
+ * was modified" / "sha … does not match".
+ */
+export const headMovedIn = (text: string): boolean =>
+  /head branch was modified|expected head sha|head sha .*(didn'?t|does not) match|sha .* does not match/i.test(
+    text,
+  );
+
+function describe(verb: PrVerb, out: RunResult, headMoved: boolean, policy: MergePolicy) {
+  if (headMoved)
+    return 'Refused: a commit was pushed after this pane read the PR. Nothing was merged or posted; the pane has reloaded with the new head.';
+  const said = (out.exitCode === 0 ? out.stdout || out.stderr : out.stderr || out.stdout).trim();
+  if (out.exitCode !== 0) return said || `gh exited ${out.exitCode}`;
+  const done: Record<PrVerb, string> = {
+    merge: `Merged (${policy.method}).`,
+    update: 'Branch updated from its base.',
+    ready: 'Marked ready for review.',
+    close: 'Closed.',
+    comment: 'Comment posted.',
+  };
+  return said ? `${done[verb]} ${said}`.slice(0, 2000) : done[verb];
+}
+
+/**
+ * The PR's issue, if its claim is still held, and the session holding it. The snapshot still
+ * has the PR as open here (the collector hasn't polled since), so it's asked as merged.
+ */
+function heldClaim(deps: RouteDeps, projectId: string, n: number): HeldClaim | null {
+  const snap = deps.store.snapshot();
+  const pr = snap.pulls[pullKey(projectId, n)];
+  if (!pr) return null;
+  const held = heldAfterMerge({ ...pr, state: 'merged' }, snap.issues);
+  if (!held) return null;
+  const s = pullSession(pr, snap.sessions, snap.worktrees);
+  return {
+    ...held,
+    session: s ? { sessionId: s.sessionId, name: s.name, status: s.status, kind: s.kind } : null,
+  };
+}

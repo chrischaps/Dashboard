@@ -12,11 +12,11 @@ import {
 } from '@signal/shared';
 import { useSignal } from '../../../store/signal';
 import { Pane } from '../../../ui/Pane';
-import { Button, asksFirst } from '../../../ui/primitives';
+import { Button } from '../../../ui/primitives';
 import { age, webUrl } from '../../field/model';
 import { Markdown } from '../focus/Markdown';
 import { ISSUE_PARAM, projectPath } from '../route';
-import { PR_ACTIONS } from './actions';
+import { PrActions } from './PrActions';
 import { Diff } from './Diff';
 import { fileAt, layoutFiles, type FileLayout } from './layout';
 import { usePullDetail } from './usePullDetail';
@@ -47,7 +47,8 @@ export function PrFocus({
   const project = useSignal((s) => s.state.projects[projectId]);
   const sessions = useSignal((s) => s.state.sessions);
   const worktrees = useSignal((s) => s.state.worktrees);
-  const loaded = usePullDetail(projectId, pr);
+  const [reload, setReload] = useState(0);
+  const loaded = usePullDetail(projectId, pr, reload);
   const detail = loaded.detail;
   const [now] = useState(() => Date.now());
   const dialog = useRef<HTMLDivElement>(null);
@@ -198,6 +199,7 @@ export function PrFocus({
             session={session}
             href={href}
             now={now}
+            onActed={() => setReload((r) => r + 1)}
           />
           <PresentationCard detail={detail} known={known ?? null} loading={!detail} />
           <Checks detail={detail} known={known ?? null} />
@@ -275,6 +277,7 @@ function Why({
   session,
   href,
   now,
+  onActed,
 }: {
   projectId: string;
   pr: number;
@@ -284,6 +287,7 @@ function Why({
   session: ReturnType<typeof pullSession>;
   href: string | null;
   now: number;
+  onActed: () => void;
 }) {
   const { pathname } = useLocation();
   const issues = useSignal((s) => s.state.issues);
@@ -295,7 +299,6 @@ function Why({
         ? [known.issueN]
         : [];
   const opened = detail?.createdAt ?? known?.createdAt;
-  const target = { projectId, pr, detail };
   // `#N` in the body opens Issue focus over the same tab, closing PR focus.
   const issueTo = (n: number) => ({ pathname, search: `?${ISSUE_PARAM}=${n}` });
 
@@ -355,13 +358,17 @@ function Why({
                 </dd>
               </>
             )}
-            {known && (
+            {(detail ?? known) && (
               <>
                 <dt className="label">merge</dt>
-                <dd data-tone={known.mergeable === 'conflicting' ? 'attention' : undefined}>
-                  {known.mergeable === 'conflicting'
-                    ? 'conflicts with ' + known.baseRef
-                    : known.mergeState}
+                <dd
+                  data-tone={
+                    (detail ?? known)!.mergeable === 'conflicting' ? 'attention' : undefined
+                  }
+                >
+                  {(detail ?? known)!.mergeable === 'conflicting'
+                    ? 'conflicts with ' + (detail ?? known)!.baseRef
+                    : (detail ?? known)!.mergeState}
                 </dd>
               </>
             )}
@@ -375,20 +382,15 @@ function Why({
               </>
             )}
           </dl>
+          <PrActions
+            projectId={projectId}
+            pr={pr}
+            detail={detail}
+            known={known}
+            closes={closes}
+            onActed={onActed}
+          />
           <div className="prfocus-actions">
-            {PR_ACTIONS.map((a) => (
-              <Button
-                key={a.key}
-                variant="ghost"
-                className="ifocus-action"
-                aria-disabled={a.run ? undefined : true}
-                title={a.run ? undefined : a.pending}
-                onClick={() => a.run?.(target)}
-              >
-                <span>{asksFirst(a.label, a.asks)}</span>
-                {a.pending && <span className="ifocus-soon">{a.pending}</span>}
-              </Button>
-            ))}
             {href && (
               <a
                 className="button ifocus-action ifocus-github"

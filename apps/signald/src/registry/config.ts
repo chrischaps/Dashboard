@@ -2,6 +2,12 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  DEFAULT_MERGE_POLICY,
+  MERGE_METHODS,
+  type MergeMethod,
+  type MergePolicy,
+} from '@signal/shared';
 
 /**
  * Signal's configuration (DESIGN.md §6), in two layers so it can follow Chris across machines:
@@ -47,7 +53,19 @@ export interface ProjectConfig {
    * issue (signald's retirer, actions/retire.ts). Unset: they're left for you or Sweep.
    */
   retireAfterMinutes?: number;
+  /** How Approve & merge (#80) merges this project's PRs. Squash when unset. */
+  mergeMethod?: MergeMethod;
+  /** Whether Approve & merge deletes the PR's branch. Off when unset. */
+  deleteBranch?: boolean;
 }
+
+const PROJECT_KEYS = new Set([
+  'name',
+  'vaultPrefixes',
+  'retireAfterMinutes',
+  'mergeMethod',
+  'deleteBranch',
+]);
 
 /** One file's worth: any subset of the fields. */
 export type ConfigLayer = Partial<RegistryConfig>;
@@ -165,8 +183,7 @@ export function validateConfigLayer(input: unknown): Validated {
           continue;
         }
         for (const key of Object.keys(value))
-          if (key !== 'name' && key !== 'vaultPrefixes' && key !== 'retireAfterMinutes')
-            errors.push(`${path}: unknown key "${key}"`);
+          if (!PROJECT_KEYS.has(key)) errors.push(`${path}: unknown key "${key}"`);
         if (
           value.name !== undefined &&
           (typeof value.name !== 'string' || value.name.trim() === '')
@@ -181,6 +198,18 @@ export function validateConfigLayer(input: unknown): Validated {
           if (typeof m !== 'number' || !Number.isInteger(m) || m < 1)
             errors.push(`${path}.retireAfterMinutes must be a whole number of minutes, 1 or more`);
           else project.retireAfterMinutes = m;
+        }
+        if (value.mergeMethod !== undefined) {
+          // It becomes `--<method>` on gh's command line: only the three gh knows.
+          const m = value.mergeMethod;
+          if (typeof m !== 'string' || !(MERGE_METHODS as readonly string[]).includes(m))
+            errors.push(`${path}.mergeMethod must be one of ${MERGE_METHODS.join(', ')}`);
+          else project.mergeMethod = m as MergeMethod;
+        }
+        if (value.deleteBranch !== undefined) {
+          if (typeof value.deleteBranch !== 'boolean')
+            errors.push(`${path}.deleteBranch must be true or false`);
+          else project.deleteBranch = value.deleteBranch;
         }
         layer.projects[repo] = project;
       }
@@ -223,6 +252,30 @@ export function mergeConfig(
       shared.projects && local.projects ? 'shared+local' : local.projects ? 'local' : 'shared';
   }
   return { config, sources };
+}
+
+/**
+ * One project's settings, keyed in the config by its id or its folder's name as `scan` does.
+ * Several matching keys merge in file order.
+ */
+export function projectConfigFor(
+  config: Pick<RegistryConfig, 'projects'>,
+  projectId: string,
+  folder?: string,
+): ProjectConfig {
+  const labels = [projectId, folder].filter(Boolean).map((l) => l!.toLowerCase());
+  let found: ProjectConfig = {};
+  for (const [repo, value] of Object.entries(config.projects))
+    if (labels.includes(repo.toLowerCase())) found = { ...found, ...value };
+  return found;
+}
+
+/** How Approve & merge merges a project's PRs (#80): its config, else squash and keep the branch. */
+export function mergePolicyFor(project: ProjectConfig): MergePolicy {
+  return {
+    method: project.mergeMethod ?? DEFAULT_MERGE_POLICY.method,
+    deleteBranch: project.deleteBranch ?? DEFAULT_MERGE_POLICY.deleteBranch,
+  };
 }
 
 export interface LoadedConfig {
