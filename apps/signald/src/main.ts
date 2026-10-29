@@ -4,6 +4,7 @@ import { claudeCli } from './actions/claude.js';
 import { retirer } from './actions/retire.js';
 import { endOrphanedSkillRuns, runsOf } from './actions/runs.js';
 import { createApp } from './app.js';
+import { buildCollector } from './collectors/build.js';
 import { claimsCollector } from './collectors/claims.js';
 import { fakeCollector } from './collectors/fake.js';
 import { gitCollector } from './collectors/git.js';
@@ -52,9 +53,11 @@ const app = createApp(config, {
   mergePolicy: (projectId) => mergePolicyFor(projectSettings(projectId)),
 });
 
+// #126: buildCollector says which commit this is against origin/main, so a stale checkout shows.
 const collectors: Collector[] = config.fake
-  ? [fakeCollector()]
+  ? [buildCollector(), fakeCollector()]
   : [
+      buildCollector(),
       registryCollector({ home: config.home, sharedConfigPath: config.sharedConfigPath }),
       gitCollector(),
       claimsCollector(),

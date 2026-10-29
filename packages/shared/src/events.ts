@@ -11,6 +11,7 @@ import type {
 } from './model.ts';
 import type { Run, Skill } from './actions.ts';
 import type { Usage, UsageReading } from './usage.ts';
+import type { ServedBuild } from './build.ts';
 
 /**
  * Everything a collector can tell the store (DESIGN.md §10). Each one is applied to SQLite,
@@ -53,7 +54,9 @@ export type SignalEvent =
   // Runs (#24's seam, apps/signald/src/actions/runs.ts): a run row, whole, each time it moves.
   | { kind: 'run.updated'; run: Run }
   // Claude usage (#88): a new status-line reading of the session and weekly limits (not in the Stream).
-  | { kind: 'usage.reading'; reading: UsageReading };
+  | { kind: 'usage.reading'; reading: UsageReading }
+  // #126: the commit this signald runs, read at start and again against `origin/main` (not stored).
+  | { kind: 'build.checked'; build: ServedBuild };
 
 export type SignalEventKind = SignalEvent['kind'];
 
@@ -83,6 +86,8 @@ export interface Snapshot {
   runs: Record<string, Run>;
   /** The latest Claude usage reading and a week of session peaks (#88). */
   usage: Usage;
+  /** The commit this signald runs and how it stands against main (#126); null until read. */
+  build: ServedBuild | null;
   /** The most recent Stream rows, newest first. */
   stream: StreamEntry[];
 }

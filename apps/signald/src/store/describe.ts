@@ -113,6 +113,19 @@ export function describe(e: SignalEvent): Description {
         summary: `usage: session ${pct(session)} · week ${pct(week)} · ${host}`,
       };
     }
+    // The served build (#126)
+    case 'build.checked': {
+      const b = e.build;
+      const against =
+        b.behind === null
+          ? `no origin/${b.base}`
+          : `${b.behind} behind, ${b.ahead} ahead of ${b.base}`;
+      return {
+        projectId: null,
+        ref: 'build',
+        summary: `serving ${b.branch ?? '(detached)'} @ ${b.commit.slice(0, 7)} · ${against}`,
+      };
+    }
   }
 }
 

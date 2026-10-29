@@ -1,6 +1,8 @@
 // Shared between signald and the web UI: constants, the §7 model and the typed event schema.
 // Imports here use .ts: vite.config.ts loads this package with plain Node, which needs them.
 
+import type { ServedBuild } from './build.ts';
+
 export * from './model.ts';
 export * from './events.ts';
 export * from './reduce.ts';
@@ -39,6 +41,8 @@ export interface Health {
   version: string;
   mode: 'dev' | 'production';
   uptimeMs: number;
+  /** The commit this signald runs, against `origin/main` (#126); null until the first read. */
+  build: ServedBuild | null;
 }
 // Presentations: the pages that show each task's change, found where they're linked.
 export * from './presentations.ts';
@@ -46,6 +50,8 @@ export * from './presentations.ts';
 export * from './pulls.ts';
 // Claude usage (#88): the session and weekly limits, from the status line.
 export * from './usage.ts';
+// #126: the commit Signal is serving, and how it stands against main.
+export * from './build.ts';
 // Approve & merge (#80) and the PR actions #81 reuses: merge, update, ready, close, comment.
 export * from './pr-actions.ts';
 // Request changes (#81): line comments as one review, handed back to the agent.
