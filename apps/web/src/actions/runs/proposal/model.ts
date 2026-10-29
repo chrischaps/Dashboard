@@ -279,7 +279,10 @@ export function graphOf(d: Draft): Graph | null {
 
 // --- Filing and asking again, as runs -----------------------------------------------------------
 
-/** The filing runs (#106) of one proposal, by the hash in their args, newest first. */
+/**
+ * The filing runs (#106) of one proposal, by the hash in their args, newest first. The run
+ * names Signal's project id, which is lowercase; the proposal spells the repo as `gh` does.
+ */
 export function filingsOf(runs: Record<string, Run>, project: string, hash: string): Run[] {
   return Object.values(runs)
     .filter(
@@ -287,7 +290,7 @@ export function filingsOf(runs: Record<string, Run>, project: string, hash: stri
         r.kind === 'action' &&
         r.args[0] === 'request-work' &&
         r.args[1] === 'file' &&
-        r.args[2] === project &&
+        r.args[2]?.toLowerCase() === project.toLowerCase() &&
         r.args[3] === hash,
     )
     .sort((a, b) => b.startedAt.localeCompare(a.startedAt));

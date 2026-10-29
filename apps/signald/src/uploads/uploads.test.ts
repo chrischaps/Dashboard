@@ -139,11 +139,17 @@ describe('Uploads', () => {
     expect(b.upload.id).toBe(a.upload.id);
     expect(readFileSync(a.upload.path)).toEqual(Buffer.from(PNG));
     expect(uploads.find(a.upload.id)).toEqual({ path: a.upload.path, bytes: PNG.length });
+    // As request-work names it in a proposal: the file name without the extension (#105).
+    expect(uploads.find(a.upload.id.replace(/\.png$/, ''))).toEqual({
+      path: a.upload.path,
+      bytes: PNG.length,
+    });
   });
 
   it('finds only ids it could have made', () => {
     const uploads = new Uploads(tempDir());
     expect(uploads.find('../token')).toBeNull();
+    expect(uploads.find('a'.repeat(64))).toBeNull();
     expect(uploads.find(`${'a'.repeat(64)}.png`)).toBeNull();
     expect(uploads.find(`${'a'.repeat(64)}.txt`)).toBeNull();
   });

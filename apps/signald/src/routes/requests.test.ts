@@ -300,6 +300,26 @@ describe('POST /api/requests/file', () => {
     expect(github.issues.get(3)!.body).toContain(`[${saved.upload.id} on GitHub](${blob})`);
   });
 
+  it('files an image the proposal names by its bare hash, as request-work writes it', async () => {
+    const { file, github, uploads } = setup();
+    const saved = uploads.saveImage(png(), 1024);
+    if (!saved.ok) throw new Error(saved.error);
+    const bare = saved.upload.id.replace(/\.png$/, '');
+    const p = chain(true);
+    p.request.images = [bare];
+    p.tickets[1]!.images = [bare];
+
+    const { result } = await file(p);
+    expect(result.error).toBeUndefined();
+    expect(result.done).toBe(true);
+    const head = github.refs.get('signal/request-assets')!;
+    const path = `requests/${hashOf(p).slice(7, 23)}/${saved.upload.id}`;
+    expect(github.trees.get(github.commits.get(head)!.tree)!.map((t) => t.path)).toEqual([path]);
+    expect(github.issues.get(3)!.body).toContain(
+      `![${bare}](https://github.com/${ID}/blob/${head}/${path}?raw=true)`,
+    );
+  });
+
   it('refuses an image that is not on this machine before filing anything', async () => {
     const { file, github } = setup();
     const p = chain(true);
