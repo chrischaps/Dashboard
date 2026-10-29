@@ -242,6 +242,18 @@ describe('POST …/review: the line comments as one review', () => {
     expect(body.run).toMatchObject({ kind: 'action', status: 'done' });
   });
 
+  it('posts a general request for changes, with a summary and no line comment', async () => {
+    const { post, gh } = setup();
+    const res = await post('review', { headSha: SHA, summary: 'Split this PR in two.' });
+    expect(res.status).toBe(200);
+    expect(JSON.parse(gh[0]!.input!)).toEqual({
+      commit_id: SHA,
+      event: 'COMMENT',
+      body: 'Changes requested: Split this PR in two.',
+      comments: [],
+    });
+  });
+
   it('refuses a review without the head on screen, or with nothing to say', async () => {
     const { post, gh } = setup();
     expect((await post('review', { comments: drafts })).status).toBe(400);

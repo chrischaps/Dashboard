@@ -152,6 +152,13 @@ describe('the review GitHub gets', () => {
       ok: false,
     });
     expect(checkDrafts([draft()])).toMatchObject({ ok: true, drafts: [draft()] });
+    // A summary alone is a general request for changes.
+    expect(checkDrafts([], 'Split this PR in two.')).toEqual({ ok: true, drafts: [] });
+    expect(checkDrafts(undefined, ' ')).toMatchObject({ ok: false });
+    expect(reviewPayload(SHA, 'Split this PR in two.', [])).toMatchObject({
+      body: 'Changes requested: Split this PR in two.',
+      comments: [],
+    });
   });
 });
 

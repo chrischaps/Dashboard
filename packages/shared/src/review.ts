@@ -39,7 +39,10 @@ export const MAX_REVIEW_TEXT = 60_000;
 /** More line comments than this in one review is a rewrite, not a review. */
 export const MAX_REVIEW_COMMENTS = 50;
 
-/** "Changes requested: <summary>", or a line saying where to look when there's no summary. */
+/**
+ * "Changes requested: <summary>", or a line saying where to look when there's no summary. A
+ * summary alone is a general request; line comments alone point at their lines.
+ */
 export function reviewBody(summary: string, comments: number): string {
   const said = summary.trim();
   if (said) return `${CHANGES_PREFIX} ${said}`;
@@ -73,12 +76,19 @@ export function reviewPayload(
   };
 }
 
-/** Checks drafts as they arrive from the UI; the error says which one is wrong. */
+/**
+ * Checks drafts as they arrive from the UI; the error says which one is wrong. None at all is
+ * fine when there's a summary: a request for changes in general, about no line in particular.
+ */
 export function checkDrafts(
   input: unknown,
+  summary = '',
 ): { ok: true; drafts: ReviewDraft[] } | { ok: false; error: string } {
-  if (!Array.isArray(input) || input.length === 0)
-    return { ok: false, error: 'a review needs at least one line comment' };
+  if (input === undefined || (Array.isArray(input) && input.length === 0))
+    return summary.trim()
+      ? { ok: true, drafts: [] }
+      : { ok: false, error: 'a review needs a line comment or a summary' };
+  if (!Array.isArray(input)) return { ok: false, error: 'comments must be a list' };
   if (input.length > MAX_REVIEW_COMMENTS)
     return { ok: false, error: `at most ${MAX_REVIEW_COMMENTS} line comments in one review` };
   const line = (v: unknown): v is number => Number.isInteger(v) && (v as number) > 0;

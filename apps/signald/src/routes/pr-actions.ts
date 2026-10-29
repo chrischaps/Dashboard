@@ -317,9 +317,9 @@ async function requestChanges(
         { error: 'a review needs the head commit PR focus showed, all 40 characters' },
         400,
       );
-    const checked = checkDrafts(body.comments);
-    if (!checked.ok) return c.json({ error: checked.error }, 400);
     const summary = typeof body.summary === 'string' ? body.summary : '';
+    const checked = checkDrafts(body.comments, summary);
+    if (!checked.ok) return c.json({ error: checked.error }, 400);
     if (summary.length > MAX_REVIEW_TEXT) return c.json({ error: 'the summary is too long' }, 400);
 
     const args = ghArgs('review', projectId, n, { policy: deps.mergePolicy(projectId) });
@@ -346,7 +346,9 @@ async function requestChanges(
     return answer(
       record,
       true,
-      `Review posted with ${count} line comment${count === 1 ? '' : 's'}, on ${body.headSha.slice(0, 7)}.`,
+      count === 0
+        ? `Review posted, on ${body.headSha.slice(0, 7)}.`
+        : `Review posted with ${count} line comment${count === 1 ? '' : 's'}, on ${body.headSha.slice(0, 7)}.`,
       { review },
     );
   }

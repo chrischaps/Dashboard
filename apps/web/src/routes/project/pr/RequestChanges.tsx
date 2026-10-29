@@ -72,12 +72,10 @@ export function RequestChanges({
   const busyBackground =
     route?.how === 'copy' && route.kind === 'background' && route.status === 'working';
   const pinned = drafts.sha;
-  const off = !detail || count === 0 || busy !== null || !pinned;
-  const title = !detail
-    ? 'Reading the PR…'
-    : count === 0
-      ? 'Click a line number in the diff to write a comment.'
-      : undefined;
+  // Line comments, a summary, or both: a request with no line comment is about the PR in general.
+  const off = !detail || busy !== null || !pinned;
+  const canSend = count > 0 || drafts.summary.trim() !== '';
+  const title = !detail ? 'Reading the PR…' : undefined;
 
   const handOver = async (reviewId: number) => {
     setBusy('handoff');
@@ -141,7 +139,7 @@ export function RequestChanges({
           </span>
           <span className="ifocus-soon">
             {count === 0
-              ? 'click a line number in the diff to comment'
+              ? 'in general, or click a line number in the diff'
               : `${count} line comment${count === 1 ? '' : 's'} drafted`}
           </span>
         </Button>
@@ -157,8 +155,17 @@ export function RequestChanges({
           onKeyDown={onKey}
         >
           <p className="prconfirm-q">
-            Send <b>#{pr}</b> back with {count} line comment{count === 1 ? '' : 's'}?
+            Send <b>#{pr}</b> back
+            {count === 0
+              ? ' with a general request?'
+              : ` with ${count} line comment${count === 1 ? '' : 's'}?`}
           </p>
+          {count === 0 && (
+            <p className="prconfirm-line">
+              No line comments: say what should change. Click a line number in the diff to point at
+              a line.
+            </p>
+          )}
           <ol className="prchanges-list">
             {drafts.drafts.map((d) => (
               <li key={d.id}>
@@ -170,11 +177,15 @@ export function RequestChanges({
             ))}
           </ol>
           <label className="prconfirm-note">
-            <span className="label">summary · after "Changes requested:"</span>
+            <span className="label">
+              {count === 0 ? 'what should change' : 'summary'} · after "Changes requested:"
+            </span>
             <textarea
-              rows={3}
+              rows={count === 0 ? 5 : 3}
               value={drafts.summary}
-              placeholder="What the comments add up to."
+              placeholder={
+                count === 0 ? 'What should change, and why.' : 'What the comments add up to.'
+              }
               onChange={(e) => drafts.setSummary(e.target.value)}
             />
           </label>
@@ -207,7 +218,12 @@ export function RequestChanges({
             </label>
           )}
           <div className="prconfirm-do">
-            <Button variant="attention" onClick={() => void send()}>
+            <Button
+              variant="attention"
+              aria-disabled={!canSend || undefined}
+              title={canSend ? undefined : 'Write what should change first.'}
+              onClick={() => canSend && void send()}
+            >
               Send review &amp; hand over
             </Button>
             <Button variant="ghost" onClick={() => setStep(false)}>
