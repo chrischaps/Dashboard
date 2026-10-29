@@ -56,6 +56,8 @@ export interface Services {
   uploads?: Uploads;
   /** #120: where file-backed skill results are written. Defaults to `<home>/runs`. */
   resultsDir?: string;
+  /** #106: filing. Defaults to the repo's file.mjs at its own pace; tests pass a pause of 0. */
+  filing?: RouteDeps['filing'];
 }
 
 export function createApp(config: Config, services: Services = {}): Hono {
@@ -99,6 +101,7 @@ export function createApp(config: Config, services: Services = {}): Hono {
     },
     uploads: services.uploads ?? new Uploads(join(config.home, 'uploads')),
     resultsDir: services.resultsDir ?? join(config.home, 'runs'),
+    filing: services.filing,
   };
   for (const mount of ROUTES) mount(api, deps);
   app.route('/api', api);

@@ -10,6 +10,7 @@ import { needsYou } from './field/needs';
 import { reviewQueue } from './field/pulls';
 import { FIELD_SIDE } from './field/seams';
 import { UsageMeter } from './field/UsageMeter';
+import { isTyping } from '../keys/typing';
 import './Field.css';
 
 const GAP = 20;
@@ -363,10 +364,6 @@ function useMedia(query: string): boolean {
   }, [query]);
   return match;
 }
-
-const isTyping = (t: EventTarget | null) =>
-  t instanceof HTMLElement &&
-  (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName));
 
 /** When a pane was dropped; only ever called from event handlers. */
 const stamp = () => Date.now();

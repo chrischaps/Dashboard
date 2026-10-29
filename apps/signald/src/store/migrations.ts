@@ -250,6 +250,27 @@ export const MIGRATIONS: readonly string[] = [
   /* 9 */ `
   ALTER TABLE pull_request ADD COLUMN review TEXT;
   `,
+
+  // Migration 10 (#106, filing a request): one row per proposal filed, by the hash Chris
+  // approved. `filed` is file.mjs's record as JSON (labels made, the image commit, each issue's
+  // number and id, the links made), saved after every step, so a retry files nothing twice.
+  //   status  filing | filed | failed; a row left at filing means signald stopped mid-way
+  /* 10 */ `
+  CREATE TABLE requests (
+    hash        TEXT PRIMARY KEY,
+    project_id  TEXT NOT NULL,
+    text        TEXT NOT NULL,
+    images      TEXT NOT NULL DEFAULT '[]',
+    proposal    TEXT NOT NULL,
+    filed       TEXT NOT NULL,
+    status      TEXT NOT NULL CHECK (status IN ('filing', 'filed', 'failed')),
+    error       TEXT,
+    run_id      TEXT,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+  );
+  CREATE INDEX requests_project ON requests (project_id);
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

@@ -1,0 +1,192 @@
+/* --- The keys overlay (#30): every binding, the ones that work here lit ----------------- */
+
+.keys {
+  position: fixed;
+  inset: 0;
+  /* Over the pulled-forward project (.pf, 50), the launch slot (60) and the command bar (70). */
+  z-index: 72;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding: 8vh 16px 24px;
+  background: rgb(3 6 11 / 0.62);
+  backdrop-filter: blur(2px);
+  animation: keys-fade var(--t-hover) var(--ease);
+}
+
+.keys-dialog {
+  width: min(980px, 100%);
+  max-height: 84vh;
+  display: flex;
+  outline: none;
+}
+
+.keys-dialog > .pane.keys-pane {
+  width: 100%;
+  background: var(--ground-mid);
+  box-shadow:
+    var(--glow),
+    0 24px 80px rgb(0 0 0 / 0.6);
+  animation: keys-drop var(--t-settle) var(--ease);
+}
+
+.keys-pane .pane-content {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.keys-here,
+.keys-rest {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 14px 22px;
+}
+
+.keys-group {
+  min-width: 0;
+}
+
+/* Where you are: a lit edge down the side of each group, the way the cursor row is lit. */
+.keys-here .keys-group {
+  padding: 10px 12px 12px;
+  border-left: 2px solid var(--edge-lit);
+  background: rgb(92 225 255 / 0.05);
+}
+
+.keys-rest {
+  padding-top: 14px;
+  border-top: 1px solid var(--edge-faint);
+}
+
+.keys-rest .keys-group {
+  padding: 0 12px 0 14px;
+}
+
+.keys-title {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0 0 8px;
+  font-family: var(--face-display);
+  font-weight: 600;
+  font-size: var(--fs-title);
+  letter-spacing: var(--track-title);
+  text-transform: uppercase;
+  color: var(--ice);
+}
+
+.keys-group:not([data-lit]) .keys-title {
+  color: var(--text-soft);
+}
+
+.keys-where {
+  font-family: var(--face-body);
+  font-weight: 400;
+  font-size: var(--fs-label);
+  letter-spacing: var(--track-label);
+  text-transform: none;
+  color: var(--muted);
+  text-align: right;
+}
+
+.keys-list {
+  display: grid;
+  grid-template-columns: minmax(0, max-content) minmax(0, 1fr);
+  gap: 7px 14px;
+  margin: 0;
+  font-size: var(--fs-small);
+}
+
+.keys-list dt {
+  max-width: 150px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.keys-list dd {
+  margin: 0;
+  color: var(--text);
+  line-height: 1.5;
+}
+
+.keys-group:not([data-lit]) .keys-list dd {
+  color: var(--text-soft);
+}
+
+.keys-chord {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.keys kbd {
+  display: inline-block;
+  min-width: 20px;
+  padding: 1px 6px;
+  font-family: var(--face-body);
+  font-size: var(--fs-label);
+  letter-spacing: 0.04em;
+  text-align: center;
+  color: var(--signal);
+  border: 1px solid var(--edge);
+  border-bottom-width: 2px;
+  background: rgb(92 225 255 / 0.06);
+}
+
+.keys-group:not([data-lit]) kbd {
+  color: var(--ice);
+  border-color: var(--edge-faint);
+}
+
+.keys-plus,
+.keys-or {
+  font-size: var(--fs-label);
+  color: var(--muted);
+}
+
+.keys-or {
+  padding: 0 2px;
+}
+
+.keys-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+@media (max-width: 760px) {
+  .keys {
+    padding-top: 16px;
+  }
+  .keys-dialog {
+    max-height: calc(100vh - 32px);
+  }
+}
+
+@keyframes keys-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes keys-drop {
+  from {
+    opacity: 0;
+    transform: translateY(-10px) scale(0.985);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .keys,
+  .keys-dialog > .pane.keys-pane {
+    animation: none;
+  }
+}
