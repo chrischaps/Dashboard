@@ -54,6 +54,8 @@ export interface Services {
   sweep?: Partial<SweepDeps>;
   /** #104: where uploads live. Defaults to `<home>/uploads`. */
   uploads?: Uploads;
+  /** #106: filing. Defaults to the repo's file.mjs at its own pace; tests pass a pause of 0. */
+  filing?: RouteDeps['filing'];
 }
 
 export function createApp(config: Config, services: Services = {}): Hono {
@@ -96,6 +98,7 @@ export function createApp(config: Config, services: Services = {}): Hono {
       now: services.sweep?.now,
     },
     uploads: services.uploads ?? new Uploads(join(config.home, 'uploads')),
+    filing: services.filing,
   };
   for (const mount of ROUTES) mount(api, deps);
   app.route('/api', api);
