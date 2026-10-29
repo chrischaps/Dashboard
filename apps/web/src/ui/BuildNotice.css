@@ -1,0 +1,34 @@
+/* #126: the served-build notice. Amber like everything that wants a look, but small and
+   unlit: a stale build is worth knowing, not an alarm. */
+
+.build-notice {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 6px;
+  margin: 0;
+  padding: 4px 10px;
+  font-size: var(--fs-small);
+  color: var(--attention-ink);
+  border: 1px solid var(--attention-edge);
+  border-radius: 2px;
+  background: rgb(255 159 67 / 0.06);
+}
+
+.build-notice-part + .build-notice-part::before {
+  content: '·';
+  margin-right: 6px;
+  color: var(--attention-edge);
+}
+
+.build-notice-mark {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--attention);
+}
+
+.build-notice[data-where='panel'] {
+  display: flex;
+  margin-top: 8px;
+}

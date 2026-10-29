@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, PointerEvent } from 'react';
 import { useSignal } from '../store/signal';
+import { BuildNotice } from '../ui/BuildNotice';
 import { Chip } from '../ui/primitives';
 import { layoutField, pinFor, type Pin, type Rect } from './field/layout';
 import { fieldProjects, PANE_PX, type FieldProject } from './field/model';
@@ -95,6 +96,7 @@ export function Field() {
           // workspace · {projects.length} projects · {counts.open} open · {counts.sessions}{' '}
           sessions
         </span>
+        <BuildNotice where="field" />
         <span className="field-bar-gap" />
         <UsageMeter now={now} />
         <span className="field-stat" data-tone="live">

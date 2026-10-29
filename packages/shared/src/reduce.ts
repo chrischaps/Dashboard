@@ -16,6 +16,7 @@ export const emptySnapshot = (): Snapshot => ({
   skills: {},
   runs: {},
   usage: emptyUsage(),
+  build: null,
   stream: [],
 });
 
@@ -99,6 +100,9 @@ function applyEvent(s: Snapshot, e: SignalEvent): Snapshot {
     // Claude usage (#88)
     case 'usage.reading':
       return { ...s, usage: withReading(s.usage, e.reading) };
+    // The served build (#126)
+    case 'build.checked':
+      return { ...s, build: e.build };
   }
 }
 

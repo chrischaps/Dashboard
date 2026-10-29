@@ -15,6 +15,7 @@ import {
   type PullRequest,
   type PullReview,
   type Run,
+  type ServedBuild,
   type Session,
   type Skill,
   type SignalEvent,
@@ -47,6 +48,8 @@ export class Store {
   private readonly retain: number;
   private readonly now: () => Date;
   private sincePrune = 0;
+  /** The commit this signald runs (#126). Held in memory: it's this process's, not history. */
+  private build: ServedBuild | null = null;
 
   static open(options: StoreOptions): Store {
     if (options.path !== ':memory:') mkdirSync(dirname(options.path), { recursive: true });
@@ -81,6 +84,11 @@ export class Store {
 
   subscribe(listener: (patch: Patch) => void): () => void {
     return this.bus.subscribe(listener);
+  }
+
+  /** The commit this signald runs (#126), without reading the whole snapshot. */
+  servedBuild(): ServedBuild | null {
+    return this.build;
   }
 
   /** The id of the last logged event, 0 if there are none. */
@@ -123,6 +131,7 @@ export class Store {
           ]),
         ),
       },
+      build: this.build,
       stream: this.stmt(
         'SELECT id, at, kind, project_id, ref, summary FROM event ORDER BY id DESC LIMIT ?',
       )
@@ -426,6 +435,10 @@ export class Store {
         this.stmt('DELETE FROM usage_hour WHERE hour < ?').run(usageFloor(latest.observedAt));
         return;
       }
+      // The served build (#126): logged for the Stream, kept only in memory.
+      case 'build.checked':
+        this.build = e.build;
+        return;
     }
   }
 

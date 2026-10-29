@@ -1,3 +1,4 @@
+import { BuildNotice } from '../ui/BuildNotice';
 import type { SkillPanelProps } from './seams';
 
 /**
@@ -9,6 +10,8 @@ export function JsonPanel({ run, skill, result }: SkillPanelProps) {
   return (
     <section className="act-json" aria-label={`Result of ${name}`}>
       <p className="label">raw result · {name} has no panel of its own</p>
+      {/* #126: a missing panel is often a stale build; say so when it is. */}
+      <BuildNotice where="panel" />
       <pre>{result === undefined ? 'no result' : JSON.stringify(result, null, 2)}</pre>
     </section>
   );

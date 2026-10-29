@@ -82,6 +82,7 @@ export function createApp(config: Config, services: Services = {}): Hono {
       version: VERSION,
       mode: config.mode,
       uptimeMs: Date.now() - startedAt,
+      build: store.servedBuild(),
     }),
   );
   const mergePolicy = services.mergePolicy ?? (() => DEFAULT_MERGE_POLICY);
