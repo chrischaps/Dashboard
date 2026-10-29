@@ -106,11 +106,10 @@ else
 fi
 extra=""
 if [ "$accept_issue_branch" = 1 ]; then
-  extra="- **Both claim forms count here.** An \`issue-<n>\` branch on origin, made by \`${claim_hint:-the older claim tool}\`, holds its issue too (with no TTL), and the hook lets the session working on that branch through. \`scripts/issue.sh list\` shows both kinds.
-"
+  extra="**Both claim forms count here.** An \`issue-<n>\` branch on origin, made by \`${claim_hint:-the older claim tool}\`, holds its issue too (with no TTL), and the hook lets the session working on that branch through. \`scripts/issue.sh list\` shows both kinds."
 fi
 section=$(sed -e "s|{{REPO}}|$name|g" -e "s|{{LAND_TEXT}}|$land_text|" "$KIT/claude-md.md")
-section=${section/\{\{EXTRA\}\}/$extra}
+if [ -n "$extra" ]; then section=${section/\{\{EXTRA\}\}/$extra}; else section=$(grep -vxF -- '- {{EXTRA}}' <<<"$section"); fi
 [ -z "$claude_md" ] || { touch CLAUDE.md; SECTION=$section node -e '
 const fs = require("fs");
 const md = fs.readFileSync("CLAUDE.md", "utf8").replace(/\r\n/g, "\n");

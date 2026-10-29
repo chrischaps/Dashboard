@@ -19,6 +19,7 @@ gh pr list --state open --json number,title,body --jq '.[] | "\(.number) \(.titl
 ```
 
 Skip an issue if:
+
 - **it's claimed**: it's in `scripts/issue.sh list`, or an open PR closes it;
 - **it's blocked**: an issue it depends on is still open;
 - **it waits on Chris**: it's labelled `needs-decision`, or its text says it needs his decision. Write up the options as a comment if nobody has, and stop.

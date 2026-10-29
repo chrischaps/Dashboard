@@ -20,13 +20,13 @@ pnpm start   # builds the UI, then signald serves it from apps/web/dist
 
 ## Layout
 
-| Path              | What it is                                                                                                   |
-| ----------------- | ------------------------------------------------------------------------------------------------------------ |
-| `apps/signald`    | The daemon (Node + Hono). `src/app.ts` exports `createApp()`, the one place middleware and routes are added. |
-| `apps/web`        | The UI (React + Vite + TS). `src/router.tsx` lists every route.                                              |
-| `packages/shared` | Types and constants shared by both: the port, `Health`, and (from #3) the event schema.                      |
-| `skills/sweep`    | The Sweep skill (#27), which works today from any Claude session. See below.                                 |
-| `skills/setup-claims` | The claim-before-work rule: the canonical `issue.sh`, its hooks, and the installer every repo vendors from. |
+| Path                  | What it is                                                                                                   |
+| --------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `apps/signald`        | The daemon (Node + Hono). `src/app.ts` exports `createApp()`, the one place middleware and routes are added. |
+| `apps/web`            | The UI (React + Vite + TS). `src/router.tsx` lists every route.                                              |
+| `packages/shared`     | Types and constants shared by both: the port, `Health`, and (from #3) the event schema.                      |
+| `skills/sweep`        | The Sweep skill (#27), which works today from any Claude session. See below.                                 |
+| `skills/setup-claims` | The claim-before-work rule: the canonical `issue.sh`, its hooks, and the installer every repo vendors from.  |
 
 ## Skills
 
