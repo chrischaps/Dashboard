@@ -1,0 +1,292 @@
+/* --- The command bar (#25): one glass box over everything, opened with Ctrl K ---------- */
+
+.cmdbar {
+  position: fixed;
+  inset: 0;
+  /* Over the pulled-forward project (.pf, 50) and the launch slot (.act-launch, 60). */
+  z-index: 70;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding: 12vh 16px 24px;
+  background: rgb(3 6 11 / 0.6);
+  backdrop-filter: blur(2px);
+  animation: cmdbar-fade var(--t-hover) var(--ease);
+}
+
+.cmdbar-dialog {
+  width: min(680px, 100%);
+  max-height: 76vh;
+  display: flex;
+}
+
+.cmdbar-dialog > .pane.cmdbar-pane {
+  width: 100%;
+  background: var(--ground-mid);
+  box-shadow:
+    var(--glow),
+    0 24px 80px rgb(0 0 0 / 0.6);
+  animation: cmdbar-drop var(--t-settle) var(--ease);
+}
+
+.cmdbar-pane .pane-content {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+}
+
+/* The field: a prompt mark, the input, the way out. */
+
+.cmdbar-field {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 2px 10px;
+  border: 1px solid var(--edge);
+  background: rgb(92 225 255 / 0.04);
+  transition:
+    border-color var(--t-hover) var(--ease),
+    box-shadow var(--t-hover) var(--ease);
+}
+
+.cmdbar-field:focus-within {
+  border-color: var(--edge-lit);
+  box-shadow: 0 0 0 1px rgb(92 225 255 / 0.25);
+}
+
+.cmdbar-prompt {
+  font-family: var(--face-display);
+  font-size: 20px;
+  line-height: 1;
+  color: var(--signal);
+}
+
+.cmdbar-input {
+  flex: 1;
+  min-width: 0;
+  padding: 11px 0;
+  font: inherit;
+  font-family: var(--face-body);
+  font-size: 15px;
+  color: var(--bright);
+  caret-color: var(--signal);
+  background: transparent;
+  border: 0;
+  outline: none;
+}
+
+.cmdbar-input::placeholder {
+  color: var(--muted);
+}
+
+.cmdbar-kbd {
+  font-family: var(--face-body);
+  font-size: var(--fs-label);
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
+  color: var(--muted);
+  padding: 2px 6px;
+  border: 1px solid var(--edge-faint);
+}
+
+/* The rows. */
+
+.cmdbar-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-y: auto;
+  min-height: 0;
+  max-height: calc(76vh - 150px);
+  scrollbar-width: thin;
+  scrollbar-color: var(--edge-faint) transparent;
+}
+
+.cmdbar-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  padding: 6px 12px 6px 14px;
+  cursor: pointer;
+  border: 1px solid transparent;
+  transition:
+    background var(--t-hover) var(--ease),
+    border-color var(--t-hover) var(--ease);
+}
+
+/* A section's first row carries its name above it. */
+.cmdbar-row[data-head]::before {
+  content: attr(data-head);
+  position: absolute;
+  top: -1px;
+  right: 12px;
+  font-size: 10px;
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
+  color: var(--muted);
+  opacity: 0.8;
+}
+
+.cmdbar-row[data-head]:not(:first-child) {
+  margin-top: 10px;
+  border-top-color: var(--edge-faint);
+}
+
+/* Focus: the lit edge on the left, the glass brightening, the enter mark. */
+.cmdbar-row[aria-selected='true'] {
+  background: linear-gradient(90deg, rgb(92 225 255 / 0.14), rgb(92 225 255 / 0.03) 70%);
+  border-color: var(--edge);
+  box-shadow: inset 3px 0 0 var(--signal);
+}
+
+.cmdbar-glyph {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  font-size: 13px;
+  color: var(--signal);
+  border: 1px solid var(--edge-faint);
+  background: rgb(92 225 255 / 0.05);
+}
+
+.cmdbar-row[aria-selected='true'] .cmdbar-glyph {
+  border-color: var(--edge-lit);
+  color: var(--ice);
+}
+
+.cmdbar-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cmdbar-label {
+  font-size: var(--fs-body);
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cmdbar-row[aria-selected='true'] .cmdbar-label {
+  color: var(--bright);
+}
+
+.cmdbar-label mark {
+  color: var(--signal);
+  background: none;
+  text-decoration: underline;
+  text-decoration-color: rgb(92 225 255 / 0.5);
+  text-underline-offset: 3px;
+}
+
+.cmdbar-row[aria-selected='true'] .cmdbar-label mark {
+  text-decoration-color: var(--signal);
+}
+
+.cmdbar-hint {
+  font-size: var(--fs-label);
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cmdbar-soon {
+  flex: none;
+  font-size: var(--fs-label);
+  letter-spacing: var(--track-label);
+  color: var(--attention-ink);
+  padding: 2px 6px;
+  border: 1px dashed var(--attention-edge);
+}
+
+.cmdbar-enter {
+  flex: none;
+  font-size: 14px;
+  color: var(--signal);
+}
+
+.cmdbar-empty {
+  padding: 18px 14px;
+  color: var(--muted);
+  font-size: var(--fs-small);
+}
+
+/* The foot: how to move, and how fast it answered. */
+
+.cmdbar-foot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-top: 8px;
+  border-top: 1px solid var(--edge-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.cmdbar-gap {
+  flex: 1;
+}
+
+.cmdbar-foot-soon {
+  color: var(--attention-ink);
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+/* The way in, in the top bar. */
+
+.cmdbar-open {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  font: inherit;
+  font-size: var(--fs-label);
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
+  color: var(--muted);
+  background: var(--glass);
+  border: 1px solid var(--edge-faint);
+  cursor: pointer;
+  transition:
+    color var(--t-hover) var(--ease),
+    border-color var(--t-hover) var(--ease);
+}
+
+.cmdbar-open:hover,
+.cmdbar-open:focus-visible {
+  color: var(--ice);
+  border-color: var(--edge-lit);
+}
+
+.cmdbar-open kbd {
+  font-family: inherit;
+  color: var(--signal);
+}
+
+@keyframes cmdbar-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes cmdbar-drop {
+  from {
+    opacity: 0;
+    transform: translateY(-10px) scale(0.985);
+  }
+}
+
+/* The field's lit edge is the input's focus ring; the global outline would double it. */
+.cmdbar-input:focus-visible {
+  outline: none;
+}

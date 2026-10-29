@@ -6,13 +6,14 @@ import { useLaunchStore } from './launch';
 import { sessionCommands } from './sessions/commands';
 import { SessionActions } from './sessions/SessionActions';
 import { skillCommands } from './skills/commands';
+import { goCommands } from '../command/goCommands';
 
 // Where M4 (Actions) plugs into the UI without tickets touching each other's files (#24).
 // Each wave-2 ticket changes its own lines here and adds its own files:
 //
 //   #22 launch form and runner   `LaunchSlot`, a `launchCommands` line in COMMAND_SOURCES
 //   #23 attach / stop / remove   `SessionActionsSlot`, a `sessionCommands` line
-//   #25 command bar (Ctrl K)     reads `commandsFor()`; registers nothing of its own here
+//   #25 command bar (Ctrl K)     reads `commandsFor()`; its own `goCommands` line (navigation)
 //   #26 skill results as panels  entries in SKILL_PANELS, a `skillRunCommands` line
 //
 // The daemon's half is `apps/signald/src/routes/index.ts` (the M4 route lines) and
@@ -52,6 +53,8 @@ export type CommandSource = (ctx: CommandContext) => Command[];
 export const COMMAND_SOURCES: CommandSource[] = [
   /** #24: one command per docked skill; it opens the launch slot with that skill. */
   skillCommands,
+  /** #25: going places (the Field, projects, tabs, issues) and each Issue focus action. */
+  goCommands,
   // #22 adds: launchCommands (launch an agent on an issue, on the selection)
   /** #23: Attach, Open in desktop, Stop and Remove for each background session here. */
   sessionCommands,
