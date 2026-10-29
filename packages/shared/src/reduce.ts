@@ -1,6 +1,6 @@
 import { RUN_WINDOW } from './actions.ts';
 import { STREAM_WINDOW, type Patch, type SignalEvent, type Snapshot } from './events.ts';
-import { issueKey } from './model.ts';
+import { issueKey, pullKey } from './model.ts';
 
 export const emptySnapshot = (): Snapshot => ({
   cursor: 0,
@@ -11,6 +11,7 @@ export const emptySnapshot = (): Snapshot => ({
   notes: {},
   git: {},
   ci: {},
+  pulls: {},
   skills: {},
   runs: {},
   stream: [],
@@ -69,6 +70,14 @@ function applyEvent(s: Snapshot, e: SignalEvent): Snapshot {
     // GitHub (#7)
     case 'ci.runs':
       return { ...s, ci: { ...s.ci, [e.projectId]: e.runs } };
+    // Pull requests (#77)
+    case 'pr.opened':
+    case 'pr.checks':
+    case 'pr.merged':
+    case 'pr.updated':
+      return { ...s, pulls: { ...s.pulls, [pullKey(e.pr.projectId, e.pr.n)]: e.pr } };
+    case 'pr.removed':
+      return { ...s, pulls: without(s.pulls, pullKey(e.projectId, e.n)) };
     // Vault (#18)
     case 'notes.synced': {
       const notes = { ...s.notes };

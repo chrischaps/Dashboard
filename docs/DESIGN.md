@@ -158,13 +158,23 @@ All of these were verified on Chris's machine on 2026-10-28.
 |---|---|---|---|
 | Project registry | Scan the roots (`~/dev/*`) for git repos. A project is identified by its `origin` remote's `owner/repo` (`chrischaps/soba`), or by its folder name if it has no remote. `git worktree list --porcelain` groups worktrees under their main repo. The config adds names (`Modular` → **Soba**), hides some repos, and declares links (see *Several machines* below) | On start, when a root or a repo's `.git/worktrees` changes, and every 60 s | 18 repos; 29 Capitol and 3 Soba worktrees today (the count changes hourly). On #4's run: 20 repos (18 shown), 37–38 worktrees |
 | Git | `git log --since`, `rev-list --count`, `status --porcelain`, `branch -r --contains` | Watch `.git/HEAD` and `refs`; recount every 10 min | Commit cadence per week feeds sparklines |
-| GitHub issues and CI | `gh api graphql`, one batched query per repo (issues + labels + recent runs) | 60 s for active repos, 15 min for quiet ones; ETag | Uses `gh` keyring auth |
+| GitHub issues, CI and PRs | `gh api graphql`, one batched query per repo (issues + labels + recent runs + pull requests) | 60 s for active repos, 15 min for quiet ones; ETag | Uses `gh` keyring auth. **Cost, measured 2026-10-29** on Dashboard, TheCapitol and Soba: 2 points per query before PRs, **3 with them** (`rateLimit { cost }`); 50 open + 30 merged PRs would cost 4. 18 repos polled every minute at most is ≤ 3,240 of the 5,000 hourly points, and quiet repos poll far less. See *Pull requests* below |
 | Claims | `git ls-remote origin 'refs/heads/claim/*'`; the claim's age comes from `gh api repos/:r/commits/claim/issue-N` | 30 s for repos with claims | A claim can vanish at any moment. Treat 422 as "released" |
 | Sessions | `claude agents --json` → `{pid, cwd, kind, sessionId, name, status}`; memory from the process table | 5 s | Map to a project by `cwd`, and to an issue by `#N` in `name` |
 | Transcripts | `~/.claude/projects/<slug>/*.jsonl` | Lazy, on drill-down | Only metadata and the last message, never whole transcripts in the UI |
 | Vault | `~/OneDrive/Documents/Claude's Vault/*.md`; frontmatter, title, date from the filename, `[[wiki links]]`, `#N` and `(#N)` mentions | fs watch | About 170 notes are cloud-only (OneDrive `O` attribute) and reading them fails. On #18's run: 852 notes, 0 cloud-only; one PowerShell call reads every file's attributes in about 140 ms without opening any |
 | Skills | `~/.claude/skills/*/SKILL.md`, `<repo>/.claude/skills/*/SKILL.md`, enabled plugins from `~/.claude/plugins/installed_plugins.json` | On start and on fs change | The `dashboard:` frontmatter block (§8) turns a skill into a button |
 | Disk | Worker walks the configured roots and caches sizes for 1 h | On demand from Sweep | See §9 |
+
+### Pull requests (#77)
+
+- **Which:** the 30 most recently updated open PRs, and the 20 most recently updated merged ones, cut to those merged since local midnight. A PR closed without merging, or merged before today, leaves the list. One that falls off a full page of 30 open isn't dropped.
+- **Per PR:** number, title, url, head branch and head SHA, base, draft, `mergeable` and `mergeStateStatus`, the head commit's `statusCheckRollup` state, additions/deletions/changed files, comment count, `updatedAt`, `mergedAt`, and the issues it closes. `reviewDecision` isn't fetched: every PR is opened by the same GitHub user who reviews it, so it is always empty.
+- **Its issue:** the first issue in the same repo that `closingIssuesReferences` names, else the `issue-<n>` in its branch name (`issue-582`, `claude/issue-77-6d7c41`).
+- **Its session:** worked out when asked, not stored (`pullSession` in `@signal/shared`): a session in the PR's project with the issue's `#N` in its name, else one running in a worktree on the PR's branch.
+- **Its presentation:** the claude.ai Artifact link in its body, preferring the line that says "presentation" (`presentationIn` in `@signal/shared/presentations.ts`).
+- **Stream:** `pr.opened` (a PR first seen, opened today), `pr.checks` (its checks settled: pending before, or a new head commit), `pr.merged`. Other changes are `pr.updated`, which the Stream leaves out, and `pr.removed`.
+- **Checked against `gh pr list`** on 2026-10-29 at 08:58 CDT (`pnpm --filter @signal/signald github chrischaps/dashboard chrischaps/thecapitol`): Dashboard open #76 and merged today #75, TheCapitol open #593–595 and merged today #588, #589, #591, #592. Both matched.
 
 ### Several machines
 
@@ -196,6 +206,9 @@ note(path, title, date, project_id?, cloud_only, mtime)          + note_fts(titl
 note_link(note_path, kind: direct|keyword|wiki, target: issue|note|project, ref)
 skill(id, name, scope: global|repo|plugin, project_id?, path, description, dashboard_json?)
 run(id, kind: agent|skill|action, args_json, status, started_at, ended_at, session_id?, result_json?)
+pull_request(project_id, n, title, url, state: open|merged, is_draft, head_ref, head_sha, base_ref,
+             mergeable, merge_state, checks?, additions, deletions, changed_files, comments,
+             closes[], issue_n?, presentation?, created_at, updated_at, merged_at?)
 event(id, at, kind, project_id?, ref, summary)                   -- feeds the Stream
 ```
 

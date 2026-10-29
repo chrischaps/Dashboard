@@ -4,6 +4,7 @@ import type {
   Issue,
   Note,
   Project,
+  PullRequest,
   Session,
   StreamEntry,
   Worktree,
@@ -32,6 +33,15 @@ export type SignalEvent =
   | { kind: 'git.removed'; projectId: string }
   // GitHub (#7): a project's latest CI runs, replacing the ones it had.
   | { kind: 'ci.runs'; projectId: string; runs: CiRun[] }
+  // Pull requests (#77). Each of the first four carries the PR, whole, and stores it; the kind
+  // says what the Stream should make of it. `pr.updated` is any other change (a new commit, a
+  // title, mergeability worked out), which the Stream leaves out. `pr.removed` is a PR closed
+  // without merging, or one merged before today.
+  | { kind: 'pr.opened'; pr: PullRequest }
+  | { kind: 'pr.checks'; pr: PullRequest }
+  | { kind: 'pr.merged'; pr: PullRequest }
+  | { kind: 'pr.updated'; pr: PullRequest }
+  | { kind: 'pr.removed'; projectId: string; n: number }
   // Vault (#18): notes that changed without being new (edited, renamed, re-assigned to a project,
   // gone cloud-only) and notes that are gone, in one batch. A first index of the whole Vault
   // lands as one of these too, so the Stream isn't flooded; `note.added` is for notes that
@@ -62,6 +72,8 @@ export interface Snapshot {
   git: Record<string, GitState>;
   /** Each project's latest CI runs, newest first, keyed by project id (#7). */
   ci: Record<string, CiRun[]>;
+  /** Open PRs and PRs merged since local midnight, keyed by `pullKey` (#77). */
+  pulls: Record<string, PullRequest>;
   /** Every skill the registry found, keyed by `Skill.id` (#24). */
   skills: Record<string, Skill>;
   /** The newest `RUN_WINDOW` runs, keyed by `Run.id` (#24). */

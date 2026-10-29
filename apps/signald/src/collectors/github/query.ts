@@ -1,4 +1,5 @@
-import type { CiRun, CiStatus, Issue } from '@signal/shared';
+import type { ChecksState, CiRun, CiStatus, Issue, Mergeable, PullRequest } from '@signal/shared';
+import { branchIssue, presentationIn } from '@signal/shared';
 
 /** GitHub Actions' app id: its check suites are the ones with workflow runs. */
 const ACTIONS_APP_ID = 15368;
@@ -8,7 +9,14 @@ const ACTIONS_APP_ID = 15368;
  * recently (for Landed today), and the GitHub Actions check suites on the default branch's
  * newest commits, which is where GraphQL keeps workflow runs (it has no list of runs of its
  * own). A scheduled run sits on whatever commit was newest when it ran, so the history reaches
- * back 60 commits; on TheCapitol that's what finds the nightly CI. It costs 1 point.
+ * back 60 commits; on TheCapitol that's what finds the nightly CI.
+ *
+ * Pull requests (#77): the 30 most recently updated open ones, and the 20 most recently updated
+ * merged ones, which the collector cuts to those merged since local midnight (GraphQL can't
+ * filter PRs by date). Each brings its head commit's check rollup and the issues it closes.
+ *
+ * It costs 3 points (measured 2026-10-29 on Dashboard, TheCapitol and Soba; 2 before PRs).
+ * Points follow the page sizes, not the PRs a repo has: 50 open and 30 merged cost 4.
  */
 export const REPO_QUERY = `
 query ($owner: String!, $name: String!, $since: DateTime!) {
@@ -20,6 +28,15 @@ query ($owner: String!, $name: String!, $since: DateTime!) {
     closed: issues(states: CLOSED, first: 50, filterBy: {since: $since},
                    orderBy: {field: UPDATED_AT, direction: DESC}) {
       nodes { ...Fields closedAt }
+    }
+    openPulls: pullRequests(states: OPEN, first: 30,
+                            orderBy: {field: UPDATED_AT, direction: DESC}) {
+      totalCount
+      nodes { ...Pull }
+    }
+    mergedPulls: pullRequests(states: MERGED, first: 20,
+                              orderBy: {field: UPDATED_AT, direction: DESC}) {
+      nodes { ...Pull }
     }
     defaultBranchRef {
       target {
@@ -40,7 +57,8 @@ query ($owner: String!, $name: String!, $since: DateTime!) {
     }
   }
 }
-${fragments()}`;
+${fragments()}
+${pullFragment()}`;
 
 /** The rest of the open issues, for a repo with more than 100. Rarely needed. */
 export const OPEN_PAGE_QUERY = `
@@ -54,6 +72,17 @@ query ($owner: String!, $name: String!, $after: String!) {
   }
 }
 ${fragments()}`;
+
+function pullFragment(): string {
+  return `
+fragment Pull on PullRequest {
+  number title url body isDraft headRefName headRefOid baseRefName mergeable mergeStateStatus
+  additions deletions changedFiles createdAt updatedAt mergedAt
+  comments { totalCount }
+  commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+  closingIssuesReferences(first: 5) { nodes { number repository { nameWithOwner } } }
+}`;
+}
 
 function fragments(): string {
   return `
@@ -93,9 +122,35 @@ interface SuiteNode {
   } | null;
 }
 
+export interface PullNode {
+  number: number;
+  title: string;
+  url: string;
+  body: string | null;
+  isDraft: boolean;
+  headRefName: string;
+  headRefOid: string;
+  baseRefName: string;
+  mergeable: string;
+  mergeStateStatus: string;
+  additions: number;
+  deletions: number;
+  changedFiles: number;
+  createdAt: string;
+  updatedAt: string;
+  mergedAt: string | null;
+  comments: { totalCount: number };
+  commits: { nodes: { commit: { statusCheckRollup: { state: string } | null } }[] };
+  closingIssuesReferences: {
+    nodes: { number: number; repository: { nameWithOwner: string } }[];
+  } | null;
+}
+
 export interface RepoData {
   open: IssuePage;
   closed?: { nodes: IssueNode[] };
+  openPulls?: { totalCount: number; nodes: PullNode[] };
+  mergedPulls?: { nodes: PullNode[] };
   defaultBranchRef?: {
     target: {
       history?: { nodes: { oid: string; checkSuites: { nodes: SuiteNode[] } }[] };
@@ -124,6 +179,41 @@ export function toIssue(projectId: string, node: IssueNode, state: Issue['state'
     claimedBy: null,
     claimedAt: null,
     ...(state === 'closed' && node.closedAt ? { closedAt: node.closedAt } : {}),
+  };
+}
+
+/**
+ * A PR as GitHub reports it. Its issue is the first one it closes in its own repo, else the
+ * `issue-<n>` its branch is named for.
+ */
+export function toPullRequest(projectId: string, node: PullNode): PullRequest {
+  const closes = (node.closingIssuesReferences?.nodes ?? [])
+    .filter((i) => i.repository.nameWithOwner.toLowerCase() === projectId.toLowerCase())
+    .map((i) => i.number);
+  const rollup = node.commits.nodes[0]?.commit.statusCheckRollup?.state;
+  return {
+    projectId,
+    n: node.number,
+    title: node.title,
+    url: node.url,
+    state: node.mergedAt ? 'merged' : 'open',
+    isDraft: node.isDraft,
+    headRef: node.headRefName,
+    headSha: node.headRefOid,
+    baseRef: node.baseRefName,
+    mergeable: (node.mergeable?.toLowerCase() ?? 'unknown') as Mergeable,
+    mergeState: node.mergeStateStatus?.toLowerCase() ?? 'unknown',
+    checks: rollup ? (rollup.toLowerCase() as ChecksState) : null,
+    additions: node.additions,
+    deletions: node.deletions,
+    changedFiles: node.changedFiles,
+    comments: node.comments.totalCount,
+    closes,
+    issueN: closes[0] ?? branchIssue(node.headRefName),
+    presentation: presentationIn(node.body),
+    createdAt: node.createdAt,
+    updatedAt: node.updatedAt,
+    mergedAt: node.mergedAt,
   };
 }
 

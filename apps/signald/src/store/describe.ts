@@ -1,4 +1,4 @@
-import type { SignalEvent } from '@signal/shared';
+import type { PullRequest, SignalEvent } from '@signal/shared';
 
 export interface Description {
   projectId: string | null;
@@ -71,6 +71,21 @@ export function describe(e: SignalEvent): Description {
           : 'no CI runs',
       };
     }
+    // Pull requests (#77). The Stream shows the first three (apps/web streamRows.ts).
+    case 'pr.opened':
+      return pull(e.pr, `PR #${e.pr.n} opened · ${e.pr.title}`);
+    case 'pr.checks':
+      return pull(e.pr, `PR #${e.pr.n} checks · ${e.pr.checks ?? 'none'}`);
+    case 'pr.merged':
+      return pull(e.pr, `PR #${e.pr.n} merged · ${e.pr.title}`);
+    case 'pr.updated':
+      return pull(e.pr, `PR #${e.pr.n} ${e.pr.title} · ${e.pr.isDraft ? 'draft' : e.pr.state}`);
+    case 'pr.removed':
+      return {
+        projectId: e.projectId,
+        ref: `${e.projectId}#${e.n}`,
+        summary: `PR #${e.n} is off the list`,
+      };
     // Vault (#18)
     case 'notes.synced': {
       const parts = [`${e.upserted.length} indexed`];
@@ -90,3 +105,10 @@ export function describe(e: SignalEvent): Description {
     }
   }
 }
+
+/** A PR's row hangs on its key, like its issue's, so the Stream can thread it. */
+const pull = (pr: PullRequest, summary: string): Description => ({
+  projectId: pr.projectId,
+  ref: `${pr.projectId}#${pr.n}`,
+  summary,
+});

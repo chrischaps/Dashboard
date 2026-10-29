@@ -52,7 +52,7 @@ describe('claude.ts', () => {
 describe('runs.ts and migration 6', () => {
   it('is at schema 6 with the M4 run columns, and checks the target', () => {
     const store = Store.open({ path: ':memory:' });
-    expect(SCHEMA_VERSION).toBe(6);
+    expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(6);
     const cols = (store.db.pragma('table_info(run)') as { name: string }[]).map((c) => c.name);
     expect(cols).toEqual(
       expect.arrayContaining(['target', 'url', 'project_id', 'issue_n', 'skill_id']),

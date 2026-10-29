@@ -5,12 +5,14 @@ import {
   RUN_WINDOW,
   STREAM_WINDOW,
   issueKey,
+  pullKey,
   type GitState,
   type CiRun,
   type Issue,
   type Note,
   type Patch,
   type Project,
+  type PullRequest,
   type Run,
   type Session,
   type Skill,
@@ -97,6 +99,9 @@ export class Store {
       ci: groupBy(
         this.all('SELECT * FROM ci_run ORDER BY created_at DESC, id DESC').map(toCiRun),
         (r) => r.projectId,
+      ),
+      pulls: keyBy(this.all('SELECT * FROM pull_request').map(toPullRequest), (p) =>
+        pullKey(p.projectId, p.n),
       ),
       skills: keyBy(this.all('SELECT * FROM skill').map(toSkill), (s) => s.id),
       runs: keyBy(
@@ -347,6 +352,46 @@ export class Store {
           );
         return;
       }
+      // Pull requests (#77)
+      case 'pr.opened':
+      case 'pr.checks':
+      case 'pr.merged':
+      case 'pr.updated': {
+        const p = e.pr;
+        this.stmt(
+          `INSERT OR REPLACE INTO pull_request (project_id, n, title, url, state, is_draft,
+             head_ref, head_sha, base_ref, mergeable, merge_state, checks, additions, deletions,
+             changed_files, comments, closes, issue_n, presentation, created_at, updated_at,
+             merged_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).run(
+          p.projectId,
+          p.n,
+          p.title,
+          p.url,
+          p.state,
+          +p.isDraft,
+          p.headRef,
+          p.headSha,
+          p.baseRef,
+          p.mergeable,
+          p.mergeState,
+          p.checks,
+          p.additions,
+          p.deletions,
+          p.changedFiles,
+          p.comments,
+          json(p.closes),
+          p.issueN,
+          p.presentation,
+          p.createdAt,
+          p.updatedAt,
+          p.mergedAt,
+        );
+        return;
+      }
+      case 'pr.removed':
+        this.stmt('DELETE FROM pull_request WHERE project_id = ? AND n = ?').run(e.projectId, e.n);
+        return;
     }
   }
 
@@ -434,6 +479,31 @@ const toCiRun = (r: Row): CiRun => ({
   url: str(r.url),
   createdAt: str(r.created_at),
   updatedAt: str(r.updated_at),
+});
+
+const toPullRequest = (r: Row): PullRequest => ({
+  projectId: str(r.project_id),
+  n: r.n as number,
+  title: str(r.title),
+  url: str(r.url),
+  state: r.state as PullRequest['state'],
+  isDraft: r.is_draft === 1,
+  headRef: str(r.head_ref),
+  headSha: str(r.head_sha),
+  baseRef: str(r.base_ref),
+  mergeable: r.mergeable as PullRequest['mergeable'],
+  mergeState: str(r.merge_state),
+  checks: strOrNull(r.checks) as PullRequest['checks'],
+  additions: r.additions as number,
+  deletions: r.deletions as number,
+  changedFiles: r.changed_files as number,
+  comments: r.comments as number,
+  closes: JSON.parse(str(r.closes)) as number[],
+  issueN: numOrNull(r.issue_n),
+  presentation: strOrNull(r.presentation),
+  createdAt: str(r.created_at),
+  updatedAt: str(r.updated_at),
+  mergedAt: strOrNull(r.merged_at),
 });
 
 const toSession = (r: Row): Session => ({

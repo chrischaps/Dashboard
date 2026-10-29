@@ -201,6 +201,36 @@ export const MIGRATIONS: readonly string[] = [
 
   ALTER TABLE skill ADD COLUMN problem TEXT;
   `,
+
+  // Migration 7 (#77, the PR collector): open PRs and those merged since local midnight. A row
+  // goes when its PR closes unmerged or its merge day is over. closes is a JSON array of numbers.
+  /* 7 */ `
+  CREATE TABLE pull_request (
+    project_id     TEXT NOT NULL,
+    n              INTEGER NOT NULL,
+    title          TEXT NOT NULL,
+    url            TEXT NOT NULL,
+    state          TEXT NOT NULL CHECK (state IN ('open', 'merged')),
+    is_draft       INTEGER NOT NULL,
+    head_ref       TEXT NOT NULL,
+    head_sha       TEXT NOT NULL,
+    base_ref       TEXT NOT NULL,
+    mergeable      TEXT NOT NULL,
+    merge_state    TEXT NOT NULL,
+    checks         TEXT,
+    additions      INTEGER NOT NULL,
+    deletions      INTEGER NOT NULL,
+    changed_files  INTEGER NOT NULL,
+    comments       INTEGER NOT NULL,
+    closes         TEXT NOT NULL DEFAULT '[]',
+    issue_n        INTEGER,
+    presentation   TEXT,
+    created_at     TEXT NOT NULL,
+    updated_at     TEXT NOT NULL,
+    merged_at      TEXT,
+    PRIMARY KEY (project_id, n)
+  );
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;
