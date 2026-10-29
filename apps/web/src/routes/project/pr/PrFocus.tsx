@@ -553,7 +553,9 @@ function FileList({
             data-folded={!f.shown || undefined}
           >
             <button type="button" onClick={() => onPick(i)} title={f.file.path}>
-              <span className="prfiles-path">{f.file.path}</span>
+              <span className="prfiles-path">
+                <bdi>{f.file.path}</bdi>
+              </span>
               <span className="prfiles-n prdiff-add">+{a}</span>
               <span className="prfiles-n prdiff-del">−{d}</span>
               <span className="prfiles-bar" aria-hidden="true">

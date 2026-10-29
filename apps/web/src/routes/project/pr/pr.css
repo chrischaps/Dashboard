@@ -314,8 +314,13 @@
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+  /* Cut from the left, so a long path keeps its file name. */
   direction: rtl;
   text-align: left;
+}
+/* …while the path itself reads left to right: `.claude/x` keeps its dot in front. */
+.prfiles-path bdi {
+  direction: ltr;
 }
 .prfiles-n {
   font-variant-numeric: tabular-nums;
