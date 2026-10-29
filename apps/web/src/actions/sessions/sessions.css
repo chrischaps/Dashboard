@@ -1,0 +1,148 @@
+/* --- Session control (#23): the last cell of a Sessions row ---------------------------- */
+
+.ses-act {
+  position: relative;
+  display: grid;
+  gap: 6px;
+  justify-items: end;
+}
+
+.ses-verbs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+/* Small glass keys: the row is a table, so these stay quiet until hovered. */
+.ses-verb {
+  min-height: 28px;
+  padding: 3px 9px;
+  font: inherit;
+  font-family: var(--face-display);
+  font-size: var(--fs-label);
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  color: var(--text-soft);
+  background: var(--glass);
+  border: 1px solid var(--edge-faint);
+  cursor: pointer;
+  transition:
+    border-color var(--t-hover) var(--ease),
+    box-shadow var(--t-hover) var(--ease),
+    color var(--t-hover) var(--ease);
+}
+
+.ses-verb:hover,
+.ses-verb:focus-visible,
+.ses-verb[data-on] {
+  color: var(--ice);
+  border-color: var(--edge-lit);
+  box-shadow: var(--glow);
+}
+
+.ses-verb:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* The two that end something take the attention colour when lit. */
+.ses-verb[data-verb='stop']:hover,
+.ses-verb[data-verb='stop'][data-on],
+.ses-verb[data-verb='remove']:hover,
+.ses-verb[data-verb='remove'][data-on] {
+  color: var(--attention);
+  border-color: var(--attention);
+  box-shadow: 0 0 24px rgb(255 159 67 / 0.2);
+}
+
+.ses-verb:disabled {
+  cursor: progress;
+  opacity: 0.55;
+  box-shadow: none;
+}
+
+/* The confirmation opens under the keys, in the row, over what follows. */
+.ses-confirm {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 5;
+  width: min(380px, 80vw);
+  padding: 12px 14px;
+  box-sizing: border-box;
+  text-align: left;
+  white-space: normal;
+  color: var(--text);
+  background: rgb(8 18 28 / 0.94);
+  backdrop-filter: blur(14px);
+  border: 1px solid var(--edge);
+  border-left: 3px solid var(--edge-lit);
+  box-shadow: var(--glow);
+}
+
+.ses-confirm[data-tone='deletes'] {
+  border-left-color: var(--attention);
+}
+
+.ses-confirm-q {
+  margin: 0 0 8px;
+  font-family: var(--face-display);
+  font-size: var(--fs-title);
+  letter-spacing: 0.04em;
+}
+
+.ses-confirm-lines {
+  display: grid;
+  gap: 4px;
+  margin: 0 0 8px;
+  padding-left: 16px;
+  font-size: var(--fs-small);
+  color: var(--text-soft);
+}
+
+.ses-confirm-path {
+  margin: 0 0 10px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+
+.ses-confirm-do {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ses-confirm-do .button {
+  min-height: 36px;
+  padding: 8px 14px;
+}
+
+.ses-outcome {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  max-width: 340px;
+  margin: 0;
+  font-size: var(--fs-label);
+  white-space: pre-line;
+  text-align: right;
+  color: var(--text-soft);
+}
+
+.ses-outcome[data-tone='kept'],
+.ses-outcome[data-tone='error'] {
+  color: var(--attention);
+}
+
+.ses-note {
+  color: var(--muted);
+  cursor: help;
+  white-space: nowrap;
+}

@@ -1,0 +1,521 @@
+import { randomBytes } from 'node:crypto';
+import { readFile, writeFile } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
+import { join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  LAUNCH_MODELS,
+  LAUNCH_MODES,
+  type LaunchAnswer,
+  type LaunchBody,
+  type LaunchOutcome,
+  type LaunchTargetInfo,
+  type Project,
+  type Run,
+  type RunTarget,
+  type Skill,
+  type Snapshot,
+  sessionGroups,
+  sessionName,
+} from '@signal/shared';
+import { run as spawnRun, type RunResult } from '../run.js';
+import { slashPrompt, type Claude } from './claude.js';
+import type { Runs } from './runs.js';
+
+/**
+ * Launching agents (#22, DESIGN.md §8), on what #21 measured (`docs/spikes/claude-bg.md`):
+ *
+ *   worktree / checkout  `claude --bg -n "#N title" --model m --permission-mode p [--worktree w]
+ *                        prompt`, cwd the project's checkout. stdout says `backgrounded · <8 hex>
+ *                        · <name>`; the full session id comes from `claude agents --json --all`,
+ *                        which lists it within ~0.2 s (a cold start: up to ~4 s).
+ *   cloud                `claude --cloud` needs a TTY and prints no JSON, so it runs in a Windows
+ *                        Terminal tab with `--debug-file`, and the session id is read from that
+ *                        log. The run keeps its claude.ai link; progress shows through claims.
+ *   laptop               the same `--bg` over `ssh <host>`, offered only when `config.local.json`
+ *                        names a host. #21 couldn't test it (no SSH to the laptop yet).
+ *
+ * Everything is an argument array; nothing goes through a local shell. A refusal (exit 1,
+ * "Workspace not trusted…") is reported exactly as claude said it, and nothing tries to get
+ * round it.
+ */
+
+// --- What claude prints (none of it is a documented contract, so it's read here only) -------
+
+/**
+ * claude colours its output when it thinks a terminal is there (signald inherits `TERM`), so
+ * the id arrives as `\x1b[36m68b2a81a\x1b[39m`. Everything claude prints is read through this.
+ */
+// eslint-disable-next-line no-control-regex
+export const plain = (text: string): string => text.replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, '');
+
+/** `backgrounded · 84ee74f4 · #21 spike probe A` (the dots are U+00B7), colours and all. */
+export function parseBackgrounded(stdout: string): { shortId: string; name: string } | null {
+  const m = /^backgrounded \u00b7 ([0-9a-f]{8}) \u00b7 (.*)$/m.exec(plain(stdout));
+  return m ? { shortId: m[1]!, name: m[2]!.trim() } : null;
+}
+
+/**
+ * The `claude agents --json --all` row whose 8-hex `id` is this one: its uuid, its folder, and
+ * its pid once its process is up (a just-launched row has none for a moment).
+ */
+export function findAgent(
+  stdout: string,
+  shortId: string,
+): { sessionId: string; cwd: string | null; pid: number | null } | null {
+  let rows: unknown;
+  try {
+    rows = JSON.parse(stdout);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(rows)) return null;
+  for (const r of rows as Record<string, unknown>[]) {
+    if (!r || typeof r !== 'object') continue;
+    const sessionId = typeof r.sessionId === 'string' ? r.sessionId : null;
+    if (sessionId && (r.id === shortId || sessionId.startsWith(`${shortId}-`)))
+      return {
+        sessionId,
+        cwd: typeof r.cwd === 'string' ? r.cwd : null,
+        pid: typeof r.pid === 'number' ? r.pid : null,
+      };
+  }
+  return null;
+}
+
+/** The line `--debug-file` gets once a cloud session exists (#21 §6). */
+export function parseCloudSession(log: string): string | null {
+  return /Successfully created remote session: (session_\w+)/.exec(log)?.[1] ?? null;
+}
+
+export const cloudUrl = (sessionId: string): string => `https://claude.ai/code/${sessionId}`;
+
+// --- What Signal says to claude --------------------------------------------------------------
+
+export interface Planned {
+  /** The issues this session is for, in pick order. */
+  issues: number[];
+  name: string;
+  prompt: string;
+  /** `--worktree`'s name, for the worktree target. */
+  worktree: string | null;
+}
+
+/**
+ * One session per issue, or one for them all; a skill with no issue is one session too.
+ * The name keeps the `#N` convention (DESIGN.md §8), which is how the Board and the claims tie
+ * a session to its issue.
+ */
+export function plan(
+  body: LaunchBody,
+  project: Project,
+  titles: Map<number, string>,
+  skill: Skill | null,
+  suffix: () => string = () => randomBytes(2).toString('hex'),
+): Planned[] {
+  return sessionGroups(body.issues, body.perIssue).map((issues) => ({
+    issues,
+    name: sessionName(issues, titles, skill?.name ?? null),
+    prompt: launchPrompt(body, project, issues, titles, skill),
+    worktree: body.target === 'worktree' ? worktreeName(issues, skill, suffix()) : null,
+  }));
+}
+
+/** `signal-557-ab12`: a folder and a branch (`worktree-signal-557-ab12`), so plain characters. */
+export function worktreeName(issues: readonly number[], skill: Skill | null, suffix: string) {
+  const what =
+    issues.length > 0
+      ? issues.slice(0, 3).join('-')
+      : (skill?.name.replace(/[^a-z0-9]+/gi, '-').toLowerCase() ?? 'agent');
+  return `signal-${what}-${suffix}`.replace(/-+/g, '-');
+}
+
+const PRESENT_ON =
+  "When you're done, write a Vault note and make a presentation of the change, as CLAUDE.md asks.";
+const PRESENT_OFF = 'Skip the Vault note and the presentation this time.';
+
+/**
+ * The prompt, one argv entry. With a skill it is `/<skill> <N…> <brief>` (#22's spec), the
+ * skill's own instructions doing the rest; without one it names the issues and the brief.
+ */
+export function launchPrompt(
+  body: Pick<LaunchBody, 'brief' | 'present'>,
+  project: Pick<Project, 'id'>,
+  issues: readonly number[],
+  titles: Map<number, string>,
+  skill: Skill | null,
+): string {
+  const brief = body.brief.trim();
+  const present = body.present ? PRESENT_ON : PRESENT_OFF;
+  if (skill) return slashPrompt(skill.name, [issues.join(' '), brief, present].join(' '));
+  const lines = issues.map((n) => {
+    const title = titles.get(n);
+    return `Issue #${n} in ${project.id}${title ? `: ${title}` : ''} (gh issue view ${n}).`;
+  });
+  lines.push(
+    brief ||
+      (issues.length > 0
+        ? 'Work on it, and open a pull request that closes it.'
+        : 'Ask what to work on.'),
+  );
+  lines.push(present);
+  return lines.join('\n');
+}
+
+export function bgArgs(
+  p: Pick<Planned, 'name' | 'prompt' | 'worktree'>,
+  body: Pick<LaunchBody, 'model' | 'mode'>,
+): string[] {
+  return [
+    '--bg',
+    '-n',
+    p.name,
+    '--model',
+    body.model,
+    '--permission-mode',
+    body.mode,
+    ...(p.worktree ? ['--worktree', p.worktree] : []),
+    p.prompt,
+  ];
+}
+
+/**
+ * ssh joins its remote arguments with spaces and hands them to the laptop's shell, so each one
+ * is quoted for a POSIX shell there ('…', with ' as '\''). Assumes bash or zsh on the laptop
+ * (macOS, or Git Bash as the OpenSSH default shell on Windows); #21 couldn't check which.
+ */
+export const posixQuote = (arg: string): string => `'${arg.replaceAll("'", `'\\''`)}'`;
+
+export function sshArgs(host: string, dir: string, args: readonly string[]): string[] {
+  return [host, ['cd', posixQuote(dir), '&&', 'claude', ...args.map(posixQuote)].join(' ')];
+}
+
+/** The laptop's copy of a project, by the same path under its home folder (`~/dev/x`). */
+export function laptopDir(projectPath: string, home = homedir()): string | null {
+  const rel = relative(home, projectPath);
+  if (!rel || rel.startsWith('..') || /^[a-z]:/i.test(rel)) return null;
+  return `~/${rel.replaceAll('\\', '/')}`;
+}
+
+/**
+ * A tab title Windows Terminal will carry: it reads `;` as "next command", drops `"`, and a
+ * newline loses the tab, so those go (measured 2026-10-28).
+ */
+export const wtTitle = (title: string): string =>
+  title
+    .replace(/[;"\r\n]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim() || 'claude --cloud';
+
+/** `cloud-tab.mjs`, which the tab runs with node: it starts `claude --cloud` from a prompt file. */
+export const CLOUD_TAB = fileURLToPath(new URL('./cloud-tab.mjs', import.meta.url));
+
+/**
+ * The tab a cloud launch opens. Only plain paths go through Windows Terminal's command line
+ * (it mangles anything else); the prompt goes through a file.
+ */
+export function cloudTerminalArgs(
+  title: string,
+  cwd: string,
+  promptFile: string,
+  debugFile: string,
+  node = process.execPath,
+): string[] {
+  return [
+    '-w',
+    'new',
+    'new-tab',
+    '--title',
+    wtTitle(title),
+    '-d',
+    cwd,
+    node,
+    CLOUD_TAB,
+    promptFile,
+    debugFile,
+  ];
+}
+
+// --- Targets ---------------------------------------------------------------------------------
+
+/** What #21 marked as working, and the laptop only once a host is configured. */
+export function targetsFor(laptop: string | null): LaunchTargetInfo[] {
+  const targets: LaunchTargetInfo[] = [
+    {
+      target: 'worktree',
+      label: 'a new worktree',
+      note: 'claude --bg --worktree: its own folder and branch, beside the checkout',
+    },
+    {
+      target: 'checkout',
+      label: 'this checkout',
+      note: 'claude --bg in the project folder itself; one session at a time there',
+    },
+    {
+      target: 'cloud',
+      label: 'the cloud',
+      note: 'claude --cloud in a terminal tab; a link to claude.ai, progress through claims',
+    },
+  ];
+  if (laptop)
+    targets.push({
+      target: 'laptop',
+      label: `the laptop (${laptop})`,
+      note: 'claude --bg over ssh; untested (#21: not yet), assumes the same folders there',
+    });
+  return targets;
+}
+
+// --- The request -----------------------------------------------------------------------------
+
+export type Checked = { ok: true; body: LaunchBody } | { ok: false; error: string };
+
+/** The body as sent, checked against the state: a known project, skill and target. */
+export function checkBody(input: unknown, state: Snapshot, targets: readonly RunTarget[]): Checked {
+  const fail = (error: string): Checked => ({ ok: false, error });
+  if (!input || typeof input !== 'object') return fail('the body must be a JSON object');
+  const b = input as Record<string, unknown>;
+  if (typeof b.projectId !== 'string' || !state.projects[b.projectId])
+    return fail('no such project');
+  const issues = b.issues ?? [];
+  if (
+    !Array.isArray(issues) ||
+    issues.length > 20 ||
+    !issues.every((n) => Number.isInteger(n) && (n as number) > 0)
+  )
+    return fail('issues must be up to 20 issue numbers');
+  if (b.skillId !== null && b.skillId !== undefined) {
+    if (typeof b.skillId !== 'string' || !state.skills[b.skillId]) return fail('no such skill');
+  }
+  const brief = typeof b.brief === 'string' ? b.brief : '';
+  if (brief.length > 8000) return fail('the brief is too long (8000 characters at most)');
+  if (!LAUNCH_MODELS.includes(b.model as never)) return fail(`model: ${LAUNCH_MODELS.join(', ')}`);
+  const mode = b.mode ?? 'auto';
+  if (!LAUNCH_MODES.includes(mode as never)) return fail(`mode: ${LAUNCH_MODES.join(', ')}`);
+  if (!targets.includes(b.target as RunTarget)) return fail(`target: ${targets.join(', ')}`);
+  const skillId = (b.skillId as string | null | undefined) ?? null;
+  if (issues.length === 0 && !skillId && !brief.trim())
+    return fail('pick an issue or a skill, or write a brief');
+  return {
+    ok: true,
+    body: {
+      projectId: b.projectId,
+      issues: [...new Set(issues as number[])],
+      skillId,
+      brief,
+      model: b.model as LaunchBody['model'],
+      mode: mode as LaunchBody['mode'],
+      target: b.target as RunTarget,
+      perIssue: b.perIssue !== false,
+      present: b.present !== false,
+    },
+  };
+}
+
+// --- The runner ------------------------------------------------------------------------------
+
+export interface LauncherDeps {
+  claude: Claude;
+  runs: Runs;
+  snapshot: () => Snapshot;
+  /** The laptop's SSH host, read per launch so an edit to `config.local.json` takes. */
+  laptop: () => string | null;
+  /** Other programs (`git`, `ssh`, `wt.exe`), argument arrays only. Tests pass a recorder. */
+  spawn?: (file: string, args: readonly string[], options?: { cwd?: string }) => Promise<RunResult>;
+  readText?: (path: string) => Promise<string>;
+  writeText?: (path: string, text: string) => Promise<void>;
+  sleep?: (ms: number) => Promise<void>;
+  /** How long to look for a session in `claude agents` / the cloud's debug log. */
+  linkTimeoutMs?: number;
+  cloudTimeoutMs?: number;
+  pollMs?: number;
+  tmp?: string;
+  /** Called when a background link step ends; tests await it. */
+  onLinked?: (run: Run) => void;
+  /**
+   * A session on this machine was just listed by `claude agents --json --all` (its stdout,
+   * and the uuid). The route puts it on the Board at once rather than at the sessions
+   * collector's next poll, up to 5 s later.
+   */
+  onListed?: (agentsJson: string, sessionId: string) => void;
+}
+
+export interface Launcher {
+  targets(): LaunchTargetInfo[];
+  launch(body: LaunchBody): Promise<LaunchAnswer>;
+}
+
+export function launcher(deps: LauncherDeps): Launcher {
+  const spawn = deps.spawn ?? spawnRun;
+  const readText = deps.readText ?? ((p: string) => readFile(p, 'utf8'));
+  const writeText = deps.writeText ?? ((p: string, text: string) => writeFile(p, text, 'utf8'));
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const pollMs = deps.pollMs ?? 250;
+  const { claude, runs } = deps;
+
+  /** stderr as claude wrote it; stdout when stderr is only the cold-start notice or empty. */
+  const refusal = (r: RunResult) => {
+    const err = plain(r.stderr)
+      .replace(/^Starting background service…\s*/m, '')
+      .trim();
+    return err || plain(r.stdout).trim() || `claude exited with ${r.exitCode}`;
+  };
+
+  /** Polls a lister until the 8-hex id shows up, then puts the uuid on the run. */
+  const link = async (
+    runId: string,
+    shortId: string,
+    list: () => Promise<RunResult>,
+    local: boolean,
+  ) => {
+    const until = Date.now() + (deps.linkTimeoutMs ?? 10_000);
+    for (;;) {
+      const r = await list().catch(() => null);
+      const found = r && r.exitCode === 0 ? findAgent(r.stdout, shortId) : null;
+      if (found) {
+        // Listed, maybe still without a pid (its process takes a second or more to start); the
+        // sessions collector counts such a row too (`parseAgents`), so it stays on the Board.
+        if (local) deps.onListed?.(r!.stdout, found.sessionId);
+        return runs.update(runId, { sessionId: found.sessionId });
+      }
+      if (Date.now() >= until) return runs.get(runId)!;
+      await sleep(pollMs);
+    }
+  };
+
+  const launchBg = async (
+    body: LaunchBody,
+    project: Project,
+    p: Planned,
+    run: Run,
+    host: string | null,
+  ): Promise<LaunchOutcome> => {
+    const args = bgArgs(p, body);
+    let r: RunResult;
+    let list: () => Promise<RunResult>;
+    if (host) {
+      const dir = laptopDir(project.path);
+      if (!dir) return failed(run, p, `${project.path} isn't under the home folder`);
+      r = await spawn('ssh', sshArgs(host, dir, args));
+      list = () => spawn('ssh', [host, 'claude agents --json --all']);
+    } else {
+      r = await claude(args, { cwd: project.path, handsOff: true });
+      list = () => claude(['agents', '--json', '--all'], { cwd: project.path });
+    }
+    const bg = r.exitCode === 0 ? parseBackgrounded(r.stdout) : null;
+    if (!bg)
+      return failed(run, p, r.exitCode === 0 ? `no session id in: ${plain(r.stdout)}` : refusal(r));
+    const worktree = p.worktree ? join(project.path, '.claude', 'worktrees', p.worktree) : null;
+    const started = runs.update(run.id, {
+      status: 'running',
+      result: { shortId: bg.shortId, ...(worktree ? { worktree } : {}) },
+    });
+    void link(run.id, bg.shortId, list, !host).then((linked) => deps.onLinked?.(linked));
+    return { run: started, name: p.name, ok: true, error: null };
+  };
+
+  const launchCloud = async (
+    project: Project,
+    p: Planned,
+    run: Run,
+    tmp: string,
+  ): Promise<LaunchOutcome> => {
+    const debugFile = join(tmp, `signal-cloud-${run.id}.log`);
+    const promptFile = join(tmp, `signal-cloud-${run.id}.prompt`);
+    await writeText(promptFile, p.prompt);
+    const t = await spawn('wt.exe', cloudTerminalArgs(p.name, project.path, promptFile, debugFile));
+    if (t.exitCode !== 0) return failed(run, p, refusal(t));
+    const until = Date.now() + (deps.cloudTimeoutMs ?? 45_000);
+    for (;;) {
+      const id = parseCloudSession(await readText(debugFile).catch(() => ''));
+      if (id) {
+        const started = runs.update(run.id, {
+          status: 'running',
+          sessionId: id,
+          url: cloudUrl(id),
+          result: { debugFile },
+        });
+        deps.onLinked?.(started);
+        return { run: started, name: p.name, ok: true, error: null };
+      }
+      if (Date.now() >= until)
+        return failed(
+          run,
+          p,
+          `No cloud session id in ${debugFile} after ${Math.round((deps.cloudTimeoutMs ?? 45_000) / 1000)} s. ` +
+            `The terminal tab "${p.name}" says what happened.`,
+        );
+      await sleep(500);
+    }
+  };
+
+  const failed = (run: Run, p: Planned, error: string): LaunchOutcome => ({
+    run: runs.finish(run.id, 'failed', { error }),
+    name: p.name,
+    ok: false,
+    error,
+  });
+
+  /**
+   * Before a cloud launch: push the checkout's branch if it is ahead of its upstream, so the
+   * cloud starts from what's here. Never a force push and never a new remote branch.
+   */
+  const pushFirst = async (project: Project): Promise<string | null> => {
+    const ahead = await spawn('git', ['rev-list', '--count', '@{upstream}..HEAD'], {
+      cwd: project.path,
+    });
+    if (ahead.exitCode !== 0 || Number(ahead.stdout.trim()) === 0) return null;
+    const push = await spawn('git', ['push'], { cwd: project.path });
+    return push.exitCode === 0 ? null : `git push failed: ${push.stderr.trim() || push.stdout}`;
+  };
+
+  return {
+    targets: () => targetsFor(deps.laptop()),
+
+    async launch(body) {
+      const state = deps.snapshot();
+      const project = state.projects[body.projectId]!;
+      const skill = body.skillId ? (state.skills[body.skillId] ?? null) : null;
+      const titles = new Map(
+        Object.values(state.issues)
+          .filter((i) => i.projectId === project.id)
+          .map((i) => [i.n, i.title]),
+      );
+      const planned = plan(body, project, titles, skill);
+      const host = body.target === 'laptop' ? deps.laptop() : null;
+      const tmp = deps.tmp ?? tmpdir();
+      const pushError = body.target === 'cloud' ? await pushFirst(project) : null;
+
+      const one = async (p: Planned): Promise<LaunchOutcome> => {
+        const run = runs.create({
+          kind: 'agent',
+          args: body.target === 'cloud' ? ['--cloud', p.prompt] : bgArgs(p, body),
+          target: body.target,
+          projectId: project.id,
+          issueN: p.issues[0] ?? null,
+          skillId: skill?.id ?? null,
+        });
+        if (pushError) return failed(run, p, pushError);
+        if (body.target === 'cloud') return launchCloud(project, p, run, tmp);
+        return launchBg(body, project, p, run, host);
+      };
+      // The first alone, since it may start claude's background service; the rest share it and
+      // go together. Cloud launches open a terminal tab each, so those stay one at a time.
+      const [first, ...rest] = planned;
+      const outcomes = [await one(first!)];
+      if (body.target === 'cloud') for (const p of rest) outcomes.push(await one(p));
+      else outcomes.push(...(await Promise.all(rest.map(one))));
+      return { outcomes };
+    },
+  };
+}
+
+/**
+ * Agent runs follow their session: when the sessions collector says a linked session ended
+ * (stopped or removed), its run is done. Cloud runs have no session to follow (#21 §6).
+ */
+export function finishEndedRuns(state: Snapshot, sessionId: string, runs: Runs): void {
+  for (const run of Object.values(state.runs))
+    if (run.kind === 'agent' && run.sessionId === sessionId && run.status === 'running')
+      runs.finish(run.id, 'done');
+}

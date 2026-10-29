@@ -1,3 +1,7 @@
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { execa } from 'execa';
 import { run, type RunResult } from '../run.js';
 
 /**
@@ -12,7 +16,19 @@ import { run, type RunResult } from '../run.js';
  */
 export type Claude = (
   args: readonly string[],
-  options?: { cwd?: string; env?: Record<string, string> },
+  options?: {
+    cwd?: string;
+    env?: Record<string, string>;
+    /** Written to the command's stdin (#26). */
+    input?: string;
+    /**
+     * For a command that hands off to claude's background service (`--bg`, #22): read its
+     * output from files, not pipes. The service inherits the pipes and holds them for seconds
+     * after claude itself has exited, which a pipe reader waits out (3.6–5.6 s against 1.6 s,
+     * measured 2026-10-28).
+     */
+    handsOff?: boolean;
+  },
 ) => Promise<RunResult>;
 
 export interface ClaudeOptions {
@@ -25,7 +41,38 @@ export interface ClaudeOptions {
 export function claudeCli(options: ClaudeOptions = {}): Claude {
   const bin = options.bin ?? process.env.SIGNAL_CLAUDE_BIN ?? 'claude';
   const spawn = options.spawn ?? run;
-  return (args, opts) => spawn(bin, args, opts);
+  return (args, { handsOff, ...opts } = {}) =>
+    handsOff && !options.spawn ? runToFiles(bin, args, opts) : spawn(bin, args, opts);
+}
+
+/** `run()`, with stdout and stderr written to files and read back once the process exits. */
+async function runToFiles(
+  file: string,
+  args: readonly string[],
+  options: { cwd?: string; env?: Record<string, string> },
+): Promise<RunResult> {
+  const dir = await mkdtemp(join(tmpdir(), 'signal-claude-'));
+  const out = join(dir, 'stdout');
+  const err = join(dir, 'stderr');
+  try {
+    const { exitCode } = await execa(file, args, {
+      cwd: options.cwd,
+      env: options.env,
+      shell: false,
+      reject: false,
+      stdin: 'ignore',
+      stdout: { file: out },
+      stderr: { file: err },
+    });
+    const read = (p: string) => readFile(p, 'utf8').catch(() => '');
+    return {
+      stdout: (await read(out)).trim(),
+      stderr: (await read(err)).trim(),
+      exitCode: exitCode ?? -1,
+    };
+  } finally {
+    await rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
 }
 
 /**

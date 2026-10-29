@@ -30,6 +30,11 @@ export interface RegistryConfig {
    * alone. A per-machine choice, so it belongs in `config.local.json`.
    */
   hydrateVault: boolean;
+  /**
+   * The laptop's SSH host (a `Host` in `~/.ssh/config`), for launching there (#22). Null until
+   * one is set up; the launch form only offers the laptop when this names one. Per machine.
+   */
+  laptop: string | null;
 }
 
 export interface ProjectConfig {
@@ -50,6 +55,7 @@ export const CONFIG_FIELDS: ConfigField[] = [
   'links',
   'projects',
   'hydrateVault',
+  'laptop',
 ];
 
 /** Where the merged config's values came from. */
@@ -63,6 +69,7 @@ export const BUILT_IN_CONFIG: RegistryConfig = {
   links: [],
   projects: {},
   hydrateVault: false,
+  laptop: null,
 };
 
 /** What a fresh machine's `config.local.json` starts as. */
@@ -115,6 +122,13 @@ export function validateConfigLayer(input: unknown): Validated {
   if (input.hydrateVault !== undefined) {
     if (typeof input.hydrateVault !== 'boolean') errors.push('hydrateVault must be true or false');
     else layer.hydrateVault = input.hydrateVault;
+  }
+  if (input.laptop !== undefined) {
+    // It becomes one argument to ssh: a host alias, never an option or a command.
+    if (input.laptop === null) layer.laptop = null;
+    else if (typeof input.laptop !== 'string' || !/^\w[\w.@-]*$/.test(input.laptop))
+      errors.push('laptop must be an SSH host, like "laptop", or null');
+    else layer.laptop = input.laptop;
   }
 
   if (input.links !== undefined) {
@@ -179,7 +193,7 @@ export function mergeConfig(
     ConfigField,
     ConfigSource
   >;
-  for (const field of ['roots', 'vault', 'hidden', 'links', 'hydrateVault'] as const) {
+  for (const field of ['roots', 'vault', 'hidden', 'links', 'hydrateVault', 'laptop'] as const) {
     if (local[field] !== undefined) {
       Object.assign(config, { [field]: local[field] });
       sources[field] = 'local';

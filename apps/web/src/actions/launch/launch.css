@@ -1,0 +1,371 @@
+/* --- The launch form (#22): rows of label and control on the glass, traces for sessions --- */
+
+.lf {
+  display: grid;
+  gap: 14px;
+}
+
+.lf-field {
+  display: grid;
+  grid-template-columns: 76px 1fr;
+  align-items: start;
+  gap: 14px;
+}
+
+.lf-label {
+  padding-top: 9px;
+  color: var(--muted);
+}
+
+.lf-control {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.lf-hint {
+  font-size: var(--fs-label);
+  color: var(--muted);
+}
+
+.lf-input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 36px;
+  padding: 7px 10px;
+  font: inherit;
+  font-size: var(--fs-small);
+  color: var(--text);
+  background: rgb(3 6 11 / 0.55);
+  border: 1px solid var(--edge-faint);
+  outline: none;
+  transition: border-color var(--t-hover) var(--ease);
+}
+
+.lf-input:focus-visible {
+  border-color: var(--edge-lit);
+  box-shadow: var(--glow);
+}
+
+select.lf-input option {
+  background: var(--ground-mid);
+}
+
+.lf-brief {
+  resize: vertical;
+  line-height: 1.5;
+}
+
+/* Issues: picked chips, then a small field to add more. */
+.lf-issues {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.lf-issue {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  min-height: 32px;
+  padding: 4px 10px;
+  font: inherit;
+  font-size: var(--fs-small);
+  color: var(--live);
+  background: rgb(182 255 92 / 0.06);
+  border: 1px solid rgb(182 255 92 / 0.35);
+  cursor: pointer;
+}
+
+.lf-issue:hover,
+.lf-issue:focus-visible {
+  border-color: var(--live);
+}
+
+.lf-issue-title {
+  overflow: hidden;
+  max-width: 260px;
+  color: var(--text-soft);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lf-issue-add {
+  flex: 1 1 120px;
+  width: auto;
+  min-width: 100px;
+}
+
+/* Model, mode: a row of glass keys, one lit. */
+.lf-seg {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0;
+  border: 1px solid var(--edge-faint);
+  width: fit-content;
+  max-width: 100%;
+}
+
+.lf-seg-opt {
+  position: relative;
+  min-height: 34px;
+  padding: 8px 14px;
+  box-sizing: border-box;
+  font-size: var(--fs-small);
+  letter-spacing: 0.04em;
+  color: var(--text-soft);
+  cursor: pointer;
+  transition:
+    color var(--t-hover) var(--ease),
+    background var(--t-hover) var(--ease);
+}
+
+.lf-seg-opt + .lf-seg-opt {
+  border-left: 1px solid var(--edge-faint);
+}
+
+.lf-seg-opt[data-on='true'] {
+  color: var(--on-accent);
+  background: var(--signal);
+}
+
+.lf-seg-opt input,
+.lf-target input,
+.lf-toggle input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.lf-seg-opt:has(input:focus-visible),
+.lf-target:has(input:focus-visible),
+.lf-toggle:has(input:focus-visible) {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* Where: cards, each saying what happens there. */
+.lf-targets {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+}
+
+.lf-target {
+  position: relative;
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  background: var(--glass);
+  border: 1px solid var(--edge-faint);
+  cursor: pointer;
+  transition:
+    border-color var(--t-hover) var(--ease),
+    box-shadow var(--t-hover) var(--ease);
+}
+
+.lf-target:hover {
+  border-color: var(--edge);
+}
+
+.lf-target[data-on='true'] {
+  border-color: var(--edge-lit);
+  box-shadow: var(--glow);
+}
+
+.lf-target-label {
+  font-family: var(--face-display);
+  font-size: var(--fs-body);
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
+  color: var(--ice);
+}
+
+.lf-target-note {
+  font-size: var(--fs-label);
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+/* Toggles. */
+.lf-toggles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 22px;
+  padding-left: 90px;
+}
+
+.lf-toggle {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 32px;
+  font-size: var(--fs-small);
+  color: var(--text-soft);
+  cursor: pointer;
+}
+
+.lf-toggle-mark {
+  position: relative;
+  width: 30px;
+  height: 16px;
+  border: 1px solid var(--edge);
+  transition: border-color var(--t-hover) var(--ease);
+}
+
+.lf-toggle-mark::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 10px;
+  height: 10px;
+  background: var(--muted);
+  transition:
+    transform var(--t-hover) var(--ease),
+    background var(--t-hover) var(--ease);
+}
+
+.lf-toggle[data-on='true'] {
+  color: var(--text);
+}
+
+.lf-toggle[data-on='true'] .lf-toggle-mark {
+  border-color: var(--live);
+}
+
+.lf-toggle[data-on='true'] .lf-toggle-mark::after {
+  transform: translateX(14px);
+  background: var(--live);
+}
+
+/* What will start, then what started: one lime trace per session. */
+.lf-preview {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 12px 0 0;
+  list-style: none;
+  border-top: 1px solid var(--edge-faint);
+}
+
+.lf-trace {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 12px;
+  font-size: var(--fs-small);
+}
+
+.lf-trace-name {
+  overflow: hidden;
+  max-width: 52ch;
+  color: var(--live);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lf-trace-line {
+  height: 1px;
+  background: linear-gradient(90deg, rgb(182 255 92 / 0.6), rgb(182 255 92 / 0.08));
+}
+
+.lf-trace-where {
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.lf-trace-where a {
+  color: var(--signal);
+}
+
+.lf-trace[data-stage='starting'] .lf-trace-line,
+.lf-trace[data-stage='linked'] .lf-trace-line {
+  background-size: 200% 100%;
+  background-image: linear-gradient(
+    90deg,
+    rgb(182 255 92 / 0.08),
+    rgb(182 255 92 / 0.8),
+    rgb(182 255 92 / 0.08)
+  );
+  animation: lf-run var(--t-trace) linear infinite;
+}
+
+.lf-trace[data-stage='board'] .lf-trace-where {
+  color: var(--live);
+}
+
+.lf-trace[data-stage='refused'] .lf-trace-name,
+.lf-trace[data-stage='refused'] .lf-trace-where {
+  color: var(--attention-ink);
+}
+
+.lf-trace[data-stage='refused'] .lf-trace-line {
+  background: var(--attention-edge);
+}
+
+@keyframes lf-run {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -100% 0;
+  }
+}
+
+.lf-refusal {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 6px;
+}
+
+.lf-error {
+  margin: 0;
+  padding: 10px 12px;
+  font: inherit;
+  font-size: var(--fs-small);
+  color: var(--attention-ink);
+  background: rgb(255 159 67 / 0.06);
+  border-left: 2px solid var(--attention);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.lf-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.lf-foot .label {
+  color: var(--muted);
+}
+
+@media (max-width: 760px) {
+  .lf-field {
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+  .lf-label {
+    padding-top: 0;
+  }
+  .lf-toggles {
+    padding-left: 0;
+  }
+  .lf-trace {
+    grid-template-columns: 1fr auto;
+  }
+  .lf-trace-line {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lf-trace-line {
+    animation: none !important;
+  }
+}

@@ -1,16 +1,22 @@
 import type { ComponentType } from 'react';
 import type { Run, Session, Skill, Snapshot } from '@signal/shared';
-import { LaunchPlaceholder, SessionActionsPlaceholder } from './placeholders';
 import { JsonPanel } from './JsonPanel';
 import { useLaunchStore } from './launch';
+import { LaunchForm } from './launch/LaunchForm';
+import { launchCommands } from './launch/commands';
+import { sessionCommands } from './sessions/commands';
+import { SessionActions } from './sessions/SessionActions';
 import { skillCommands } from './skills/commands';
+import { goCommands } from '../command/goCommands';
+import { skillRunCommands } from './runs/commands';
+import { HaikuPanel } from './runs/HaikuPanel';
 
 // Where M4 (Actions) plugs into the UI without tickets touching each other's files (#24).
 // Each wave-2 ticket changes its own lines here and adds its own files:
 //
 //   #22 launch form and runner   `LaunchSlot`, a `launchCommands` line in COMMAND_SOURCES
 //   #23 attach / stop / remove   `SessionActionsSlot`, a `sessionCommands` line
-//   #25 command bar (Ctrl K)     reads `commandsFor()`; registers nothing of its own here
+//   #25 command bar (Ctrl K)     reads `commandsFor()`; its own `goCommands` line (navigation)
 //   #26 skill results as panels  entries in SKILL_PANELS, a `skillRunCommands` line
 //
 // The daemon's half is `apps/signald/src/routes/index.ts` (the M4 route lines) and
@@ -50,9 +56,14 @@ export type CommandSource = (ctx: CommandContext) => Command[];
 export const COMMAND_SOURCES: CommandSource[] = [
   /** #24: one command per docked skill; it opens the launch slot with that skill. */
   skillCommands,
-  // #22 adds: launchCommands (launch an agent on an issue, on the selection)
-  // #23 adds: sessionCommands (attach, stop, remove a session)
-  // #26 adds: skillRunCommands (run a skill with a JSON result, open its last result)
+  /** #25: going places (the Field, projects, tabs, issues) and each Issue focus action. */
+  goCommands,
+  /** #22: send an agent; launch the Issues tab's picks. */
+  launchCommands,
+  /** #23: Attach, Open in desktop, Stop and Remove for each background session here. */
+  sessionCommands,
+  /** #26: "run <skill>" for each docked skill with a JSON result, and its last result. */
+  skillRunCommands,
 ];
 
 /** Every command for this context, in COMMAND_SOURCES order. The bar (#25) ranks them. */
@@ -76,18 +87,19 @@ export function LaunchSlot() {
   const request = useLaunchStore((s) => s.request);
   const close = useLaunchStore((s) => s.close);
   if (!request) return null;
-  return <LaunchPlaceholder request={request} onClose={close} />;
+  // Keyed by the request, so opening it again starts a fresh form.
+  return <LaunchForm key={JSON.stringify(request)} request={request} onClose={close} />;
 }
 
 // --- Session actions: the end of each Sessions tab row (#23) ------------------------------
 
 /**
- * The last cell of a row on the Sessions tab. #23 replaces the placeholder with Attach (Windows
- * Terminal on `claude attach <id>`), Stop and Remove, through `POST /api/sessions/:id/*`.
- * It gets the row's session; `background` sessions (`kind`) are the ones claude can manage.
+ * The last cell of a row on the Sessions tab (#23): Attach (Windows Terminal on `claude attach
+ * <id>`), Open in desktop, Stop and Remove, through `POST /api/sessions/:id/*`. Interactive
+ * sessions get "close in the Claude app" instead.
  */
 export function SessionActionsSlot(props: { session: Session; projectId: string }) {
-  return <SessionActionsPlaceholder {...props} />;
+  return <SessionActions {...props} />;
 }
 
 // --- Skill result panels (#26) -------------------------------------------------------------
@@ -105,7 +117,10 @@ export interface SkillPanelProps {
  * `sweep: SweepPanel` (the treemap, the RAM bar, the rows with evidence chips, DESIGN.md §9)
  * and the panel host that shows a run's result.
  */
-export const SKILL_PANELS: Record<string, ComponentType<SkillPanelProps>> = {};
+export const SKILL_PANELS: Record<string, ComponentType<SkillPanelProps>> = {
+  /** #26's test skill, `.claude/skills/status-haiku` in this repo. `sweep` waits for #28. */
+  'status-haiku': HaikuPanel,
+};
 
 /** The panel for a skill's result: its own, else the generic JSON view. */
 export function skillPanelFor(

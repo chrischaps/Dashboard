@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
-import { LAUNCH_LIVE, openLaunch } from '../../../actions/launch';
+import { openLaunch } from '../../../actions/launch';
 import { useSignal } from '../../../store/signal';
 import { Button } from '../../../ui/primitives';
 import { Pane } from '../../../ui/Pane';
@@ -298,7 +298,6 @@ export function IssuesTab({ projectId }: { projectId: string }) {
               clear
             </button>
             <span className="iss-foot-next">
-              {!LAUNCH_LIVE && <span className="label">form arrives with #22</span>}
               <Button
                 onClick={() =>
                   openLaunch({

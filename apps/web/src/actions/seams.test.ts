@@ -61,18 +61,24 @@ afterEach(() => useLaunchStore.getState().close());
 describe('the command registry (#25 reads it)', () => {
   it('lists #24 skill commands for where the bar opened', () => {
     expect(COMMAND_SOURCES.length).toBeGreaterThan(0);
-    const field = commandsFor(ctx(null)).map((c) => c.id);
-    const capitol = commandsFor(ctx('chrischaps/TheCapitol')).map((c) => c.id);
+    // #25's navigation verbs are listed too; this test is about the skills.
+    const skillIds = (c: CommandContext) =>
+      commandsFor(c)
+        .map((x) => x.id)
+        .filter((id) => id.startsWith('skill:'));
+    const field = skillIds(ctx(null));
+    const capitol = skillIds(ctx('chrischaps/TheCapitol'));
     expect(field).toEqual(['skill:global:sweep', 'skill:plugin:engineering:debug']);
+    expect(commandsFor(ctx(null)).map((c) => c.id)).toContain('launch:agent');
     expect(capitol).toContain('skill:repo:chrischaps/TheCapitol:next-issue');
     expect(commandsFor(ctx('chrischaps/Dashboard')).map((c) => c.id)).not.toContain(
       'skill:repo:chrischaps/TheCapitol:next-issue',
     );
   });
 
-  it('says a skill command is pending, and still opens the launch slot', () => {
-    const [sweep] = commandsFor(ctx(null));
-    expect(sweep!.pending).toMatch(/#22/);
+  it('opens the launch form with the skill picked', () => {
+    const sweep = commandsFor(ctx(null)).find((c) => c.id === 'skill:global:sweep');
+    expect(sweep!.pending).toBeUndefined();
     sweep!.run(ctx(null));
     expect(useLaunchStore.getState().request).toEqual({
       projectId: null,
@@ -107,7 +113,7 @@ describe('the launch slot (#22 fills it)', () => {
       skillId: null,
       from: 'focus',
     });
-    expect(send.pending).toMatch(/#22/);
+    expect(send.pending).toBe('');
   });
 });
 
@@ -117,7 +123,8 @@ describe('the other slots', () => {
   });
 
   it('falls back to the JSON panel for a skill without one (#26)', () => {
-    expect(SKILL_PANELS).toEqual({});
+    // #26 registers its test skill's panel; sweep's is #28's.
+    expect(Object.keys(SKILL_PANELS)).toEqual(['status-haiku']);
     expect(skillPanelFor('sweep')).toBe(JsonPanel);
     expect(skillPanelFor(null)).toBe(JsonPanel);
     // A name that happens to be an Object property isn't a panel.

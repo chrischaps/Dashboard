@@ -121,6 +121,24 @@ describe('parseAgents', () => {
       { pid: 1, sessionId: 'a', cwd: 'x', kind: 'interactive', name: 'a' },
     ]);
   });
+
+  it('keeps a background session that is still starting (no pid yet), working, as pid 0', () => {
+    // As `claude agents --json` printed #22's probe 0.4 s after `claude --bg` returned.
+    const starting = {
+      id: '60131a81',
+      cwd: 'C:\\Users\\chris\\dev\\Dashboard',
+      kind: 'background',
+      startedAt: 1793240743500,
+      sessionId: '60131a81-0000-0000-0000-000000000000',
+      name: '#22 probe nopid',
+      state: 'working',
+    };
+    const stopped = { ...starting, sessionId: 'b', state: 'stopped' };
+    const [row, ...rest] = parseAgents(JSON.stringify([starting, stopped]))!;
+    expect(rest).toEqual([]);
+    expect(row).toMatchObject({ pid: 0, status: 'working', name: '#22 probe nopid' });
+    expect(statusOf(row!.status)).toBe('working');
+  });
 });
 
 describe('linking', () => {

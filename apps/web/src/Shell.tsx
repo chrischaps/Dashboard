@@ -1,6 +1,8 @@
 import { useEffect } from 'react';
 import { Link, Outlet } from 'react-router';
 import { LaunchSlot } from './actions/seams';
+import { CommandBar, openCommandBar } from './command/CommandBar';
+import { SkillRunSlot } from './actions/runs/SkillRunSlot';
 import { connectEvents } from './store/connect';
 
 export function Shell() {
@@ -13,12 +15,19 @@ export function Shell() {
         <Link to="/" className="wordmark">
           SIGNAL
         </Link>
+        <button type="button" className="cmdbar-open" onClick={openCommandBar}>
+          go anywhere <kbd>ctrl k</kbd>
+        </button>
       </header>
       <main className="shell-main">
         <Outlet />
       </main>
       {/* M4 (#24): the launch form over everything, while a request is open (#22 fills it). */}
       <LaunchSlot />
+      {/* #25: the command bar, over everything, opened with Ctrl K. */}
+      <CommandBar />
+      {/* M4 (#26): a skill with a JSON result, run and drawn as its panel. */}
+      <SkillRunSlot />
     </div>
   );
 }
