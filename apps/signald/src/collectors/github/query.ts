@@ -1,5 +1,6 @@
 import type { ChecksState, CiRun, CiStatus, Issue, Mergeable, PullRequest } from '@signal/shared';
-import { branchIssue, findPresentations } from '@signal/shared';
+import { branchIssue, findPresentations, isChangesRequest } from '@signal/shared';
+import type { PullReview } from '@signal/shared';
 
 /** GitHub Actions' app id: its check suites are the ones with workflow runs. */
 const ACTIONS_APP_ID = 15368;
@@ -81,6 +82,7 @@ fragment Pull on PullRequest {
   comments { totalCount }
   commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
   closingIssuesReferences(first: 5) { nodes { number repository { nameWithOwner } } }
+  reviews(last: 5) { nodes { body submittedAt url commit { oid } } }
 }`;
 }
 
@@ -144,6 +146,15 @@ export interface PullNode {
   closingIssuesReferences: {
     nodes: { number: number; repository: { nameWithOwner: string } }[];
   } | null;
+  /** The newest few reviews, for #81's "Changes requested:" (absent in older fixtures). */
+  reviews?: {
+    nodes: {
+      body: string;
+      submittedAt: string | null;
+      url: string;
+      commit: { oid: string } | null;
+    }[];
+  } | null;
 }
 
 export interface RepoData {
@@ -193,6 +204,8 @@ export function toPullRequest(projectId: string, node: PullNode): PullRequest {
     .map((i) => i.number);
   const rollup = node.commits.nodes[0]?.commit.statusCheckRollup?.state;
   const issueN = closes[0] ?? branchIssue(node.headRefName);
+  // Only when there is one, so a PR stored before #81 doesn't read as changed.
+  const review = changesRequested(node);
   return {
     projectId,
     n: node.number,
@@ -216,7 +229,20 @@ export function toPullRequest(projectId: string, node: PullNode): PullRequest {
     createdAt: node.createdAt,
     updatedAt: node.updatedAt,
     mergedAt: node.mergedAt,
+    ...(review ? { review } : {}),
   };
+}
+
+/**
+ * The newest review whose body starts "Changes requested:" (#81), and the commit it was on.
+ * GitHub's own REQUEST_CHANGES is refused on your own PR, so Signal sends a COMMENT review
+ * that says so, and this is how it's found again. A pending (unsubmitted) review has no time.
+ */
+export function changesRequested(node: Pick<PullNode, 'reviews'>): PullReview | null {
+  const found = (node.reviews?.nodes ?? [])
+    .filter((r) => r.submittedAt && r.commit && isChangesRequest(r.body))
+    .sort((a, b) => b.submittedAt!.localeCompare(a.submittedAt!))[0];
+  return found ? { sha: found.commit!.oid, at: found.submittedAt!, url: found.url } : null;
 }
 
 /** The newest three workflow runs across the default branch's newest commits. */

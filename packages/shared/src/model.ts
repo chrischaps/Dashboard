@@ -2,6 +2,7 @@
 // Timestamps are ISO-8601 strings; sizes are bytes.
 
 import type { FoundPresentation, Presentation } from './presentations.ts';
+import type { PullReview } from './review.ts';
 
 export interface Project {
   id: string;
@@ -147,6 +148,11 @@ export interface PullRequest {
   issueN: number | null;
   /** The first presentation its body links to (`findPresentations`, presentations.ts). */
   presentation: string | null;
+  /**
+   * The newest review asking for changes ("Changes requested:", #81) and the commit it was
+   * on. Absent from snapshots older than #81.
+   */
+  review?: PullReview | null;
   createdAt: string;
   updatedAt: string;
   mergedAt: string | null;

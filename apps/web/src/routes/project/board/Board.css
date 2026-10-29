@@ -152,6 +152,11 @@ a.board-card-body:focus-visible {
   border-left-color: rgb(255 159 67 / 0.45);
   border-left-style: dashed;
 }
+/* Sent back (#81): the agent's turn, so it reads like work in progress, not a decision. */
+.board-card[data-tone='review'][data-status='changes'] .board-card-body {
+  border-left-color: var(--live);
+  border-left-style: dotted;
+}
 .board-card[data-tone='review'][data-status='running'] .board-card-body {
   border-left-color: var(--signal);
 }
@@ -168,6 +173,9 @@ a.board-card-body:focus-visible {
 }
 .board-pr-status[data-status='fix'] {
   color: var(--attention);
+}
+.board-pr-status[data-status='changes'] {
+  color: var(--live);
 }
 .board-pr-status[data-status='running'] {
   color: var(--signal);

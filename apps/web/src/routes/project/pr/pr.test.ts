@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import type { PullFile } from '@signal/shared';
+import { parsePatch, type PullFile } from '@signal/shared';
 import { langOf, tokenize } from './highlight';
-import { CHUNK, chunks, fileAt, layoutFiles } from './layout';
+import { CHUNK, chunks, fileAt, layoutFiles, pickRow, pickSpot, rowIndex } from './layout';
 import { prFocusPath } from './open';
 import { projectPath } from '../route';
 
@@ -70,5 +70,49 @@ describe('tokenize', () => {
   it('knows GDScript comments, and leaves unknown files plain', () => {
     expect(tokenize('var hp = 3 # max', langOf('player.gd')).at(-1)).toEqual(['com', '# max']);
     expect(tokenize('just text', langOf('README'))).toEqual([[null, 'just text']]);
+  });
+});
+
+describe('line comments: picking lines (#81)', () => {
+  const lines = parsePatch(
+    ['@@ -1,3 +1,4 @@', ' a', '-b', '+B', '+C', '@@ -10,2 +11,2 @@', ' x', '+y'].join('\n'),
+  );
+
+  it('picks a line, and stretches a shift-click over the same hunk', () => {
+    const one = pickRow(null, 'f.ts', lines, 3, false)!;
+    expect(one).toEqual({ path: 'f.ts', anchor: 3, from: 3, to: 3 });
+    expect(pickSpot(lines, one)).toEqual({ path: 'f.ts', side: 'new', line: 2, start: null });
+    const range = pickRow(one, 'f.ts', lines, 1, true)!;
+    expect(range).toEqual({ path: 'f.ts', anchor: 3, from: 1, to: 3 });
+    expect(pickSpot(lines, range)).toEqual({
+      path: 'f.ts',
+      side: 'new',
+      line: 2,
+      start: { side: 'new', line: 1 },
+    });
+  });
+
+  it('starts again in another hunk or file, and ignores hunk headers', () => {
+    const one = pickRow(null, 'f.ts', lines, 3, false)!;
+    expect(pickRow(one, 'f.ts', lines, 7, true)).toEqual({
+      path: 'f.ts',
+      anchor: 7,
+      from: 7,
+      to: 7,
+    });
+    expect(pickRow(one, 'g.ts', lines, 1, true)).toMatchObject({ path: 'g.ts', from: 1 });
+    expect(pickRow(one, 'f.ts', lines, 0, false)).toBe(one);
+  });
+
+  it('names a removed line by its old number', () => {
+    expect(pickSpot(lines, { path: 'f.ts', anchor: 2, from: 2, to: 2 })).toMatchObject({
+      side: 'old',
+      line: 2,
+    });
+  });
+
+  it('finds the row a draft hangs under', () => {
+    expect(rowIndex('f.ts', lines).get('new:12')).toBe(7);
+    expect(rowIndex('f.ts', lines).get('old:2')).toBe(2);
   });
 });

@@ -57,6 +57,34 @@ function harness() {
 }
 
 describe('toPullRequest', () => {
+  it('keeps the newest submitted "Changes requested:" review and its commit (#81)', () => {
+    const review = (body: string, submittedAt: string | null, oid: string) => ({
+      body,
+      submittedAt,
+      url: `https://github.com/a/b/pull/176#r-${oid}`,
+      commit: { oid },
+    });
+    const pr = toPullRequest(
+      'a/b',
+      pull(176, {
+        reviews: {
+          nodes: [
+            review('Changes requested: first.', at(1), 'old'),
+            review('Changes requested: second.', at(3), 'newer'),
+            review('Looks fine.', at(4), 'other'),
+            review('Changes requested: pending', null, 'draft'),
+          ],
+        },
+      }),
+    );
+    expect(pr.review).toEqual({
+      sha: 'newer',
+      at: at(3),
+      url: 'https://github.com/a/b/pull/176#r-newer',
+    });
+    expect(toPullRequest('a/b', pull(177))).not.toHaveProperty('review');
+  });
+
   it('lower-cases GitHub’s enums and reads the head commit’s check rollup', () => {
     const pr = toPullRequest('a/b', pull(176, { mergeable: 'CONFLICTING', isDraft: true }));
     expect(pr).toMatchObject({

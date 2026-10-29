@@ -8,15 +8,33 @@ import {
   useMemo,
   useRef,
   useState,
+  type KeyboardEvent,
+  type MouseEvent,
   type RefObject,
 } from 'react';
-import { lineRef, type DiffLine, type PullFile } from '@signal/shared';
+import { lineRef, spotLabel, type DiffLine, type PullFile, type ReviewDraft } from '@signal/shared';
 import { langOf, tokenize } from './highlight';
-import { ROW, chunks, type FileLayout } from './layout';
+import { ROW, chunks, rowIndex, type FileLayout, type Pick } from './layout';
 
 /** Watches row chunks against the scroller: one observer for the whole diff. */
 type Watch = (el: Element, seen: (near: boolean) => void) => () => void;
 const WatchContext = createContext<Watch | null>(null);
+
+/**
+ * Line comments (#81): what the diff needs to let Chris pick lines and write about them. Null
+ * where the diff can't take comments (the change since a review isn't the PR's own diff).
+ */
+export interface LineComments {
+  drafts: ReviewDraft[];
+  picked: Pick | null;
+  /** A click on a row's number; `extend` is shift held. */
+  pick(path: string, lines: readonly DiffLine[], index: number, extend: boolean): void;
+  save(body: string): void;
+  cancel(): void;
+  edit(id: string, body: string): void;
+  remove(id: string): void;
+}
+const CommentContext = createContext<LineComments | null>(null);
 
 /**
  * How far past the scroller's edges rows are drawn. A fast flick covers about a screen a
@@ -81,26 +99,30 @@ export interface DiffProps {
   scroller: RefObject<HTMLElement | null>;
   current: number;
   onFold: (path: string) => void;
+  comments?: LineComments | null;
 }
 
 /**
  * The unified diff, one box per file (#79). Files are laid out by `layoutFiles`; each file's
  * rows come in chunks that are drawn only near the screen, so a 60-file, 8,000-line PR keeps a
  * few hundred rows in the DOM. Every row says where it is (`data-path`, `data-side`,
- * `data-line`: a `DiffLineRef`), which is how Line comments (#81) will find it.
+ * `data-line`: a `DiffLineRef`). A click on a row's number starts a line comment there
+ * (#81); shift-click stretches it over a range in the same hunk.
  */
 export const Diff = forwardRef<HTMLDivElement, DiffProps>(function Diff(
-  { layout, scroller, current, onFold },
+  { layout, scroller, current, onFold, comments = null },
   ref,
 ) {
   const watch = useWatch(scroller);
   return (
     <WatchContext.Provider value={watch}>
-      <div className="prdiff" ref={ref}>
-        {layout.map((f, i) => (
-          <FileBox key={f.file.path} f={f} index={i} current={i === current} onFold={onFold} />
-        ))}
-      </div>
+      <CommentContext.Provider value={comments}>
+        <div className="prdiff" ref={ref} data-commenting={comments ? true : undefined}>
+          {layout.map((f, i) => (
+            <FileBox key={f.file.path} f={f} index={i} current={i === current} onFold={onFold} />
+          ))}
+        </div>
+      </CommentContext.Provider>
     </WatchContext.Provider>
   );
 });
@@ -118,6 +140,20 @@ const FileBox = memo(function FileBox({
 }) {
   const { file, lines, shown } = f;
   const lang = useMemo(() => langOf(file.path), [file.path]);
+  const comments = useContext(CommentContext);
+  const rows = useMemo(() => rowIndex(file.path, lines), [file.path, lines]);
+  // What hangs under each row: its drafts (the composer goes under the last picked row).
+  const drafts = comments?.drafts;
+  const under = useMemo(() => {
+    const out = new Map<number, ReviewDraft[]>();
+    for (const d of drafts ?? []) {
+      if (d.path !== file.path) continue;
+      const i = rows.get(`${d.side}:${d.line}`);
+      if (i !== undefined) out.set(i, [...(out.get(i) ?? []), d]);
+    }
+    return out;
+  }, [drafts, file.path, rows]);
+  const picked = comments?.picked?.path === file.path ? comments.picked : null;
   const foldable = file.collapse !== null && file.collapse !== 'binary' && file.patch !== null;
   return (
     <section
@@ -151,7 +187,16 @@ const FileBox = memo(function FileBox({
         <div className="prdiff-body">
           <div className="prdiff-rows">
             {chunks(lines.length).map(([from, to]) => (
-              <Chunk key={from} path={file.path} lines={lines} from={from} to={to} lang={lang} />
+              <Chunk
+                key={from}
+                path={file.path}
+                lines={lines}
+                from={from}
+                to={to}
+                lang={lang}
+                under={under}
+                picked={picked}
+              />
             ))}
           </div>
         </div>
@@ -167,27 +212,109 @@ function Chunk({
   from,
   to,
   lang,
+  under,
+  picked,
 }: {
   path: string;
   lines: DiffLine[];
   from: number;
   to: number;
   lang: ReturnType<typeof langOf>;
+  under: Map<number, ReviewDraft[]>;
+  picked: Pick | null;
 }) {
   const watch = useContext(WatchContext);
   const box = useRef<HTMLDivElement>(null);
   const [near, setNear] = useState(false);
   useEffect(() => (watch && box.current ? watch(box.current, setNear) : undefined), [watch]);
   const height = (to - from) * ROW;
+  // A chunk with a comment in it is always drawn, and grows by the comments' height; the rest
+  // keep their exact height, so the scrollbar stays honest.
+  let notes = picked !== null && picked.to >= from && picked.to < to;
+  for (let i = from; i < to && !notes; i++) notes = under.has(i);
+  const drawn = near || notes;
   return (
-    <div className="prdiff-chunk" ref={box} style={{ height }} data-drawn={near || undefined}>
-      {near &&
-        lines.slice(from, to).map((l, i) => <Row key={from + i} path={path} l={l} lang={lang} />)}
+    <div
+      className="prdiff-chunk"
+      ref={box}
+      style={notes ? { minHeight: height } : { height }}
+      data-drawn={drawn || undefined}
+    >
+      {drawn &&
+        lines.slice(from, to).map((l, i) => {
+          const at = from + i;
+          return (
+            <RowWith
+              key={at}
+              path={path}
+              lines={lines}
+              index={at}
+              l={l}
+              lang={lang}
+              picked={picked !== null && at >= picked.from && at <= picked.to}
+              drafts={under.get(at)}
+              composing={picked !== null && picked.to === at ? picked : null}
+            />
+          );
+        })}
     </div>
   );
 }
 
-function Row({ path, l, lang }: { path: string; l: DiffLine; lang: ReturnType<typeof langOf> }) {
+/** A row and whatever hangs under it: its drafts, the composer. */
+function RowWith({
+  path,
+  lines,
+  index,
+  l,
+  lang,
+  picked,
+  drafts,
+  composing,
+}: {
+  path: string;
+  lines: DiffLine[];
+  index: number;
+  l: DiffLine;
+  lang: ReturnType<typeof langOf>;
+  picked: boolean;
+  drafts: ReviewDraft[] | undefined;
+  composing: Pick | null;
+}) {
+  const comments = useContext(CommentContext);
+  return (
+    <>
+      <Row
+        path={path}
+        l={l}
+        lang={lang}
+        picked={picked}
+        drafted={!!drafts}
+        onPick={comments ? (e) => comments.pick(path, lines, index, e.shiftKey) : undefined}
+      />
+      {drafts?.map((d) => (
+        <DraftNote key={d.id} draft={d} />
+      ))}
+      {composing && comments && <Composer key={composing.anchor} lines={lines} pick={composing} />}
+    </>
+  );
+}
+
+function Row({
+  path,
+  l,
+  lang,
+  picked = false,
+  drafted = false,
+  onPick,
+}: {
+  path: string;
+  l: DiffLine;
+  lang: ReturnType<typeof langOf>;
+  picked?: boolean;
+  drafted?: boolean;
+  onPick?: (e: MouseEvent) => void;
+}) {
   const at = lineRef(path, l);
   if (l.t === 'hunk' || l.t === 'note')
     return (
@@ -206,9 +333,26 @@ function Row({ path, l, lang }: { path: string; l: DiffLine; lang: ReturnType<ty
       data-path={path}
       data-side={at!.side}
       data-line={at!.line}
+      data-picked={picked || undefined}
+      data-drafted={drafted || undefined}
     >
-      <span className="prdiff-n">{l.t === 'add' ? '' : l.oldN}</span>
-      <span className="prdiff-n">{l.t === 'del' ? '' : l.newN}</span>
+      {onPick ? (
+        <button
+          type="button"
+          className="prdiff-pick"
+          onClick={onPick}
+          title="Comment on this line · shift-click for a range"
+          aria-label={`Comment on ${path} line ${at!.line}`}
+        >
+          <span className="prdiff-n">{l.t === 'add' ? '' : l.oldN}</span>
+          <span className="prdiff-n">{l.t === 'del' ? '' : l.newN}</span>
+        </button>
+      ) : (
+        <>
+          <span className="prdiff-n">{l.t === 'add' ? '' : l.oldN}</span>
+          <span className="prdiff-n">{l.t === 'del' ? '' : l.newN}</span>
+        </>
+      )}
       <span className="prdiff-sign">{sign}</span>
       <span className="prdiff-code">
         {tokenize(l.text, lang).map(([tone, text], i) =>
@@ -221,6 +365,112 @@ function Row({ path, l, lang }: { path: string; l: DiffLine; lang: ReturnType<ty
           ),
         )}
       </span>
+    </div>
+  );
+}
+
+/** Ctrl/Cmd+Enter saves; Esc cancels, ahead of PR focus's own Esc, which would close it. */
+function noteKeys(e: KeyboardEvent, save: () => void, cancel: () => void) {
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    e.stopPropagation();
+    cancel();
+  } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+    e.preventDefault();
+    save();
+  }
+}
+
+/** Writing a comment on the picked lines. */
+function Composer({ lines, pick }: { lines: DiffLine[]; pick: Pick }) {
+  const comments = useContext(CommentContext)!;
+  const [body, setBody] = useState('');
+  const start = lineRef(pick.path, lines[pick.from]!);
+  const end = lineRef(pick.path, lines[pick.to]!);
+  const where =
+    start && end
+      ? spotLabel({
+          path: pick.path,
+          side: end.side,
+          line: end.line,
+          start: pick.from === pick.to ? null : start,
+        })
+      : pick.path;
+  const save = () => {
+    if (body.trim()) comments.save(body);
+  };
+  const id = `prnote-${pick.path}-${pick.to}`;
+  return (
+    <div className="prnote prnote-new" role="group" aria-label={`Comment on ${where}`}>
+      <label className="label prnote-where" htmlFor={id}>
+        comment on {where}
+        {pick.from === pick.to && (
+          <span className="prnote-hint"> · shift-click another line for a range</span>
+        )}
+      </label>
+      <textarea
+        id={id}
+        rows={3}
+        autoFocus
+        value={body}
+        placeholder="What should change here, and why."
+        onChange={(e) => setBody(e.target.value)}
+        onKeyDown={(e) => noteKeys(e, save, comments.cancel)}
+      />
+      <div className="prnote-do">
+        <button type="button" className="chip prnote-save" disabled={!body.trim()} onClick={save}>
+          Add to review <kbd>ctrl</kbd> <kbd>enter</kbd>
+        </button>
+        <button type="button" className="chip" onClick={comments.cancel}>
+          cancel · esc
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** A comment drafted and not yet sent: edited in place, or dropped. */
+function DraftNote({ draft }: { draft: ReviewDraft }) {
+  const comments = useContext(CommentContext)!;
+  const [editing, setEditing] = useState<string | null>(null);
+  const save = () => {
+    if (editing?.trim()) comments.edit(draft.id, editing);
+    setEditing(null);
+  };
+  return (
+    <div className="prnote" data-draft>
+      <div className="label prnote-where">
+        <span className="prnote-mark" aria-hidden="true">
+          ◆
+        </span>{' '}
+        draft · {spotLabel(draft)}
+      </div>
+      {editing === null ? (
+        <p className="prnote-body">{draft.body}</p>
+      ) : (
+        <textarea
+          rows={3}
+          autoFocus
+          value={editing}
+          aria-label={`Edit the comment on ${spotLabel(draft)}`}
+          onChange={(e) => setEditing(e.target.value)}
+          onKeyDown={(e) => noteKeys(e, save, () => setEditing(null))}
+        />
+      )}
+      <div className="prnote-do">
+        {editing === null ? (
+          <button type="button" className="chip" onClick={() => setEditing(draft.body)}>
+            edit
+          </button>
+        ) : (
+          <button type="button" className="chip prnote-save" onClick={save}>
+            save
+          </button>
+        )}
+        <button type="button" className="chip" onClick={() => comments.remove(draft.id)}>
+          drop
+        </button>
+      </div>
     </div>
   );
 }

@@ -98,6 +98,31 @@ export interface PullDetail {
 export const pullDetailPath = (projectId: string, n: number): string =>
   `/api/pull/${projectId.split('/').map(encodeURIComponent).join('/')}/${n}`;
 
+/**
+ * What changed since a review (#81): the commits the agent pushed after Chris asked for changes,
+ * and their diff, from the reviewed commit to the head. Read from GitHub's compare, so a branch
+ * that merged its base in shows that too, and a force push (`diverged`) shows from the commits'
+ * common ancestor.
+ */
+export interface PullSince {
+  projectId: string;
+  n: number;
+  /** The commit the review was on. */
+  from: string;
+  /** The head now. */
+  to: string;
+  /** GitHub's word for `to` against `from`: ahead, diverged, identical or behind. */
+  status: string;
+  commits: { sha: string; message: string; author: string | null; at: string | null }[];
+  files: PullFile[];
+  /** The compare lists at most 300 files. */
+  filesTruncated: boolean;
+}
+
+/** Where the UI asks for the change since a review (token required). */
+export const pullSincePath = (projectId: string, n: number, sha: string): string =>
+  `${pullDetailPath(projectId, n)}/since/${sha}`;
+
 /** Failing first, then running, then the rest; a lower rank sorts higher. */
 export const checkRank = (c: PullCheck): number =>
   ({ failure: 0, pending: 1, cancelled: 2, success: 3, neutral: 4, skipped: 5 })[c.outcome];

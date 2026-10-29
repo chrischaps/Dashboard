@@ -7,9 +7,16 @@ import type {
   PullComment,
   PullDetail,
   PullFile,
+  PullSince,
   Snapshot,
 } from '@signal/shared';
-import { DEFAULT_MERGE_POLICY, collapseReason, pullKey, splitDiff } from '@signal/shared';
+import {
+  DEFAULT_MERGE_POLICY,
+  collapseReason,
+  isCommitSha,
+  pullKey,
+  splitDiff,
+} from '@signal/shared';
 import { run, type RunResult } from '../../run.js';
 import { githubProjects } from '../github.js';
 import { parseGhOutput, rateLimitWait } from './response.js';
@@ -277,8 +284,82 @@ export function toPullDetail(
 export type PullDetailResult =
   { ok: true; detail: PullDetail } | { ok: false; status: 404 | 502 | 503; error: string };
 
+export type PullSinceResult =
+  { ok: true; since: PullSince } | { ok: false; status: 400 | 404 | 502 | 503; error: string };
+
+/** One file of GitHub's compare (`GET /repos/{r}/compare/{a}...{b}`). */
+interface CompareFile {
+  filename: string;
+  previous_filename?: string;
+  status: string;
+  additions: number;
+  deletions: number;
+  patch?: string;
+}
+
+export interface Compare {
+  status: string;
+  commits: {
+    sha: string;
+    commit: { message: string; author: { name?: string; date?: string } | null };
+    author: { login: string } | null;
+  }[];
+  files?: CompareFile[];
+}
+
+const COMPARE_CHANGE: Record<string, FileChange> = {
+  added: 'added',
+  removed: 'removed',
+  modified: 'modified',
+  renamed: 'renamed',
+  copied: 'copied',
+  changed: 'changed',
+};
+
+/** GitHub's compare as PR focus draws a diff: files with their hunks, commits oldest first. */
+export function toSince(
+  projectId: string,
+  n: number,
+  from: string,
+  to: string,
+  c: Compare,
+): PullSince {
+  const files = (c.files ?? []).map((f): PullFile => {
+    const patch = f.patch ?? null;
+    return {
+      path: f.filename,
+      previousPath: f.previous_filename ?? null,
+      change: COMPARE_CHANGE[f.status] ?? 'changed',
+      additions: f.additions,
+      deletions: f.deletions,
+      patch,
+      collapse: collapseReason(f.filename, patch),
+    };
+  });
+  return {
+    projectId,
+    n,
+    from,
+    to,
+    status: c.status,
+    commits: c.commits.map((k) => ({
+      sha: k.sha,
+      message: k.commit.message,
+      author: k.author?.login ?? k.commit.author?.name ?? null,
+      at: k.commit.author?.date ?? null,
+    })),
+    files,
+    filesTruncated: files.length >= 300,
+  };
+}
+
 export interface PullDetails {
   get(projectId: string, n: number): Promise<PullDetailResult>;
+  /**
+   * What changed on a PR since a commit (#81's "changes since review"): GitHub's compare of that
+   * commit with the head PR focus has, cached by the pair, since two commits never change.
+   */
+  since(projectId: string, n: number, from: string): Promise<PullSinceResult>;
   /** Drops what's cached for a PR, so the next `get` asks GitHub: after Signal acted on it (#80). */
   forget(projectId: string, n: number): void;
 }
@@ -397,9 +478,40 @@ export function pullDetails(options: PullDetailOptions): PullDetails {
     return pr ? `${pr.updatedAt}|${pr.headSha}|${pr.checks}` : '';
   };
 
-  return {
+  const compares = new Map<string, Promise<PullSinceResult>>();
+
+  const details: PullDetails = {
     forget(projectId, n) {
       cache.delete(pullKey(projectId, n));
+    },
+    async since(projectId, n, from) {
+      if (!isCommitSha(from)) return { ok: false, status: 400, error: 'not a full commit sha' };
+      const head = await details.get(projectId, n);
+      if (!head.ok) return head;
+      const to = head.detail.headSha;
+      const key = `${pullKey(projectId, n)}@${from}...${to}`;
+      let pending = compares.get(key);
+      if (!pending) {
+        pending = gh(['api', `repos/${projectId}/compare/${from}...${to}`]).then(
+          (r): PullSinceResult => {
+            if (r.exitCode !== 0) {
+              compares.delete(key);
+              const why = r.stderr.trim().split(/\r?\n/)[0] || `gh exited ${r.exitCode}`;
+              return { ok: false, status: /404|not found/i.test(why) ? 404 : 502, error: why };
+            }
+            try {
+              const c = JSON.parse(r.stdout) as Compare;
+              return { ok: true, since: toSince(projectId, n, from, to, c) };
+            } catch {
+              compares.delete(key);
+              return { ok: false, status: 502, error: "GitHub's compare wasn't JSON" };
+            }
+          },
+        );
+        compares.set(key, pending);
+        while (compares.size > keep) compares.delete(compares.keys().next().value!);
+      }
+      return pending;
     },
     async get(projectId, n) {
       if (!githubProjects(options.snapshot()).includes(projectId))
@@ -427,4 +539,5 @@ export function pullDetails(options: PullDetailOptions): PullDetails {
       return pending;
     },
   };
+  return details;
 }

@@ -70,6 +70,14 @@ describe('pullStatus', () => {
     expect(pullStatus(pr('a/x', 1, over))).toBe(status);
   });
 
+  it('is with the agent while a request for changes is on the head, ready once it pushes (#81)', () => {
+    const at = pr('a/x', 1);
+    const review = { sha: at.headSha, at: '2026-10-29T12:00:00Z', url: 'u' };
+    expect(pullStatus({ ...at, review })).toBe('changes');
+    expect(blocker({ ...at, review })).toBe('changes requested · agent working');
+    expect(pullStatus({ ...at, review: { ...review, sha: 'f'.repeat(40) } })).toBe('ready');
+  });
+
   it('says why one is not ready, and what the card shows', () => {
     expect(blocker(pr('a/x', 1))).toBeNull();
     expect(blocker(pr('a/x', 1, { checks: 'failure' }))).toBe('checks failing');

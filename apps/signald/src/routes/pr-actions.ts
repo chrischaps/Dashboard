@@ -1,10 +1,15 @@
 import type { Context } from 'hono';
 import {
+  MAX_REVIEW_TEXT,
   PR_VERBS,
+  checkDrafts,
+  handoffBrief,
+  handoffRoute,
   heldAfterMerge,
   isCommitSha,
   pullKey,
   pullSession,
+  reviewPayload,
   type HeldClaim,
   type MergePolicy,
   type PrActionRequest,
@@ -12,6 +17,8 @@ import {
   type PrVerb,
   type Run,
 } from '@signal/shared';
+import { handOff, toSentReview } from '../actions/handoff.js';
+import { launcher, type Launcher } from '../actions/launch.js';
 import { githubProjects } from '../collectors/github.js';
 import type { RunResult } from '../run.js';
 import type { RouteDeps, RouteModule } from './index.js';
@@ -26,7 +33,12 @@ import type { RouteDeps, RouteModule } from './index.js';
  *   POST /api/pull/:owner/:repo/:n/update   update a branch that's behind its base
  *   POST /api/pull/:owner/:repo/:n/ready    a draft becomes ready for review
  *   POST /api/pull/:owner/:repo/:n/close    `{ comment? }` close it, saying why
- *   POST /api/pull/:owner/:repo/:n/comment  `{ body }` one comment (#81's request for changes)
+ *   POST /api/pull/:owner/:repo/:n/comment  `{ body }` one comment
+ *   POST /api/pull/:owner/:repo/:n/review   `{ headSha, summary, comments }` (#81) the drafted
+ *                                           line comments as one COMMENT review, "Changes
+ *                                           requested: …", pinned to `headSha`
+ *   POST /api/pull/:owner/:repo/:n/handoff  `{ reviewId, interrupt? }` (#81) that review to the
+ *                                           agent (`handoffRoute`, `actions/handoff.ts`)
  *
  * Every one needs the token, acts only on a project Signal polls, and is recorded as a run of
  * kind `action`, so it shows in the Stream. After any of them the PR's cached detail is
@@ -36,8 +48,21 @@ import type { RouteDeps, RouteModule } from './index.js';
  * answer says who still holds it, and which session, so PR focus can say so.
  */
 export const prActionRoutes: RouteModule = (api, deps) => {
+  // #22's runner, for a review fixer that has to start fresh; made on the first handoff.
+  let launch: Launcher | null = null;
+  const launcherOf = () =>
+    (launch ??= launcher({
+      claude: deps.actions.claude,
+      runs: deps.actions.runs,
+      snapshot: () => deps.store.snapshot(),
+      laptop: () => null,
+    }));
   for (const verb of PR_VERBS)
-    api.post(`/pull/:owner/:repo/:n{[0-9]+}/${verb}`, deps.requireToken, (c) => act(c, verb, deps));
+    api.post(`/pull/:owner/:repo/:n{[0-9]+}/${verb}`, deps.requireToken, (c) =>
+      verb === 'review' || verb === 'handoff'
+        ? requestChanges(c, verb, deps, launcherOf)
+        : act(c, verb, deps),
+    );
 };
 
 /** The longest comment Signal posts; GitHub's own limit is 65,536. */
@@ -153,6 +178,11 @@ export function ghArgs(
       return ['pr', 'close', ...pr, ...(opts.comment ? [`--comment=${opts.comment}`] : [])];
     case 'comment':
       return ['pr', 'comment', ...pr, '--body-file', '-'];
+    case 'review':
+      // The review (summary, line comments, commit) is JSON on stdin, never on the argv.
+      return ['api', '--method', 'POST', `repos/${projectId}/pulls/${n}/reviews`, '--input', '-'];
+    case 'handoff':
+      throw new Error('handoff runs claude, not gh');
   }
 }
 
@@ -190,6 +220,8 @@ function describe(verb: PrVerb, out: RunResult, headMoved: boolean, policy: Merg
     ready: 'Marked ready for review.',
     close: 'Closed.',
     comment: 'Comment posted.',
+    review: 'Review posted.',
+    handoff: 'Handed to the agent.',
   };
   return said ? `${done[verb]} ${said}`.slice(0, 2000) : done[verb];
 }
@@ -209,4 +241,151 @@ function heldClaim(deps: RouteDeps, projectId: string, n: number): HeldClaim | n
     ...held,
     session: s ? { sessionId: s.sessionId, name: s.name, status: s.status, kind: s.kind } : null,
   };
+}
+
+// --- Request changes (#81) -----------------------------------------------------------------
+
+/** A review's own JSON and its line comments: `gh api` reads, no body. */
+export const reviewReadArgs = (projectId: string, n: number, id: number): string[][] => [
+  ['api', `repos/${projectId}/pulls/${n}/reviews/${id}`],
+  ['api', `repos/${projectId}/pulls/${n}/reviews/${id}/comments`],
+];
+
+const parse = (text: string): unknown => {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * `review` posts the drafted line comments as one COMMENT review (GitHub refuses REQUEST_CHANGES
+ * on your own PR), pinned to the commit PR focus showed, and answers each comment's link.
+ * `handoff` reads that review back from GitHub, so the brief quotes what was actually posted,
+ * and gives it to the agent the way `handoffRoute` picks.
+ */
+async function requestChanges(
+  c: Context,
+  verb: 'review' | 'handoff',
+  deps: RouteDeps,
+  launcherOf: () => Launcher,
+) {
+  const projectId = `${c.req.param('owner')}/${c.req.param('repo')}`;
+  const n = Number(c.req.param('n'));
+  const snap = deps.store.snapshot();
+  if (!githubProjects(snap).includes(projectId))
+    return c.json({ error: `${projectId} isn't a GitHub project Signal polls` }, 404);
+  const body = ((await c.req.json().catch(() => ({}))) ?? {}) as PrActionRequest;
+  const known = snap.pulls[pullKey(projectId, n)];
+
+  const { runs } = deps.actions;
+  const started = performance.now();
+  const argv: string[][] = [];
+  const gh = async (args: string[], input?: string): Promise<RunResult> => {
+    argv.push(args);
+    try {
+      return await deps.gh(args, input === undefined ? undefined : { input });
+    } catch (err) {
+      return { stdout: '', stderr: (err as Error).message, exitCode: -1 };
+    }
+  };
+  const said = (r: RunResult) =>
+    (r.exitCode === 0 ? r.stdout : r.stderr || r.stdout).trim() || `gh exited ${r.exitCode}`;
+  const answer = (record: Run, ok: boolean, message: string, extra: Partial<PrActionResult>) => {
+    const result: PrActionResult = {
+      verb,
+      ok,
+      headMoved: false,
+      message,
+      output: message.slice(0, 4000),
+      exitCode: ok ? 0 : 1,
+      argv,
+      noted: false,
+      claim: null,
+      ms: Math.round(performance.now() - started),
+      ...extra,
+    };
+    const finished = runs.finish(record.id, ok ? 'done' : 'failed', result);
+    return c.json({ run: finished, ...result }, ok ? 200 : 502);
+  };
+
+  if (verb === 'review') {
+    if (!isCommitSha(body.headSha))
+      return c.json(
+        { error: 'a review needs the head commit PR focus showed, all 40 characters' },
+        400,
+      );
+    const checked = checkDrafts(body.comments);
+    if (!checked.ok) return c.json({ error: checked.error }, 400);
+    const summary = typeof body.summary === 'string' ? body.summary : '';
+    if (summary.length > MAX_REVIEW_TEXT) return c.json({ error: 'the summary is too long' }, 400);
+
+    const args = ghArgs('review', projectId, n, { policy: deps.mergePolicy(projectId) });
+    const record = runs.create({
+      kind: 'action',
+      args,
+      status: 'running',
+      projectId,
+      issueN: known?.issueN ?? null,
+    });
+    const posted = await gh(
+      args,
+      JSON.stringify(reviewPayload(body.headSha, summary, checked.drafts)),
+    );
+    deps.pulls.forget(projectId, n);
+    if (posted.exitCode !== 0)
+      return answer(record, false, said(posted), { exitCode: posted.exitCode });
+    const json = parse(posted.stdout) as { id?: number } | null;
+    const id = typeof json?.id === 'number' ? json.id : null;
+    // The review is up; its comments' links are a second read, and the review stands without them.
+    const listed = id !== null ? await gh(reviewReadArgs(projectId, n, id)[1]!) : null;
+    const review = toSentReview(json, listed?.exitCode === 0 ? parse(listed.stdout) : []);
+    const count = review?.comments.length ?? checked.drafts.length;
+    return answer(
+      record,
+      true,
+      `Review posted with ${count} line comment${count === 1 ? '' : 's'}, on ${body.headSha.slice(0, 7)}.`,
+      { review },
+    );
+  }
+
+  // handoff
+  if (!Number.isInteger(body.reviewId) || (body.reviewId as number) <= 0)
+    return c.json({ error: 'handoff needs the review to hand over (reviewId)' }, 400);
+  if (!known) return c.json({ error: `Signal hasn't seen ${projectId}#${n} yet` }, 404);
+  const project = snap.projects[projectId]!;
+  const [one, all] = reviewReadArgs(projectId, n, body.reviewId as number);
+  const read = await gh(one!);
+  const listed = read.exitCode === 0 ? await gh(all!) : null;
+  const review =
+    read.exitCode === 0
+      ? toSentReview(parse(read.stdout), listed?.exitCode === 0 ? parse(listed.stdout) : [])
+      : null;
+  const route = handoffRoute(known, snap, { interrupt: body.interrupt === true });
+  const record = runs.create({
+    kind: 'action',
+    args: [
+      'handoff',
+      route.how,
+      'sessionId' in route ? route.sessionId : (route.cwd ?? 'new worktree'),
+    ],
+    status: 'running',
+    projectId,
+    issueN: known.issueN,
+  });
+  if (!review) return answer(record, false, `Couldn't read the review back: ${said(read)}`, {});
+
+  const brief = handoffBrief(known, review, route.how);
+  const done = await handOff(route, brief, known, {
+    claude: deps.actions.claude,
+    launcher: launcherOf(),
+    projectPath: project.path,
+  });
+  argv.push(...done.argv);
+  return answer(record, done.ok, done.message, {
+    exitCode: done.exitCode,
+    review,
+    handoff: { route, brief, sessionId: done.sessionId, url: done.url },
+  });
 }

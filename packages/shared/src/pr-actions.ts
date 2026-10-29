@@ -9,16 +9,30 @@
 import type { Issue, Mergeable, PullRequest } from './model.ts';
 import type { Run } from './actions.ts';
 import type { PullDetail } from './pulls.ts';
+import type { HandoffRoute, ReviewDraft, SentReview } from './review.ts';
 
 /**
  *   merge    `gh pr merge <n> --<method> --match-head-commit <sha> [--delete-branch]`
  *   update   `gh pr update-branch <n>`: merge the base into a branch that's behind
  *   ready    `gh pr ready <n>`: a draft becomes ready for review
  *   close    `gh pr close <n> [--comment …]`
- *   comment  `gh pr comment <n> --body-file -`: an approval note, or #81's request for changes
+ *   comment  `gh pr comment <n> --body-file -`: an approval note
+ *   review   `gh api --method POST repos/{r}/pulls/{n}/reviews --input -` (#81): the line
+ *            comments and a summary as one COMMENT review, "Changes requested: …", pinned to the
+ *            head PR focus showed; the JSON goes in on stdin
+ *   handoff  (#81) that review to the agent: `claude --bg --resume`, a cloud follow-up, or a
+ *            new `claude --bg` in the PR's worktree (`handoffRoute`, review.ts)
  */
-export type PrVerb = 'merge' | 'update' | 'ready' | 'close' | 'comment';
-export const PR_VERBS: readonly PrVerb[] = ['merge', 'update', 'ready', 'close', 'comment'];
+export type PrVerb = 'merge' | 'update' | 'ready' | 'close' | 'comment' | 'review' | 'handoff';
+export const PR_VERBS: readonly PrVerb[] = [
+  'merge',
+  'update',
+  'ready',
+  'close',
+  'comment',
+  'review',
+  'handoff',
+];
 
 export type MergeMethod = 'squash' | 'merge' | 'rebase';
 export const MERGE_METHODS: readonly MergeMethod[] = ['squash', 'merge', 'rebase'];
@@ -34,12 +48,30 @@ export const DEFAULT_MERGE_POLICY: MergePolicy = { method: 'squash', deleteBranc
 
 /** The body of `POST /api/pull/<owner>/<repo>/<n>/<verb>`. */
 export interface PrActionRequest {
-  /** merge (required) and update: the head commit PR focus showed. */
+  /** merge and review (required), update: the head commit PR focus showed. */
   headSha?: string;
   /** merge: an approval note, posted as a PR comment before the merge. comment: the comment. */
   body?: string;
   /** close: a comment saying why, posted with it. */
   comment?: string;
+  /** review: what the line comments add up to, after "Changes requested:". */
+  summary?: string;
+  /** review: the drafted line comments. */
+  comments?: ReviewDraft[];
+  /** handoff: the review to hand over, as `review` answered it. */
+  reviewId?: number;
+  /** handoff: stop a background session that's mid-turn rather than leave the brief to paste. */
+  interrupt?: boolean;
+}
+
+/** What the handoff did, and the brief it gave (or, for `copy`, left to paste). */
+export interface HandoffResult {
+  route: HandoffRoute;
+  brief: string;
+  /** The session that has the review now: the same one resumed, a cloud one, or a new one. */
+  sessionId: string | null;
+  /** A cloud session's page. */
+  url: string | null;
 }
 
 /** Who still holds the PR's issue once it merged (only the claiming session may release it). */
@@ -69,6 +101,10 @@ export interface PrActionResult {
   noted: boolean;
   /** merge: the issue's claim, still held, and the session that holds it, if live. */
   claim: HeldClaim | null;
+  /** review: what GitHub made of it, with each line comment's link. */
+  review?: SentReview | null;
+  /** handoff: who has the review now. */
+  handoff?: HandoffResult | null;
   ms: number;
 }
 
