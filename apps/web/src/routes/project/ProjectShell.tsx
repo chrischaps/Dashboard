@@ -6,7 +6,14 @@ import { Pane } from '../../ui/Pane';
 import { age, ciLabel } from '../field/model';
 import { projectHeader, tabCounts } from './model';
 import { ISSUE_PARAM, PR_PARAM, parseIssueParam, projectPath, type ProjectTabKey } from './route';
-import { IssueFocusSlot, PROJECT_TABS, PrFocusSlot, ProjectDockSlot } from './seams';
+import { openRequest } from '../../actions/request/request';
+import {
+  IssueFocusSlot,
+  PROJECT_TABS,
+  PrFocusSlot,
+  ProjectDockSlot,
+  RequestWorkSlot,
+} from './seams';
 import { isTyping } from '../../keys/typing';
 
 /**
@@ -48,10 +55,17 @@ export function ProjectShell({
   const closePr = drop(PR_PARAM);
 
   // Esc steps back one layer: PR focus, then Issue focus, then the shell itself.
+  // R opens Request Work (#107), from anywhere in the shell but a text field.
   useEffect(() => {
     if (closing) return;
     const onKey = (e: globalThis.KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.defaultPrevented || isTyping(e.target)) return;
+      if (e.defaultPrevented || isTyping(e.target)) return;
+      if (e.key.toLowerCase() === 'r' && !e.ctrlKey && !e.metaKey && !e.altKey && head) {
+        e.preventDefault();
+        openRequest(projectId);
+        return;
+      }
+      if (e.key !== 'Escape') return;
       e.preventDefault();
       if (pr !== null) closePr();
       else if (issue !== null) closeIssue();
@@ -165,7 +179,12 @@ export function ProjectShell({
             );
           })}
         </div>
-        {head && <ProjectDockSlot projectId={projectId} />}
+        {head && (
+          <div className="pshell-acts">
+            <RequestWorkSlot projectId={projectId} />
+            <ProjectDockSlot projectId={projectId} />
+          </div>
+        )}
       </div>
 
       <section

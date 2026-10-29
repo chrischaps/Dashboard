@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import {
   SKILL_RUN_PATH,
+  isRequestWork,
   isRunLive,
   type Run,
   type Skill,
@@ -9,6 +10,7 @@ import {
 } from '@signal/shared';
 import { useSignal } from '../../store/signal';
 import { signalFetch } from '../../token';
+import { openRequest } from '../request/request';
 
 // The skill-run overlay's state (#26). A skill with a JSON result doesn't open the launch form:
 // it opens this, which asks for its inputs (if it has any), runs it through POST
@@ -88,7 +90,13 @@ export const useSkillRunStore = create<SkillRunStore>()((set, get) => ({
 }));
 
 /** Opens the overlay for a skill. The docks and the command bar call this. */
-export const openSkillRun = (open: SkillRunOpen): void => useSkillRunStore.getState().show(open);
+export const openSkillRun = (open: SkillRunOpen): void => {
+  // Request Work's runs open in its own pane (#107), which shows the run and its proposal.
+  const skill = useSignal.getState().state.skills[open.skillId];
+  if (open.projectId && isRequestWork(skill))
+    return openRequest(open.projectId, { runId: open.runId });
+  useSkillRunStore.getState().show(open);
+};
 
 /** True for a skill that runs here, with a panel, rather than as a session. */
 export const runsAsPanel = (skill: Skill | null | undefined): boolean =>

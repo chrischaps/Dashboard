@@ -10,6 +10,7 @@ import { skillCommands } from './skills/commands';
 import { goCommands } from '../command/goCommands';
 import { reviewCommands } from '../command/reviewCommands';
 import { skillRunCommands } from './runs/commands';
+import { requestCommands } from './request/commands';
 import { HaikuPanel } from './runs/HaikuPanel';
 import { SweepPanel } from './runs/sweep/SweepPanel';
 
@@ -68,6 +69,8 @@ export const COMMAND_SOURCES: CommandSource[] = [
   skillRunCommands,
   /** #78: "review #N" (PR focus) for each open PR, "open PRs" for each project with any. */
   reviewCommands,
+  /** #107: "request work in <project>" and "report a bug in <project>". */
+  requestCommands,
 ];
 
 /** Every command for this context, in COMMAND_SOURCES order. The bar (#25) ranks them. */
