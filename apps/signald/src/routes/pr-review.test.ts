@@ -58,8 +58,32 @@ const REVIEW = {
   body: 'Changes requested: two things; --admin && rm -rf / | more',
 };
 const COMMENTS = [
-  { path: 'docs/x.md', line: 3, body: 'Say why.', html_url: `${pr.url}#discussion_r1` },
-  { path: 'docs/x.md', line: 7, body: '"quoted" %PATH%', html_url: `${pr.url}#discussion_r2` },
+  // Newest first, as asked for; another review's comment is left out.
+  {
+    id: 12,
+    pull_request_review_id: 3412,
+    path: 'docs/x.md',
+    line: 7,
+    start_line: 5,
+    body: '"quoted" %PATH%',
+    html_url: `${pr.url}#discussion_r2`,
+  },
+  {
+    id: 11,
+    pull_request_review_id: 3412,
+    path: 'docs/x.md',
+    line: 3,
+    body: 'Say why.',
+    html_url: `${pr.url}#discussion_r1`,
+  },
+  {
+    id: 9,
+    pull_request_review_id: 1,
+    path: 'docs/y.md',
+    line: 1,
+    body: 'old',
+    html_url: `${pr.url}#discussion_r0`,
+  },
 ];
 
 const drafts: ReviewDraft[] = [
@@ -133,7 +157,7 @@ function setup(extra: SignalEvent[] = []) {
       gh.push({ args: [...args], input: options?.input });
       const path = args.find((a) => a.startsWith('repos/')) ?? '';
       if (args.includes('POST')) return Promise.resolve(ok(JSON.stringify(REVIEW)));
-      if (path.endsWith('/comments')) return Promise.resolve(ok(JSON.stringify(COMMENTS)));
+      if (path.includes('/comments')) return Promise.resolve(ok(JSON.stringify(COMMENTS)));
       return Promise.resolve(ok(JSON.stringify(REVIEW)));
     },
     claude: (args, options) => {
@@ -203,11 +227,17 @@ describe('POST …/review: the line comments as one review', () => {
         },
       ],
     });
-    expect(gh[1]!.args).toEqual(['api', `repos/${ID}/pulls/95/reviews/3412/comments`]);
+    expect(gh[1]!.args).toEqual([
+      'api',
+      `repos/${ID}/pulls/95/comments?per_page=100&sort=created&direction=desc`,
+    ]);
     expect(body.review).toMatchObject({
       id: 3412,
       commitId: SHA,
-      comments: [{ url: `${pr.url}#discussion_r1` }, { url: `${pr.url}#discussion_r2` }],
+      comments: [
+        { url: `${pr.url}#discussion_r1`, line: 3, startLine: null },
+        { url: `${pr.url}#discussion_r2`, line: 7, startLine: 5 },
+      ],
     });
     expect(body.run).toMatchObject({ kind: 'action', status: 'done' });
   });
@@ -231,7 +261,7 @@ describe('POST …/handoff: the review to the agent', () => {
     const body = (await res.json()) as PrActionResponse;
     expect(gh.map((c) => c.args)).toEqual([
       ['api', `repos/${ID}/pulls/95/reviews/3412`],
-      ['api', `repos/${ID}/pulls/95/reviews/3412/comments`],
+      ['api', `repos/${ID}/pulls/95/comments?per_page=100&sort=created&direction=desc`],
     ]);
     const bg = claude.find((c) => c.args[0] === '--bg')!;
     expect(bg.cwd).toBe(TREE);
@@ -249,6 +279,9 @@ describe('POST …/handoff: the review to the agent', () => {
     const brief = bg.args.at(-1)!;
     expect(brief).toContain(REVIEW.body);
     expect(brief).toContain(`${pr.url}#discussion_r2`);
+    // The range keeps its lines; the other review's comment stays out.
+    expect(brief).toContain(`2. docs/x.md:5–7 (${pr.url}#discussion_r2)`);
+    expect(brief).not.toContain('docs/y.md');
     expect(brief).toContain(`push to the same branch, ${pr.headRef}`);
     expect(body.handoff).toMatchObject({ route: { how: 'launch', cwd: TREE }, brief });
   });

@@ -127,7 +127,14 @@ export interface SentReview {
   url: string;
   commitId: string;
   body: string;
-  comments: { path: string; line: number | null; body: string; url: string }[];
+  comments: {
+    path: string;
+    line: number | null;
+    /** A range's first line. */
+    startLine?: number | null;
+    body: string;
+    url: string;
+  }[];
 }
 
 /**
@@ -187,6 +194,8 @@ export type HandoffRoute =
     };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const samePath = (a: string | null, b: string) =>
+  a !== null && a.replace(/\\/g, '/').toLowerCase() === b.replace(/\\/g, '/').toLowerCase();
 const isBusy = (s: Session) => s.status === 'working';
 
 /**
@@ -231,14 +240,23 @@ export function handoffRoute(
     };
   }
 
+  // A session that has ended leaves the list, but Signal's run of it stays: one launched for
+  // the PR's issue, or one that worked in the PR's worktree (a fixer from an earlier review).
+  const tree = Object.values(state.worktrees).find(
+    (w) => w.projectId === pr.projectId && w.branch === pr.headRef,
+  );
+  const worktreeOf = (r: Run) => {
+    const w = (r.result as { worktree?: unknown } | null)?.worktree;
+    return typeof w === 'string' ? w : null;
+  };
   const run = Object.values(state.runs)
     .filter(
       (r: Run) =>
         r.kind === 'agent' &&
         r.sessionId &&
         r.projectId === pr.projectId &&
-        pr.issueN !== null &&
-        r.issueN === pr.issueN,
+        ((pr.issueN !== null && r.issueN === pr.issueN) ||
+          (tree !== undefined && samePath(worktreeOf(r), tree.path))),
     )
     .sort((a, b) => b.startedAt.localeCompare(a.startedAt))[0];
   if (run?.sessionId?.startsWith('session_'))
@@ -248,21 +266,16 @@ export function handoffRoute(
       url: run.url,
       why: 'It ran in the cloud: the review goes to it as a follow-up.',
     };
-  if (run?.sessionId && UUID.test(run.sessionId)) {
-    const worktree = (run.result as { worktree?: unknown } | null)?.worktree;
+  if (run?.sessionId && UUID.test(run.sessionId))
     return {
       how: 'resume',
       sessionId: run.sessionId,
-      name: `#${pr.issueN}`,
-      cwd: typeof worktree === 'string' ? worktree : null,
+      name: pr.issueN !== null ? `#${pr.issueN}` : run.sessionId.slice(0, 8),
+      cwd: worktreeOf(run),
       stopFirst: false,
       why: 'Its session has ended: it resumes with the review, same conversation.',
     };
-  }
 
-  const tree = Object.values(state.worktrees).find(
-    (w) => w.projectId === pr.projectId && w.branch === pr.headRef,
-  );
   return {
     how: 'launch',
     cwd: tree?.path ?? null,
@@ -283,6 +296,10 @@ export const reviewSessionName = (pr: Pick<PullRequest, 'n' | 'issueN' | 'title'
     80,
   );
 
+/** `:12`, `:10–14`, or nothing for a comment GitHub has no line for. */
+const lineSpan = (c: { line: number | null; startLine?: number | null }): string =>
+  c.line ? `:${c.startLine && c.startLine !== c.line ? `${c.startLine}–` : ''}${c.line}` : '';
+
 /** What the agent is told: the review word for word, every comment with its link, and how. */
 export function handoffBrief(
   pr: Pick<PullRequest, 'projectId' | 'n' | 'url' | 'headRef' | 'title'>,
@@ -301,7 +318,7 @@ export function handoffBrief(
     lines.push('', `Line comments (${review.comments.length}):`);
     review.comments.forEach((c, i) => {
       lines.push(
-        `${i + 1}. ${c.path}${c.line ? `:${c.line}` : ''} (${c.url})`,
+        `${i + 1}. ${c.path}${lineSpan(c)} (${c.url})`,
         ...c.body
           .trim()
           .split('\n')

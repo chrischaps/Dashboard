@@ -244,6 +244,12 @@ export const MIGRATIONS: readonly string[] = [
     session_pct  REAL NOT NULL
   );
   `,
+
+  // Migration 9 (#81, Request changes): the newest "Changes requested:" review on a PR and the
+  // commit it was on, as JSON ({ sha, at, url }); null when there's none.
+  /* 9 */ `
+  ALTER TABLE pull_request ADD COLUMN review TEXT;
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

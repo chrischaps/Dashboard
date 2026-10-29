@@ -248,7 +248,8 @@ function heldClaim(deps: RouteDeps, projectId: string, n: number): HeldClaim | n
 /** A review's own JSON and its line comments: `gh api` reads, no body. */
 export const reviewReadArgs = (projectId: string, n: number, id: number): string[][] => [
   ['api', `repos/${projectId}/pulls/${n}/reviews/${id}`],
-  ['api', `repos/${projectId}/pulls/${n}/reviews/${id}/comments`],
+  // Newest first, so a long PR's first page has this review's; filtered by review in toSentReview.
+  ['api', `repos/${projectId}/pulls/${n}/comments?per_page=100&sort=created&direction=desc`],
 ];
 
 const parse = (text: string): unknown => {

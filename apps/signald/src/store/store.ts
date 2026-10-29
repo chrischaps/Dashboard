@@ -13,6 +13,7 @@ import {
   type Patch,
   type Project,
   type PullRequest,
+  type PullReview,
   type Run,
   type Session,
   type Skill,
@@ -379,7 +380,7 @@ export class Store {
           `INSERT OR REPLACE INTO pull_request (project_id, n, title, url, state, is_draft,
              head_ref, head_sha, base_ref, mergeable, merge_state, checks, additions, deletions,
              changed_files, comments, closes, issue_n, presentation, created_at, updated_at,
-             merged_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             merged_at, review) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         ).run(
           p.projectId,
           p.n,
@@ -403,6 +404,7 @@ export class Store {
           p.createdAt,
           p.updatedAt,
           p.mergedAt,
+          p.review ? json(p.review) : null,
         );
         return;
       }
@@ -536,6 +538,8 @@ const toPullRequest = (r: Row): PullRequest => ({
   createdAt: str(r.created_at),
   updatedAt: str(r.updated_at),
   mergedAt: strOrNull(r.merged_at),
+  // Only when there is one, like the collector's, so the two never disagree.
+  ...(r.review ? { review: JSON.parse(str(r.review)) as PullReview } : {}),
 });
 
 const toSession = (r: Row): Session => ({

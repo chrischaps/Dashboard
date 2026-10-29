@@ -231,4 +231,20 @@ describe('diffPulls', () => {
       'PR #101 merged · PR 101',
     ]);
   });
+
+  it('stores a request for changes, and reads it back (#81)', () => {
+    const { poll, store, client } = harness();
+    const review = {
+      body: 'Changes requested: times.',
+      submittedAt: at(1),
+      url: 'https://github.com/a/b/pull/102#r',
+      commit: { oid: 'sha102' },
+    };
+    poll(repo([pull(102, { reviews: { nodes: [review] } })]));
+    const want = { sha: 'sha102', at: at(1), url: review.url };
+    expect(store.snapshot().pulls['a/b#102']!.review).toEqual(want);
+    expect(client().pulls['a/b#102']!.review).toEqual(want);
+    // Polled again unchanged, it publishes nothing.
+    expect(poll(repo([pull(102, { reviews: { nodes: [review] } })]))).toEqual([]);
+  });
 });

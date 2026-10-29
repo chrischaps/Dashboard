@@ -182,14 +182,23 @@ interface ReviewJson {
   body: string | null;
 }
 interface ReviewCommentJson {
+  id: number;
+  pull_request_review_id: number | null;
   path: string;
   line: number | null;
   original_line?: number | null;
+  start_line?: number | null;
+  original_start_line?: number | null;
   body: string;
   html_url: string;
 }
 
-/** `review` → `SentReview`; null when it isn't one. */
+/**
+ * `review` and the PR's line comments → `SentReview`; null when it isn't one. The comments come
+ * from the PR's list (`GET …/pulls/{n}/comments`), kept to this review's: the review's own list
+ * (`…/reviews/{id}/comments`) leaves out the line numbers (measured on Dashboard#95, 2026-10-29).
+ * Oldest first, as they were written.
+ */
 export function toSentReview(review: unknown, comments: unknown): SentReview | null {
   const r = review as Partial<ReviewJson> | null;
   if (!r || typeof r.id !== 'number' || typeof r.html_url !== 'string') return null;
@@ -199,11 +208,15 @@ export function toSentReview(review: unknown, comments: unknown): SentReview | n
     url: r.html_url,
     commitId: r.commit_id ?? '',
     body: r.body ?? '',
-    comments: list.map((c) => ({
-      path: c.path,
-      line: c.line ?? c.original_line ?? null,
-      body: c.body,
-      url: c.html_url,
-    })),
+    comments: list
+      .filter((c) => c.pull_request_review_id === r.id)
+      .sort((a, b) => a.id - b.id)
+      .map((c) => ({
+        path: c.path,
+        line: c.line ?? c.original_line ?? null,
+        startLine: c.start_line ?? c.original_start_line ?? null,
+        body: c.body,
+        url: c.html_url,
+      })),
   };
 }

@@ -206,6 +206,19 @@ describe('handoffRoute: who gets the review', () => {
     });
   });
 
+  it('resumes the fixer an earlier review launched in the worktree of a PR with no issue', () => {
+    const route = handoffRoute(
+      { ...pr, issueN: null },
+      state(
+        [],
+        [tree()],
+        // Windows spells the same folder with backslashes.
+        [run({ issueN: null, result: { worktree: tree().path.replaceAll('/', '\\') } })],
+      ),
+    );
+    expect(route).toMatchObject({ how: 'resume', sessionId: UUID, stopFirst: false });
+  });
+
   it('follows up a cloud session in the cloud', () => {
     const route = handoffRoute(
       pr,
