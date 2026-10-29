@@ -84,7 +84,7 @@ export const goCommands: CommandSource = (ctx) => {
     );
   for (const issue of issues) {
     const project = state.projects[issue.projectId]!;
-    out.push(...issueCommands(issue, project));
+    out.push(...issueCommands(issue, project, state.skills));
   }
 
   const pulls = Object.values(state.pulls)
@@ -174,7 +174,7 @@ function projectCommands(p: Project): Command[] {
   return out;
 }
 
-function issueCommands(issue: Issue, project: Project): Command[] {
+function issueCommands(issue: Issue, project: Project, skills: Snapshot['skills']): Command[] {
   const { projectId, n } = issue;
   const ref = issueRef(projectId, n);
   const open = issue.state === 'open';
@@ -203,13 +203,15 @@ function issueCommands(issue: Issue, project: Project): Command[] {
     for (const action of ISSUE_ACTIONS) {
       const run = action.run;
       if (!run) continue;
+      if (action.deciding && !issue.labels.includes(NEEDS_DECISION)) continue;
+      const pending = action.blocked?.(skills, projectId) ?? action.pending;
       out.push({
         id: `issue:${action.key}:${ref}`,
         label: `${action.label} ${JOIN[action.key] ?? 'on'} #${n}`,
-        group: action.key === 'send-agent' ? 'launch' : 'go',
+        group: action.key === 'send-agent' || action.key === 'memo' ? 'launch' : 'go',
         hint: `${issue.title} · ${project.name}`,
         keywords: [issue.title, ...keywords],
-        ...(action.pending ? { pending: action.pending } : {}),
+        ...(pending ? { pending } : {}),
         run: () => run({ projectId, issue: n, detail: null }),
       });
     }

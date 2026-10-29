@@ -1,5 +1,5 @@
 import type { FoundPresentation, IssueDetail, PresentationSource, Snapshot } from '@signal/shared';
-import { findPresentations, issueKey, mergePresentations } from '@signal/shared';
+import { findMemo, findPresentations, issueKey, mergePresentations } from '@signal/shared';
 import { run, type RunResult } from '../../run.js';
 import { githubProjects } from '../github.js';
 import { parseGhOutput, rateLimitWait } from './response.js';
@@ -13,7 +13,7 @@ import { parseGhOutput, rateLimitWait } from './response.js';
  * The same query reads the comments and the PRs that closed the issue, for the presentations
  * they link (`@signal/shared`'s `presentations.ts`): a task's page is linked from its PR's body
  * or closing comment, and from the issue's own comments. Their text is scanned here and only
- * the links leave signald.
+ * the links leave signald, except a decision memo's (#68), which Issue focus shows whole.
  */
 export const ISSUE_QUERY = `
 query ($owner: String!, $name: String!, $n: Int!) {
@@ -104,6 +104,7 @@ export function toIssueDetail(projectId: string, node: IssueNode, fetchedAt: Dat
     updatedAt: node.updatedAt,
     fetchedAt: fetchedAt.toISOString(),
     presentations: issuePresentations(node),
+    memo: findMemo(node.comments.nodes ?? []),
   };
 }
 

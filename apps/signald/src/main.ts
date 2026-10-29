@@ -6,7 +6,7 @@ import { endOrphanedSkillRuns, runsOf } from './actions/runs.js';
 import { createApp } from './app.js';
 import { buildCollector } from './collectors/build.js';
 import { claimsCollector } from './collectors/claims.js';
-import { fakeCollector } from './collectors/fake.js';
+import { fakeCollector, fakeIssueDetails } from './collectors/fake.js';
 import { gitCollector } from './collectors/git.js';
 import { githubCollector } from './collectors/github.js';
 import { registryCollector } from './collectors/registry.js';
@@ -47,6 +47,8 @@ void uploads.prune(namedByRuns(store.db)).then((gone) => {
 });
 const app = createApp(config, {
   store,
+  // The demo has no GitHub; its issues are read from the fake (#68), so Issue focus opens.
+  ...(config.fake ? { issues: fakeIssueDetails(() => store.snapshot()) } : {}),
   sizes: worktrees,
   vault,
   uploads,

@@ -16,6 +16,7 @@ import { ISSUE_ACTIONS } from '../routes/project/focus/actions';
 import { prFocusPath } from '../routes/project/pr/open';
 import { notePath } from '../routes/project/vault/links';
 import { PROJECT_TAB_KEYS, projectPath } from '../routes/project/route';
+import { useSignal } from '../store/signal';
 import { issueRef, noteCommand } from './goCommands';
 
 // "Every action in the UI can also be reached from the command bar" (#25), checked against the
@@ -206,6 +207,42 @@ describe('every UI action on main is in the command bar', () => {
       skillId: null,
       from: 'focus',
     });
+  });
+
+  it('"Draft a decision memo for #557" launches the decision-memo skill on it (#68)', () => {
+    const memo: Skill = {
+      id: 'global:decision-memo',
+      name: 'decision-memo',
+      source: 'global',
+      projectId: null,
+      path: '/skills/decision-memo/SKILL.md',
+      description: null,
+      dashboard: null,
+    };
+    // Without the skill installed it's listed, inert, saying what to do.
+    const bare = byId(ctx(null)).get(`issue:memo:${issueRef(CAPITOL, 557)}`)!;
+    expect(bare.label).toBe('Draft a decision memo for #557');
+    expect(bare.pending).toMatch(/skills\/decision-memo/);
+    // Only a needs-decision issue has one.
+    expect(byId(ctx(null)).has(`issue:memo:${issueRef(SIGNAL, 25)}`)).toBe(false);
+
+    const state = { ...STATE, skills: { ...STATE.skills, [memo.id]: memo } };
+    useSignal.setState({ state });
+    try {
+      const cmd = byId({ state, projectId: null, navigate: vi.fn() }).get(
+        `issue:memo:${issueRef(CAPITOL, 557)}`,
+      )!;
+      expect(cmd.pending).toBeUndefined();
+      cmd.run(ctx(null));
+      expect(useLaunchStore.getState().request).toEqual({
+        projectId: CAPITOL,
+        issues: [557],
+        skillId: 'global:decision-memo',
+        from: 'focus',
+      });
+    } finally {
+      useSignal.setState({ state: emptySnapshot() });
+    }
   });
 
   it('every skill on a dock, wherever the dock is', () => {

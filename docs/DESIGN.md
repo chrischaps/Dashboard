@@ -273,6 +273,15 @@ inputs:
 - `images` takes paste (Ctrl V a screenshot), drop or a file picker, with thumbnails and a remove button. Each picture goes first to `POST /api/uploads` (multipart, token and origin checked like every POST, the body capped at 5 MB plus framing). signald judges it by its magic bytes and header, never its name, so a `.png` with HTML inside is a 415. It is stored as `~/.signal/uploads/<sha256>.<ext>`, a name signald chose, and the answer is `{ id, path, type, bytes, width, height }`. The run sends only ids. The skill gets `shots=["C:/…/<sha256>.png", …]`, absolute paths, and `--add-dir ~/.signal/uploads` so it may Read there. It still needs `Read` in its `allowed-tools`.
 - Uploads and text files that no run has named for 7 days are pruned when signald starts. `.claude/skills/read-back` is the test skill: it quotes the paragraphs back and says what each picture shows.
 
+### Decision memos (#68)
+
+Issue focus on an open `needs-decision` issue offers **Draft a decision memo…**, and so does the command bar ("Draft a decision memo for #557"). Both open the launch form with the issue and the `decision-memo` skill picked (`skills/decision-memo`, found the way request-work is: the project's copy, then the global one). Until the skill is installed the button stays inert and says how to install it.
+
+- **Where a memo goes: a comment on the issue.** Chris chose this over a Vault note. Every machine and agent sees it there, beside the discussion it settles. The comment's first line is `<!-- signal:decision-memo -->`. `skills/decision-memo/scripts/post.mjs` adds it and checks the four sections (The question, Options, What we already know, Recommendation) before it posts, so the agent never types the marker.
+- **What the agent reads.** `scripts/context.mjs <N>` gives the issue and every comment, the issues it names, and the Vault notes that name it, by the same direct rule as #19's threads. The skill writes nothing else: no code, no labels, no claim.
+- **Where it shows.** signald already reads an issue's last 50 comments for Issue focus. `IssueDetail.memo` is the newest marked one (`findMemo`), and Issue focus draws it above the body. The Board's Decide cards ask for their issue's detail too, the same cached call, and add "✎ memo drafted" when a memo exists. That card links to `#memo`.
+- `--fake` serves Issue focus for the demo project (`demo/workshop`), whose issue #1 is a decision with a memo, so the whole path can be previewed without GitHub.
+
 ## 9. Sweep: the first one-off skill
 
 **Sweep** finds stale work and what it costs, shows it, and cleans up only what is provably safe. It is a real skill (`skills/sweep/SKILL.md`), so it also works from any Claude session. Signal adds the visual panel.

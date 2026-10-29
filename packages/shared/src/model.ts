@@ -1,6 +1,7 @@
 // The entities of DESIGN.md §7, as the daemon stores them and the UI holds them.
 // Timestamps are ISO-8601 strings; sizes are bytes.
 
+import type { DecisionMemo } from './decision-memo.ts';
 import type { FoundPresentation, Presentation } from './presentations.ts';
 import type { PullReview } from './review.ts';
 
@@ -234,6 +235,8 @@ export interface IssueDetail {
    * it and their comments, oldest first. Vault notes add theirs in `IssueThread`.
    */
   presentations: Presentation[];
+  /** The newest decision memo among its last 50 comments (#68), or null. */
+  memo: DecisionMemo | null;
 }
 
 /** Where the UI asks for an `IssueDetail`. */

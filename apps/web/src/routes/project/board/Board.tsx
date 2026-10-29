@@ -2,7 +2,8 @@ import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from
 import { Link } from 'react-router';
 import { useSignal } from '../../../store/signal';
 import { Pane } from '../../../ui/Pane';
-import { waited } from '../../field/needs';
+import { waited, type Decision } from '../../field/needs';
+import { useIssueDetail } from '../focus/useIssueDetail';
 import { prFocusPath } from '../pr/open';
 import { blocker, checksLabel, mergeLabel, sizeLabel, type PullStatus } from '../../field/pulls';
 import { projectPath } from '../route';
@@ -227,17 +228,44 @@ export function Board({ projectId }: { projectId: string }) {
         empty="nothing to decide"
       >
         {lanes.decide.map((d) => (
-          <Card
-            key={d.key}
-            tone="attention"
-            n={d.issue.n}
-            to={focus(d.issue.n)}
-            title={d.issue.title}
-            note={`◆ waiting ${waited(d.days)}`}
-          />
+          <DecideCard key={d.key} decision={d} projectId={projectId} to={focus(d.issue.n)} />
         ))}
       </Lane>
     </div>
+  );
+}
+
+/**
+ * A decision, and whether a memo has been drafted for it (#68). The memo lives in a comment, so
+ * each card asks signald for its issue in full, as Issue focus does: one point each, cached
+ * until the issue changes. Until the answer comes, or if it can't, the card says only how long
+ * it has waited.
+ */
+function DecideCard({
+  decision,
+  projectId,
+  to,
+}: {
+  decision: Decision;
+  projectId: string;
+  to: string;
+}) {
+  const { detail } = useIssueDetail(projectId, decision.issue.n);
+  const memo = detail?.memo ?? null;
+  return (
+    <Card
+      tone="attention"
+      n={decision.issue.n}
+      to={memo ? `${to}#memo` : to}
+      title={decision.issue.title}
+      note={
+        <>
+          ◆ waiting {waited(decision.days)}
+          {memo && <span className="board-memo"> · ✎ memo drafted</span>}
+        </>
+      }
+      hint={memo ? 'Open Issue focus: the decision memo is at the top' : undefined}
+    />
   );
 }
 

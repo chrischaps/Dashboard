@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { emptySnapshot, type IssueDetail, type Snapshot } from '@signal/shared';
+import {
+  DECISION_MEMO_MARKER,
+  emptySnapshot,
+  type IssueDetail,
+  type Snapshot,
+} from '@signal/shared';
 import { createApp } from '../../app.js';
 import { loadConfig } from '../../config.js';
 import type { RunResult } from '../../run.js';
@@ -127,11 +132,39 @@ describe('issueDetails', () => {
         updatedAt: '2026-10-28T11:55:22Z',
         fetchedAt: T0.toISOString(),
         presentations: [],
+        memo: null,
       },
     });
     expect(calls[0]).toContain('-F');
     expect(calls[0]).toContain('n=557');
     expect(calls[0]).toContain('owner=chrischaps');
+  });
+
+  it('carries the newest decision memo among the comments (#68), whole', async () => {
+    const memo = (text: string, at: string) => ({
+      body: `${DECISION_MEMO_MARKER}\n${text}`,
+      url: `https://github.com/${ID}/issues/557#issuecomment-${at.slice(11, 13)}`,
+      createdAt: at,
+    });
+    const issue = {
+      ...node(),
+      comments: {
+        totalCount: 3,
+        nodes: [
+          memo('## Decision memo\nKeep grass.', '2026-10-28T12:00:00Z'),
+          { body: 'Not convinced.', url: 'c', createdAt: '2026-10-28T13:00:00Z' },
+          memo('## Decision memo\nRaise the cap.', '2026-10-28T14:00:00Z'),
+        ],
+      },
+    };
+    const { gh } = fakeGh(reply({ data: { repository: { issue } } }));
+    const got = await issueDetails({ snapshot: () => snapshot(), gh, now: () => T0 }).get(ID, 557);
+    expect(got.ok && got.detail.memo).toEqual({
+      body: '## Decision memo\nRaise the cap.',
+      url: `https://github.com/${ID}/issues/557#issuecomment-14`,
+      createdAt: '2026-10-28T14:00:00Z',
+      drafts: 2,
+    });
   });
 
   it('reuses its answer until the snapshot says the issue changed', async () => {
