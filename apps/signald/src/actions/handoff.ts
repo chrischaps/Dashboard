@@ -25,6 +25,8 @@ export interface HandoffDone {
   ok: boolean;
   sessionId: string | null;
   url: string | null;
+  /** `launch`: the new session's run, which PR focus follows while it waits for a slot (#133). */
+  runId?: string | null;
   message: string;
   /** Each claude call, as run (the binary left out). */
   argv: string[][];
@@ -164,6 +166,7 @@ export async function handOff(
         ok: out.ok,
         sessionId: out.run.sessionId,
         url: null,
+        runId: out.run.id,
         message: out.queued
           ? `Every slot on this machine is taken (agentBudget), so "${p.name}" is queued, ` +
             `${ordinal(out.queued.position)}; it starts with the review when a slot frees.`

@@ -1,4 +1,10 @@
-import { issueKey, type Session, type SessionStatus, type Snapshot } from '@signal/shared';
+import {
+  issueKey,
+  type Session,
+  type SessionStatus,
+  type Slots,
+  type Snapshot,
+} from '@signal/shared';
 
 // The Working pane (#89): every session at work across the projects, in one column beside the
 // Field. The sessions collector (#9) already knows all of it; this only arranges it.
@@ -115,4 +121,53 @@ export function moved(
   const out = new Set<string>();
   for (const [id, s] of Object.entries(after)) if (before[id]?.status !== s.status) out.add(id);
   return out;
+}
+
+/** A launch waiting for a slot (#133), under the working sessions, next to start first. */
+export interface QueuedRow {
+  key: string;
+  runId: string;
+  projectId: string | null;
+  projectName: string;
+  issue: { n: number; title: string | null } | null;
+  /** The session it will be, `#133 Show the budget…`. */
+  name: string;
+  position: number;
+  /** How long it has waited, in ms. */
+  ms: number;
+}
+
+/** The queue as the pane lists it. Hidden projects' launches still wait, so they still show. */
+export function queuedRows(
+  slots: Pick<Slots, 'queue'>,
+  state: Pick<Snapshot, 'projects' | 'issues'>,
+  now = Date.now(),
+): QueuedRow[] {
+  return slots.queue.map(({ run, place, position }) => {
+    const project = run.projectId ? state.projects[run.projectId] : undefined;
+    return {
+      key: run.id,
+      runId: run.id,
+      projectId: project ? run.projectId : null,
+      projectName: project?.name ?? run.projectId ?? '—',
+      issue:
+        run.issueN === null
+          ? null
+          : {
+              n: run.issueN,
+              title:
+                (run.projectId && state.issues[issueKey(run.projectId, run.issueN)]?.title) || null,
+            },
+      name: place.name,
+      position,
+      ms: Math.max(0, now - place.at),
+    };
+  });
+}
+
+/** The pane's slot line: "3 / 5 slots", or null with no budget (then nothing says slots). */
+export function slotsMeta(slots: Pick<Slots, 'budget' | 'used' | 'queue'>): string | null {
+  if (slots.budget === null) return null;
+  const waiting = slots.queue.length;
+  return `${slots.used} / ${slots.budget} slots${waiting > 0 ? ` · ${waiting} queued` : ''}`;
 }

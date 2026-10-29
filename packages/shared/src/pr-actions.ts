@@ -72,6 +72,8 @@ export interface HandoffResult {
   sessionId: string | null;
   /** A cloud session's page. */
   url: string | null;
+  /** `launch`: the new session's run, so PR focus can say it's waiting for a slot (#133). */
+  runId?: string | null;
 }
 
 /** Who still holds the PR's issue once it merged (only the claiming session may release it). */

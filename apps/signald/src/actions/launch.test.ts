@@ -1,4 +1,4 @@
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -10,6 +10,7 @@ import type {
   Session,
   Skill,
 } from '@signal/shared';
+import { LAUNCH_BUDGET_PATH, cancelQueuedPath } from '@signal/shared';
 import { createApp } from '../app.js';
 import { loadConfig } from '../config.js';
 import { loadRegistryConfig, validateConfigLayer } from '../registry/config.js';
@@ -850,6 +851,101 @@ describe('the agent budget and the launch queue (#132)', () => {
       write(null);
       store.publish(session('c', 'idle')); // any session event drains
       await expect.poll(() => store.run(held.outcomes[0]!.run.id)!.status).toBe('running');
+      store.close();
+    });
+
+    const call = async (
+      app: ReturnType<typeof createApp>,
+      token: string | null,
+      path: string,
+      json?: unknown,
+    ) => {
+      const res = await app.request(at(path), {
+        method: json === undefined && !path.endsWith('cancel') ? 'GET' : 'POST',
+        headers: {
+          ...(token ? { 'x-signal-token': token } : {}),
+          ...(json !== undefined ? { 'content-type': 'application/json' } : {}),
+        },
+        body: json !== undefined ? JSON.stringify(json) : undefined,
+      });
+      return { status: res.status, json: (await res.json().catch(() => null)) as unknown };
+    };
+
+    it('a cancelled queued run leaves the queue, ends stopped, and nothing is spawned (#133)', async () => {
+      const { config, dbPath } = setup(1);
+      const store = opened(dbPath);
+      store.publish(session('a'));
+      const { claude, launches } = manyClaude();
+      const app = createApp(config, { store, claude });
+      const answer = await post(app, config.token, body({ issues: [557, 558] }));
+      const [first, second] = answer.outcomes.map((o) => o.run.id);
+
+      // The token is required, as for every POST.
+      expect((await call(app, null, cancelQueuedPath(first!))).status).toBe(403);
+      const done = await call(app, config.token, cancelQueuedPath(first!));
+      expect(done.status).toBe(200);
+      expect(store.run(first!)).toMatchObject({
+        status: 'stopped',
+        result: { cancelled: { name: '#557 Grass caps the faucet' } },
+      });
+      expect(store.run(first!)!.endedAt).not.toBeNull();
+      // The one behind it moves up; a second cancel of the same run is refused.
+      expect(queueOf(store.liveRuns()).map((r) => r.id)).toEqual([second]);
+      expect((await call(app, config.token, cancelQueuedPath(first!))).status).toBe(409);
+      expect((await call(app, config.token, cancelQueuedPath('nope'))).status).toBe(404);
+
+      // When the slot frees, only the run still queued starts.
+      store.publish({ kind: 'session.ended', sessionId: 'a' });
+      await expect.poll(() => store.run(second!)!.status).toBe('running');
+      expect(launches).toHaveLength(1);
+      expect(launches[0]!.args).toContain('#558 Bots & | "quotes"');
+      expect(store.run(first!)!.status).toBe('stopped');
+      store.close();
+    });
+
+    it('the budget is read and written through the route, keeping the rest of the file (#133)', async () => {
+      const { config, dbPath } = setup(1);
+      const path = join(config.home, 'config.local.json');
+      writeFileSync(
+        path,
+        JSON.stringify({ roots: ['~/dev'], laptop: 'laptop', agentBudget: 1 }, null, 2),
+      );
+      const store = opened(dbPath);
+      store.publish(session('a'));
+      const { claude, launches } = manyClaude();
+      const app = createApp(config, { store, claude });
+      const answer = await post(app, config.token, body({ issues: [557] }));
+      expect(answer.outcomes[0]!.queued).toEqual({ position: 1 });
+
+      expect((await call(app, config.token, LAUNCH_BUDGET_PATH)).json).toEqual({
+        budget: 1,
+        path,
+      });
+      expect((await call(app, config.token, LAUNCH_BUDGET_PATH, { budget: 0 })).status).toBe(400);
+      expect((await call(app, null, LAUNCH_BUDGET_PATH, { budget: 2 })).status).toBe(403);
+
+      // Raising it writes that one field and drains: the queued run starts with no other event.
+      const raised = await call(app, config.token, LAUNCH_BUDGET_PATH, { budget: 2 });
+      expect(raised).toEqual({ status: 200, json: { budget: 2, path } });
+      expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({
+        roots: ['~/dev'],
+        laptop: 'laptop',
+        agentBudget: 2,
+      });
+      await expect.poll(() => store.run(answer.outcomes[0]!.run.id)!.status).toBe('running');
+      expect(launches).toHaveLength(1);
+
+      expect((await call(app, config.token, LAUNCH_BUDGET_PATH, { budget: null })).json).toEqual({
+        budget: null,
+        path,
+      });
+
+      // A file someone has broken by hand is left as it is, and said.
+      writeFileSync(path, '{ "agentBudget": 3, ');
+      const broken = await call(app, config.token, LAUNCH_BUDGET_PATH, { budget: 4 });
+      expect(broken.status).toBe(409);
+      expect(broken.json).toMatchObject({ error: expect.stringMatching(/not valid JSON/) });
+      expect(readFileSync(path, 'utf8')).toBe('{ "agentBudget": 3, ');
       store.close();
     });
   });

@@ -392,6 +392,6 @@ async function requestChanges(
   return answer(record, done.ok, done.message, {
     exitCode: done.exitCode,
     review,
-    handoff: { route, brief, sessionId: done.sessionId, url: done.url },
+    handoff: { route, brief, sessionId: done.sessionId, url: done.url, runId: done.runId ?? null },
   });
 }

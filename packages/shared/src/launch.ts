@@ -1,4 +1,5 @@
-import type { Run, RunTarget } from './actions.ts';
+import { isRunLive, type Run, type RunTarget } from './actions.ts';
+import type { Session, SessionStatus } from './model.ts';
 
 // --- Launch (#22): the form's request and the daemon's answer ------------------------------
 //
@@ -92,3 +93,107 @@ export function sessionName(
 /** The sessions a launch makes: one per issue, or one for them all (a skill alone is one). */
 export const sessionGroups = (issues: readonly number[], perIssue: boolean): number[][] =>
   issues.length === 0 ? [[]] : perIssue ? issues.map((n) => [n]) : [[...issues]];
+
+// --- The budget and the queue (#132, #133) --------------------------------------------------
+//
+// signald decides with these (`actions/launch.ts`); the Field, the launch form, the Board and PR
+// focus draw the same numbers from the snapshot, so what they show is what signald counts.
+
+/**
+ * What holds one of this machine's slots (DESIGN.md §8, "The agent budget"):
+ *
+ * - a session `claude agents` lists as working or waiting (on a permission, on Chris), whoever
+ *   started it: Signal, a terminal or the desktop app. Idle, done and failed sessions free it;
+ * - a launch Signal has started (or is starting) whose session isn't listed yet. `link()` can
+ *   take 10 s to find it, and counting from spawn is what stops two launches in that gap from
+ *   both taking the last slot. One that never links stops counting after LINK_GRACE_MS, so a
+ *   lost link can't hold a slot for ever.
+ *
+ * Cloud and laptop sessions run elsewhere, so they neither count nor wait.
+ */
+const HOLDS_SLOT: ReadonlySet<SessionStatus> = new Set(['working', 'waiting']);
+export const LINK_GRACE_MS = 120_000;
+
+/** Runs that spawn here: `--bg` in a worktree or the checkout. */
+export const runsHere = (target: RunTarget | null): boolean =>
+  target === 'worktree' || target === 'checkout';
+
+/** A queued launch's place: when it joined, and what it needs to start without its request. */
+export interface QueuedPlace {
+  /** Epoch ms, strictly increasing within a signald, so the order is never a tie. */
+  at: number;
+  name: string;
+  /** `Planned.cwd`, for #81's review fixer; null starts in the project's checkout. */
+  cwd: string | null;
+  /** `Planned.worktree`, the `--worktree` name (already in `args`). */
+  worktree: string | null;
+}
+
+/** The run's place in the queue, or null when it isn't waiting for a slot. */
+export function queuedPlace(run: Run): QueuedPlace | null {
+  if (run.kind !== 'agent' || run.status !== 'queued') return null;
+  const r = run.result as { queued?: QueuedPlace } | null;
+  return r && typeof r === 'object' && r.queued && typeof r.queued.at === 'number'
+    ? r.queued
+    : null;
+}
+
+/** The queue, next to start first. */
+export const queueOf = (runs: readonly Run[]): Run[] =>
+  runs
+    .filter((r) => queuedPlace(r))
+    .sort((a, b) => queuedPlace(a)!.at - queuedPlace(b)!.at || a.id.localeCompare(b.id));
+
+/** What the budget counts against: the listed sessions and every live run. */
+export interface Occupancy {
+  sessions: readonly Session[];
+  /** Every `queued` or `running` run, however old (`Store.liveRuns`). */
+  runs: readonly Run[];
+}
+
+/** How many slots are held now (HOLDS_SLOT's note says what holds one). */
+export function slotsUsed(o: Occupancy, now: number): number {
+  const listed = new Set(o.sessions.map((s) => s.sessionId));
+  let used = o.sessions.filter((s) => HOLDS_SLOT.has(s.status)).length;
+  for (const r of o.runs) {
+    if (r.kind !== 'agent' || !runsHere(r.target) || !isRunLive(r) || queuedPlace(r)) continue;
+    if (r.sessionId && listed.has(r.sessionId)) continue; // its session counts, by its status
+    if (now - Date.parse(r.startedAt) < LINK_GRACE_MS) used++;
+  }
+  return used;
+}
+
+/** This machine's budget, as `GET /api/launch/budget` answers it and `POST` takes it (#133). */
+export interface AgentBudget {
+  /** `agentBudget` as the config has it; null is no limit. */
+  budget: number | null;
+  /** The file a change is written to: this machine's config.local.json. */
+  path: string;
+}
+
+/** The slots and the queue, as the views draw them (#133). */
+export interface Slots {
+  /** null: no budget, so nothing anywhere says "slots". */
+  budget: number | null;
+  used: number;
+  /** Next to start first; `position` is 1 for the next. */
+  queue: { run: Run; place: QueuedPlace; position: number }[];
+}
+
+export function slotsOf(o: Occupancy, budget: number | null, now: number): Slots {
+  return {
+    budget,
+    used: slotsUsed(o, now),
+    queue: queueOf(o.runs).map((run, i) => ({ run, place: queuedPlace(run)!, position: i + 1 })),
+  };
+}
+
+/** "queued, 2nd of 3", or "queued, next" alone: a queued launch's place, as every view says it. */
+export const queuedText = (position: number, of: number): string =>
+  of > 1 ? `queued, ${ordinal(position)} of ${of}` : 'queued, next';
+
+export const LAUNCH_BUDGET_PATH = '/api/launch/budget';
+
+/** Cancels a queued launch (token required): it ends `stopped`, and nothing is ever spawned. */
+export const cancelQueuedPath = (runId: string): string =>
+  `/api/launch/queue/${encodeURIComponent(runId)}/cancel`;

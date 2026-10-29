@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
 import { Link } from 'react-router';
+import { issueKey, queuedText } from '@signal/shared';
+import { useSlots } from '../../../actions/launch/budget';
 import { useSignal } from '../../../store/signal';
 import { Pane } from '../../../ui/Pane';
 import { waited, type Decision } from '../../field/needs';
@@ -10,7 +12,8 @@ import { projectPath } from '../route';
 import { board, type WorkingCard } from './lanes';
 import './Board.css';
 
-type Tone = 'live' | 'idle' | 'signal' | 'review' | 'landed' | 'attention';
+/** `queued`: a launch waiting for a slot (#133), at the foot of Working. */
+type Tone = 'live' | 'idle' | 'signal' | 'review' | 'landed' | 'attention' | 'queued';
 
 /**
  * The Board tab (#14): six lanes side by side, Working · Idle · Claimed · Review · Landed
@@ -27,6 +30,11 @@ export function Board({ projectId }: { projectId: string }) {
     const id = setInterval(() => setNow(Date.now()), 60_000);
     return () => clearInterval(id);
   }, []);
+
+  // #133: this project's launches waiting for a slot, each with its place in the whole queue.
+  const slots = useSlots();
+  const queued = slots.queue.filter((q) => q.run.projectId === projectId);
+  const issueTitle = (n: number) => state.issues[issueKey(projectId, n)]?.title;
 
   const focus = (n: number) => projectPath(projectId, 'board', { issue: n });
   const waiting = lanes.working.filter((c) => c.session.status === 'waiting').length;
@@ -69,10 +77,30 @@ export function Board({ projectId }: { projectId: string }) {
         title="working"
         tone="live"
         count={lanes.working.length}
-        meta={waiting ? `${waiting} waiting on you` : 'sessions in flight'}
+        meta={[
+          waiting ? `${waiting} waiting on you` : 'sessions in flight',
+          queued.length > 0 && `${queued.length} queued`,
+        ]
+          .filter(Boolean)
+          .join(' · ')}
         empty="nothing in flight"
       >
         {lanes.working.map(sessionCard)}
+        {queued.map(({ run, place, position }) => (
+          <Card
+            key={run.id}
+            tone="queued"
+            n={run.issueN}
+            to={run.issueN != null ? focus(run.issueN) : undefined}
+            title={(run.issueN != null && issueTitle(run.issueN)) || place.name}
+            note={
+              <>
+                ⧗ {queuedText(position, slots.queue.length)} · waiting for a slot
+                {slots.budget !== null && ` · ${slots.used} / ${slots.budget} slots`}
+              </>
+            }
+          />
+        ))}
       </Lane>
 
       <Lane

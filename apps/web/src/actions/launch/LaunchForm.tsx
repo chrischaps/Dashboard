@@ -6,6 +6,7 @@ import {
   LAUNCH_PATH,
   LAUNCH_TARGETS_PATH,
   dockedSkills,
+  queuedText,
   skillCommand,
   skillDocPath,
   skillLabel,
@@ -24,10 +25,12 @@ import { Pane } from '../../ui/Pane';
 import { Button } from '../../ui/primitives';
 import type { LaunchRequest } from '../launch';
 import { skillGist, skillOrigin } from '../skills/model';
+import { cancelQueued, placeIn, useSlots } from './budget';
 import {
   launchBlocker,
   parseIssueList,
   previewSessions,
+  slotsLine,
   stageOf,
   trustHint,
   useLaunchPrefs,
@@ -118,6 +121,8 @@ export function LaunchForm({ request, onClose }: { request: LaunchRequest; onClo
   };
   const blocker = launchBlocker(body);
   const cloud = target === 'cloud';
+  const slots = useSlots();
+  const slotNote = slotsLine(slots, target, Math.max(preview.length, 1));
 
   const submit = async (e?: FormEvent) => {
     e?.preventDefault();
@@ -330,6 +335,14 @@ export function LaunchForm({ request, onClose }: { request: LaunchRequest; onClo
 
             <div className="lf-foot">
               <span className="label">{blocker ?? 'ctrl enter'}</span>
+              {slotNote && (
+                <span
+                  className="lf-slots"
+                  data-full={slots.used >= (slots.budget ?? Infinity) || undefined}
+                >
+                  {slotNote}
+                </span>
+              )}
               <Button type="submit" disabled={!!blocker || sending || !targets}>
                 {sending ? 'starting…' : count > 1 ? `Launch ${count}` : 'Launch'}
               </Button>
@@ -364,19 +377,25 @@ function Sent({
     return useSignal.subscribe((s) => mark(Object.keys(s.state.sessions)));
   }, [seen]);
 
-  const stages = sent.outcomes.map((o) => stageOf(o, runs[o.run.id], { sessions }, seen, sent.at));
+  const slots = useSlots();
+  const stages = sent.outcomes.map((o) =>
+    stageOf(o, runs[o.run.id], { sessions }, seen, sent.at, placeIn(slots, o.run)),
+  );
   const onBoard = stages.every((s) => s.stage === 'board');
   const inCloud = stages.some((s) => s.stage === 'cloud');
   const refused = stages.filter((s) => s.stage === 'refused').length;
+  const queued = stages.filter((s) => s.stage === 'queued').length;
   const note = onBoard
     ? 'all on the Board · closing'
     : refused === stages.length
       ? 'nothing started'
-      : inCloud && stages.every((s) => s.stage === 'cloud' || s.stage === 'board')
-        ? 'started · the cloud has no Board row; its link is here, its claims on the Board'
-        : refused > 0
-          ? `${refused} refused · following the rest to the Board`
-          : 'following each session to the Board';
+      : queued > 0
+        ? `${queued === stages.length ? (queued === 1 ? 'queued' : `all ${queued} queued`) : `${queued} queued`} · ${slots.used} of ${slots.budget ?? '?'} slots used · each starts by itself when one frees`
+        : inCloud && stages.every((s) => s.stage === 'cloud' || s.stage === 'board')
+          ? 'started · the cloud has no Board row; its link is here, its claims on the Board'
+          : refused > 0
+            ? `${refused} refused · following the rest to the Board`
+            : 'following each session to the Board';
 
   // Everything is on the Board: leave it on screen a beat, then close. A cloud launch stays
   // open, since its claude.ai link is the one place to follow it from (#21 §6).
@@ -404,11 +423,32 @@ function Sent({
 }
 
 function SentRow({ outcome, stage }: { outcome: LaunchOutcome; stage: Stage }) {
+  const [cancelling, setCancelling] = useState(false);
+  const [cancelError, setCancelError] = useState<string | null>(null);
+  const cancel = async () => {
+    setCancelling(true);
+    setCancelError(await cancelQueued(outcome.run.id));
+    setCancelling(false);
+  };
   return (
     <li className="lf-trace" data-stage={stage.stage}>
       <span className="lf-trace-name">{outcome.name}</span>
       <span className="lf-trace-line" aria-hidden="true" />
-      <span className="lf-trace-where">{stageText(stage)}</span>
+      <span className="lf-trace-where">
+        {stageText(stage)}
+        {stage.stage === 'queued' && (
+          <button
+            type="button"
+            className="lf-cancel"
+            disabled={cancelling}
+            aria-label={`Cancel ${outcome.name}, ${queuedText(stage.position, stage.of)}`}
+            onClick={() => void cancel()}
+          >
+            {cancelling ? 'cancelling…' : 'cancel'}
+          </button>
+        )}
+      </span>
+      {cancelError && <p className="label lf-warning">{cancelError}</p>}
       {stage.stage === 'refused' && (
         <div className="lf-refusal">
           <pre className="lf-error">{stage.error}</pre>
@@ -429,6 +469,8 @@ function stageText(stage: Stage) {
   switch (stage.stage) {
     case 'refused':
       return '✗ refused';
+    case 'queued':
+      return `⧗ ${queuedText(stage.position, stage.of)}`;
     case 'starting':
       return '… starting';
     case 'linked':

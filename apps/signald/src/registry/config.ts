@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -345,6 +345,47 @@ export function loadRegistryConfig(
   const shared = read(sharedPath, 'shared');
   const local = read(localPath, 'local');
   return { ...mergeConfig(shared, local), sharedPath, localPath, problems };
+}
+
+/**
+ * Sets `agentBudget` in this machine's config.local.json (#133), from the Working pane. It reads
+ * the file, changes that one field, checks the result with the validator startup uses, and
+ * writes it through a temporary file and a rename, so a hand edit's other fields survive and a
+ * reader never sees half a file. A file that doesn't parse or validate as it stands is left
+ * alone and said: fixing it is a person's job, and writing over it would lose what they meant.
+ */
+export function writeAgentBudget(
+  home: string,
+  budget: number | null,
+): { ok: true; path: string } | { ok: false; error: string } {
+  const path = join(home, LOCAL_CONFIG_FILE);
+  let parsed: unknown = { ...DEFAULT_LOCAL_CONFIG };
+  if (existsSync(path)) {
+    try {
+      parsed = JSON.parse(readFileSync(path, 'utf8'));
+    } catch (err) {
+      return {
+        ok: false,
+        error: `${path} is not valid JSON, so it was left alone: ${(err as Error).message}`,
+      };
+    }
+    if (!isObject(parsed))
+      return { ok: false, error: `${path} is not a JSON object, so it was left alone` };
+    const now = validateConfigLayer(parsed);
+    if (!now.ok)
+      return {
+        ok: false,
+        error: `${path} is invalid, so it was left alone:\n  ${now.errors.join('\n  ')}`,
+      };
+  }
+  const next = { ...(parsed as Record<string, unknown>), agentBudget: budget };
+  const checked = validateConfigLayer(next);
+  if (!checked.ok) return { ok: false, error: checked.errors.join('; ') };
+  mkdirSync(dirname(path), { recursive: true });
+  const tmp = `${path}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n');
+  renameSync(tmp, path);
+  return { ok: true, path };
 }
 
 /** One line per field, saying which file it came from; the daemon logs it at startup. */

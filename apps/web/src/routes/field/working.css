@@ -190,3 +190,79 @@ button.working-main:focus-visible,
 [data-motion='reduce'] .working-row[data-pulse] {
   box-shadow: inset 2px 0 0 var(--tone);
 }
+
+/* The budget and the queue (#133). */
+.working-slots {
+  color: var(--text-soft);
+  font-variant-numeric: tabular-nums;
+}
+.working-slots[data-full] {
+  color: var(--attention-ink);
+}
+
+/* Waiting for a slot: under the working rows, set apart by a dashed rule, dim until it starts. */
+.working-queue {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--edge-faint);
+}
+.working-queued .working-main,
+.working-queued .working-age {
+  color: var(--muted);
+}
+.working-queued .working-who {
+  color: var(--attention-ink);
+}
+.working-pos {
+  display: inline-grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  border: 1px dashed var(--tone);
+  border-radius: 50%;
+}
+
+.working-cancel {
+  padding: 0 4px;
+  font: inherit;
+  color: var(--muted);
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+.working-cancel:hover,
+.working-cancel:focus-visible {
+  color: var(--attention-ink);
+}
+.working-cancel:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.working-error {
+  font-size: var(--fs-small);
+  color: var(--attention-ink);
+}
+
+.working-budget {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.working-budget label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.working-budget input {
+  width: 4.5em;
+  padding: 2px 6px;
+  font: inherit;
+  color: var(--bright);
+  background: transparent;
+  border: 1px solid var(--edge);
+  border-radius: 2px;
+}

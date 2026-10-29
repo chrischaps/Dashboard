@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import {
   handoffRoute,
+  queuedText,
   reviewBody,
   spotLabel,
   type HandoffRoute,
@@ -10,6 +11,7 @@ import {
   type ReviewDraft,
   type SentReview,
 } from '@signal/shared';
+import { placeIn, useSlots } from '../../../actions/launch/budget';
 import { postSessionAction } from '../../../actions/sessions/model';
 import { useSignal } from '../../../store/signal';
 import { Button, asksFirst } from '../../../ui/primitives';
@@ -314,6 +316,34 @@ export function RequestChanges({
   );
 }
 
+/**
+ * A review fixer launched into a full budget (#133): "waiting for a slot, 2nd of 3" while it's
+ * queued, then that it started, read live from the run, so the line moves without a reload.
+ */
+function WaitingForSlot({ runId }: { runId: string }) {
+  const slots = useSlots();
+  const run = useSignal((s) => s.state.runs[runId]);
+  const place = placeIn(slots, { id: runId });
+  // A run that left the queue says so: `queuedAt` once it started, `cancelled` if it never did.
+  const left = run?.result as { queuedAt?: string; cancelled?: unknown } | null | undefined;
+  const wasQueued = !!left && (left.queuedAt !== undefined || left.cancelled !== undefined);
+  if (place)
+    return (
+      <p className="prsent-handed prsent-queued" data-tone="attention">
+        ⧗ waiting for a slot · {queuedText(place.position, place.of)}
+        {slots.budget !== null && ` · ${slots.used} / ${slots.budget} in use`}
+      </p>
+    );
+  if (!wasQueued || !run) return null;
+  return (
+    <p className="prsent-handed" data-tone={run.status === 'stopped' ? 'error' : 'ok'}>
+      {run.status === 'stopped'
+        ? '○ cancelled before it started'
+        : '● a slot freed: it has started with the review'}
+    </p>
+  );
+}
+
 /** The review as GitHub has it, and who has it now. */
 function Sent({
   review,
@@ -356,6 +386,7 @@ function Sent({
           {handed.text}
         </p>
       )}
+      {handoff?.runId && <WaitingForSlot runId={handoff.runId} />}
       {handoff?.route.how === 'copy' && <Paste route={handoff.route} brief={handoff.brief} />}
       {handoff?.url && (
         <a href={handoff.url} target="_blank" rel="noreferrer noopener">

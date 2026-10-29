@@ -8,7 +8,18 @@ import { projectPath } from '../project/route';
 import { SESSION_STATUS } from '../project/sessions/model';
 import { useNow } from '../project/sessions/parts';
 import { PULSE_MS } from './pulse';
-import { elapsed, moved, restingLabel, workingView, type WorkingRow } from './working';
+import { queuedText } from '@signal/shared';
+import { cancelQueued, useBudget, useBudgetStore, useSlots } from '../../actions/launch/budget';
+import {
+  elapsed,
+  moved,
+  queuedRows,
+  restingLabel,
+  slotsMeta,
+  workingView,
+  type QueuedRow,
+  type WorkingRow,
+} from './working';
 import { emptyWords, FreshnessTag, useFreshness } from '../../ui/Freshness';
 import './working.css';
 
@@ -28,6 +39,10 @@ export function WorkingPane() {
   const [resting, setResting] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
   const fresh = useFreshness(SOURCES);
+  const slots = useSlots();
+  const budget = useBudget();
+  const queued = useMemo(() => queuedRows(slots, state, now), [slots, state, now]);
+  const slotLine = slotsMeta(slots);
 
   const n = view.busy.length;
   const row = (r: WorkingRow) => (
@@ -45,6 +60,14 @@ export function WorkingPane() {
       title="working"
       meta={
         <>
+          {slotLine && (
+            <span
+              className="working-slots"
+              data-full={slots.used >= (slots.budget ?? Infinity) || undefined}
+            >
+              {slotLine} ·{' '}
+            </span>
+          )}
           {n > 0
             ? `across ${view.projects} ${view.projects === 1 ? 'project' : 'projects'}`
             : 'nothing running'}{' '}
@@ -55,14 +78,19 @@ export function WorkingPane() {
       countLabel={n === 1 ? 'session' : 'sessions'}
       className="working"
       footer={
-        view.resting.length > 0 ? (
-          <Chip onClick={() => setResting((r) => !r)} pressed={resting}>
-            {resting ? 'hide resting' : restingLabel(view.resting)}
-          </Chip>
-        ) : undefined
+        (view.resting.length > 0 || budget) && (
+          <>
+            {view.resting.length > 0 && (
+              <Chip onClick={() => setResting((r) => !r)} pressed={resting}>
+                {resting ? 'hide resting' : restingLabel(view.resting)}
+              </Chip>
+            )}
+            {budget && <BudgetField budget={budget.budget} path={budget.path} />}
+          </>
+        )
       }
     >
-      {n === 0 ? (
+      {n === 0 && queued.length === 0 ? (
         <span className="working-empty">
           <span>
             {emptyWords(fresh, 'Nothing running.')} Agents you send show up here while they work.
@@ -77,8 +105,17 @@ export function WorkingPane() {
           </Button>
         </span>
       ) : (
-        <ol className="working-list" aria-label="Working sessions, longest-running first">
-          {view.busy.map(row)}
+        n > 0 && (
+          <ol className="working-list" aria-label="Working sessions, longest-running first">
+            {view.busy.map(row)}
+          </ol>
+        )
+      )}
+      {queued.length > 0 && (
+        <ol className="working-list working-queue" aria-label="Waiting for a slot, next first">
+          {queued.map((q) => (
+            <QueuedItem key={q.key} row={q} of={queued.length} />
+          ))}
         </ol>
       )}
       {resting && view.resting.length > 0 && (
@@ -87,6 +124,145 @@ export function WorkingPane() {
         </ol>
       )}
     </Pane>
+  );
+}
+
+/**
+ * A launch waiting for a slot (#133): where it'll run, its place, how long it has waited, and a
+ * cancel that takes it off the queue without anything ever being spawned.
+ */
+function QueuedItem({ row: q, of }: { row: QueuedRow; of: number }) {
+  const navigate = useNavigate();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const to = q.projectId
+    ? q.issue
+      ? projectPath(q.projectId, 'issues', { issue: q.issue.n })
+      : projectPath(q.projectId, 'board')
+    : null;
+  const place = queuedText(q.position, of);
+  const cancel = async () => {
+    setBusy(true);
+    setError(await cancelQueued(q.runId));
+    setBusy(false);
+  };
+  const main = (
+    <>
+      <span className="working-where">
+        <span className="working-project">{q.projectName}</span>
+        {q.issue && <span className="working-n">#{q.issue.n}</span>}
+        {q.issue?.title && <span className="working-title">{q.issue.title}</span>}
+      </span>
+      <span className="working-who">
+        {place}
+        {!q.issue && ` · ${q.name}`}
+      </span>
+    </>
+  );
+  return (
+    <li className="working-row working-queued" data-tone="attention">
+      <span className="working-glyph working-pos" aria-hidden="true">
+        {q.position}
+      </span>
+      {to ? (
+        <button
+          type="button"
+          className="working-main"
+          onClick={() => void navigate(to)}
+          aria-label={`${q.projectName}, ${q.name}: ${place}, waiting ${elapsed(q.ms)}`}
+        >
+          {main}
+        </button>
+      ) : (
+        <span className="working-main">{main}</span>
+      )}
+      <span className="working-age" title="waiting for a slot">
+        {elapsed(q.ms)}
+      </span>
+      <button
+        type="button"
+        className="working-cancel"
+        disabled={busy}
+        aria-label={`Cancel ${q.name}: it never starts`}
+        title="Take it off the queue; nothing is started"
+        onClick={() => void cancel()}
+      >
+        {busy ? '…' : '×'}
+      </button>
+      {error && <span className="working-acts working-error">{error}</span>}
+    </li>
+  );
+}
+
+/**
+ * This machine's budget, changed in place (#133): it writes `agentBudget` to config.local.json
+ * through signald, which drains the queue if the new number has room.
+ */
+function BudgetField({ budget, path }: { budget: number | null; path: string }) {
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const save = async (value: number | null) => {
+    setSaving(true);
+    const err = await useBudgetStore.getState().set(value);
+    setSaving(false);
+    setError(err);
+    if (!err) setEditing(false);
+  };
+  if (!editing)
+    return (
+      <Chip
+        onClick={() => {
+          setText(budget === null ? '' : String(budget));
+          setError(null);
+          setEditing(true);
+        }}
+      >
+        <span title={`agentBudget in ${path}`}>
+          {budget === null ? 'no budget · set one' : `budget ${budget}`}
+        </span>
+      </Chip>
+    );
+  const n = Number(text);
+  const valid = text.trim() !== '' && Number.isInteger(n) && n >= 1;
+  return (
+    <form
+      className="working-budget"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (valid) void save(n);
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') {
+          e.stopPropagation();
+          setEditing(false);
+        }
+      }}
+    >
+      <label className="label">
+        slots
+        <input
+          type="number"
+          min={1}
+          step={1}
+          inputMode="numeric"
+          value={text}
+          autoFocus
+          aria-label="Agent budget: how many sessions may be live on this machine"
+          onChange={(e) => setText(e.target.value)}
+        />
+      </label>
+      <Button type="submit" variant="ghost" disabled={!valid || saving}>
+        {saving ? 'saving…' : 'set'}
+      </Button>
+      {budget !== null && (
+        <Button variant="ghost" disabled={saving} onClick={() => void save(null)}>
+          no limit
+        </Button>
+      )}
+      {error && <span className="working-error">{error}</span>}
+    </form>
   );
 }
 

@@ -378,3 +378,39 @@ select.lf-input option {
     animation: none !important;
   }
 }
+
+/* The budget (#133): the slots beside Launch, and a launch waiting for one. */
+.lf-slots {
+  margin-left: auto;
+  font-size: var(--fs-small);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.lf-slots[data-full] {
+  color: var(--attention-ink);
+}
+
+/* Queued: the trace is drawn but dim and dotted, a line that hasn't been lit yet. */
+.lf-trace[data-stage='queued'] .lf-trace-line {
+  background: none;
+  border-top: 1px dashed var(--edge);
+  height: 0;
+}
+.lf-trace[data-stage='queued'] .lf-trace-where {
+  color: var(--attention-ink);
+}
+
+.lf-cancel {
+  margin-left: 8px;
+  padding: 0;
+  font: inherit;
+  color: var(--muted);
+  background: none;
+  border: 0;
+  border-bottom: 1px dotted currentColor;
+  cursor: pointer;
+}
+.lf-cancel:hover,
+.lf-cancel:focus-visible {
+  color: var(--bright);
+}
