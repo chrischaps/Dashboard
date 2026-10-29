@@ -7,8 +7,11 @@ import { run, type RunResult } from '../run.js';
 import { Store } from '../store/store.js';
 import {
   claimsCollector,
+  claimStyle,
   diffClaims,
   holderFrom,
+  holderFromComments,
+  listClaims,
   localRemote,
   parseLsRemote,
   readHolder,
@@ -132,6 +135,77 @@ describe('readHolder', () => {
       at: '2026-10-28T09:00:00.000Z',
     });
     expect(calls).toEqual([['gh', 'api', `repos/${REPO}/commits/claim/issue-7`]]);
+  });
+});
+
+describe("Soba's claims: the work branch itself (tools/claim.py)", () => {
+  // Soba's real wording, from #496's claim commit and comment.
+  const claimCommit = 'Claim #496 from LEGION at 2026-10-28T20:38:12-04:00';
+  const claimComment =
+    'Claimed on 2026-10-28 by an agent on `LEGION`, on branch `issue-496`. Deleting the branch from origin releases the claim.';
+
+  it('lists issue-<n> branches, and only those', () => {
+    const out = [
+      `${SHA}\trefs/heads/issue-496`,
+      `${'b'.repeat(40)}\trefs/heads/claim/issue-3`,
+      `${'c'.repeat(40)}\trefs/heads/issue-notes`,
+      `${'d'.repeat(40)}\trefs/heads/master`,
+    ].join('\n');
+    expect(parseLsRemote(out, 'issue-branch')).toEqual([{ n: 496, sha: SHA }]);
+    expect(parseLsRemote(out)).toEqual([{ n: 3, sha: 'b'.repeat(40) }]);
+  });
+
+  it('names the machine from the claim commit', () => {
+    expect(holderFrom(claimCommit)).toBe('LEGION');
+  });
+
+  it('asks origin for issue-* and reads the claim commit on issue-<n>', async () => {
+    const calls: string[][] = [];
+    const runner: Runner = async (file, args) => {
+      calls.push([file, ...args]);
+      return file === 'git'
+        ? ok(`${SHA}\trefs/heads/issue-496\n`)
+        : commit(claimCommit, '2026-10-29T00:38:12Z');
+    };
+    const claims = await listClaims(project(), runner, 'issue-branch');
+    expect(claims).toEqual([{ n: 496, sha: SHA }]);
+    expect(await readHolder(project(), claims![0]!, runner, 'issue-branch')).toEqual({
+      by: 'LEGION',
+      at: '2026-10-29T00:38:12.000Z',
+    });
+    expect(calls).toEqual([
+      ['git', '-C', '/nowhere/capitol', 'ls-remote', 'origin', 'refs/heads/issue-*'],
+      ['gh', 'api', `repos/${REPO}/commits/issue-496`],
+    ]);
+  });
+
+  it('once work is pushed over the claim, takes the holder from the claim comment', async () => {
+    const runner: Runner = async (_file, args) =>
+      args[1]!.includes('/comments')
+        ? ok(
+            JSON.stringify([
+              { body: 'Looks good', created_at: '2026-10-28T23:00:00Z' },
+              { body: claimComment, created_at: '2026-10-29T00:38:20Z' },
+            ]),
+          )
+        : commit('[Polish] A cable dropped on a jack says why', '2026-10-29T00:51:00Z');
+    expect(await readHolder(project(), { n: 496, sha: SHA }, runner, 'issue-branch')).toEqual({
+      by: 'LEGION',
+      at: '2026-10-29T00:38:20.000Z',
+    });
+    expect(holderFromComments([{ body: 'no claim here', created_at: 'x' }])).toBeNull();
+  });
+
+  it("the repo's claim tool picks the style", () => {
+    const root = mkdtempSync(join(tmpdir(), 'signal-style-'));
+    try {
+      expect(claimStyle({ path: root })).toBe('claim-branch');
+      mkdirSync(join(root, 'tools'));
+      writeFileSync(join(root, 'tools', 'claim.py'), '');
+      expect(claimStyle({ path: root })).toBe('issue-branch');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
 
