@@ -1,7 +1,8 @@
 import { randomBytes } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   LAUNCH_MODELS,
   LAUNCH_MODES,
@@ -41,17 +42,27 @@ import type { Runs } from './runs.js';
 
 // --- What claude prints (none of it is a documented contract, so it's read here only) -------
 
-/** `backgrounded · 84ee74f4 · #21 spike probe A` (the dots are U+00B7). */
+/**
+ * claude colours its output when it thinks a terminal is there (signald inherits `TERM`), so
+ * the id arrives as `\x1b[36m68b2a81a\x1b[39m`. Everything claude prints is read through this.
+ */
+// eslint-disable-next-line no-control-regex
+export const plain = (text: string): string => text.replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, '');
+
+/** `backgrounded · 84ee74f4 · #21 spike probe A` (the dots are U+00B7), colours and all. */
 export function parseBackgrounded(stdout: string): { shortId: string; name: string } | null {
-  const m = /^backgrounded · ([0-9a-f]{8}) · (.*)$/m.exec(stdout);
+  const m = /^backgrounded \u00b7 ([0-9a-f]{8}) \u00b7 (.*)$/m.exec(plain(stdout));
   return m ? { shortId: m[1]!, name: m[2]!.trim() } : null;
 }
 
-/** The `claude agents --json --all` row whose 8-hex `id` is this one: its uuid and folder. */
+/**
+ * The `claude agents --json --all` row whose 8-hex `id` is this one: its uuid, its folder, and
+ * its pid once its process is up (a just-launched row has none for a moment).
+ */
 export function findAgent(
   stdout: string,
   shortId: string,
-): { sessionId: string; cwd: string | null } | null {
+): { sessionId: string; cwd: string | null; pid: number | null } | null {
   let rows: unknown;
   try {
     rows = JSON.parse(stdout);
@@ -63,7 +74,11 @@ export function findAgent(
     if (!r || typeof r !== 'object') continue;
     const sessionId = typeof r.sessionId === 'string' ? r.sessionId : null;
     if (sessionId && (r.id === shortId || sessionId.startsWith(`${shortId}-`)))
-      return { sessionId, cwd: typeof r.cwd === 'string' ? r.cwd : null };
+      return {
+        sessionId,
+        cwd: typeof r.cwd === 'string' ? r.cwd : null,
+        pid: typeof r.pid === 'number' ? r.pid : null,
+      };
   }
   return null;
 }
@@ -182,28 +197,41 @@ export function laptopDir(projectPath: string, home = homedir()): string | null 
   return `~/${rel.replaceAll('\\', '/')}`;
 }
 
-/** Windows Terminal reads `;` in its arguments as "next command"; `\;` is a literal one. */
-export const wtEscape = (arg: string): string => arg.replaceAll(';', '\\;');
+/**
+ * A tab title Windows Terminal will carry: it reads `;` as "next command", drops `"`, and a
+ * newline loses the tab, so those go (measured 2026-10-28).
+ */
+export const wtTitle = (title: string): string =>
+  title
+    .replace(/[;"\r\n]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim() || 'claude --cloud';
 
+/** `cloud-tab.mjs`, which the tab runs with node: it starts `claude --cloud` from a prompt file. */
+export const CLOUD_TAB = fileURLToPath(new URL('./cloud-tab.mjs', import.meta.url));
+
+/**
+ * The tab a cloud launch opens. Only plain paths go through Windows Terminal's command line
+ * (it mangles anything else); the prompt goes through a file.
+ */
 export function cloudTerminalArgs(
   title: string,
   cwd: string,
-  prompt: string,
+  promptFile: string,
   debugFile: string,
-  bin = 'claude',
+  node = process.execPath,
 ): string[] {
   return [
     '-w',
     'new',
     'new-tab',
     '--title',
-    wtEscape(title),
+    wtTitle(title),
     '-d',
     cwd,
-    bin,
-    '--cloud',
-    wtEscape(prompt),
-    '--debug-file',
+    node,
+    CLOUD_TAB,
+    promptFile,
     debugFile,
   ];
 }
@@ -295,6 +323,7 @@ export interface LauncherDeps {
   /** Other programs (`git`, `ssh`, `wt.exe`), argument arrays only. Tests pass a recorder. */
   spawn?: (file: string, args: readonly string[], options?: { cwd?: string }) => Promise<RunResult>;
   readText?: (path: string) => Promise<string>;
+  writeText?: (path: string, text: string) => Promise<void>;
   sleep?: (ms: number) => Promise<void>;
   /** How long to look for a session in `claude agents` / the cloud's debug log. */
   linkTimeoutMs?: number;
@@ -303,6 +332,12 @@ export interface LauncherDeps {
   tmp?: string;
   /** Called when a background link step ends; tests await it. */
   onLinked?: (run: Run) => void;
+  /**
+   * A session on this machine was just listed by `claude agents --json --all` (its stdout,
+   * and the uuid). The route puts it on the Board at once rather than at the sessions
+   * collector's next poll, up to 5 s later.
+   */
+  onListed?: (agentsJson: string, sessionId: string) => void;
 }
 
 export interface Launcher {
@@ -313,23 +348,36 @@ export interface Launcher {
 export function launcher(deps: LauncherDeps): Launcher {
   const spawn = deps.spawn ?? spawnRun;
   const readText = deps.readText ?? ((p: string) => readFile(p, 'utf8'));
+  const writeText = deps.writeText ?? ((p: string, text: string) => writeFile(p, text, 'utf8'));
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const pollMs = deps.pollMs ?? 250;
   const { claude, runs } = deps;
 
   /** stderr as claude wrote it; stdout when stderr is only the cold-start notice or empty. */
   const refusal = (r: RunResult) => {
-    const err = r.stderr.replace(/^Starting background service…\s*/m, '').trim();
-    return err || r.stdout.trim() || `claude exited with ${r.exitCode}`;
+    const err = plain(r.stderr)
+      .replace(/^Starting background service…\s*/m, '')
+      .trim();
+    return err || plain(r.stdout).trim() || `claude exited with ${r.exitCode}`;
   };
 
   /** Polls a lister until the 8-hex id shows up, then puts the uuid on the run. */
-  const link = async (runId: string, shortId: string, list: () => Promise<RunResult>) => {
+  const link = async (
+    runId: string,
+    shortId: string,
+    list: () => Promise<RunResult>,
+    local: boolean,
+  ) => {
     const until = Date.now() + (deps.linkTimeoutMs ?? 10_000);
     for (;;) {
       const r = await list().catch(() => null);
       const found = r && r.exitCode === 0 ? findAgent(r.stdout, shortId) : null;
-      if (found) return runs.update(runId, { sessionId: found.sessionId });
+      if (found) {
+        // Listed, maybe still without a pid (its process takes a second or more to start); the
+        // sessions collector counts such a row too (`parseAgents`), so it stays on the Board.
+        if (local) deps.onListed?.(r!.stdout, found.sessionId);
+        return runs.update(runId, { sessionId: found.sessionId });
+      }
       if (Date.now() >= until) return runs.get(runId)!;
       await sleep(pollMs);
     }
@@ -351,17 +399,18 @@ export function launcher(deps: LauncherDeps): Launcher {
       r = await spawn('ssh', sshArgs(host, dir, args));
       list = () => spawn('ssh', [host, 'claude agents --json --all']);
     } else {
-      r = await claude(args, { cwd: project.path });
+      r = await claude(args, { cwd: project.path, handsOff: true });
       list = () => claude(['agents', '--json', '--all'], { cwd: project.path });
     }
     const bg = r.exitCode === 0 ? parseBackgrounded(r.stdout) : null;
-    if (!bg) return failed(run, p, r.exitCode === 0 ? `no session id in: ${r.stdout}` : refusal(r));
+    if (!bg)
+      return failed(run, p, r.exitCode === 0 ? `no session id in: ${plain(r.stdout)}` : refusal(r));
     const worktree = p.worktree ? join(project.path, '.claude', 'worktrees', p.worktree) : null;
     const started = runs.update(run.id, {
       status: 'running',
       result: { shortId: bg.shortId, ...(worktree ? { worktree } : {}) },
     });
-    void link(run.id, bg.shortId, list).then((linked) => deps.onLinked?.(linked));
+    void link(run.id, bg.shortId, list, !host).then((linked) => deps.onLinked?.(linked));
     return { run: started, name: p.name, ok: true, error: null };
   };
 
@@ -372,7 +421,9 @@ export function launcher(deps: LauncherDeps): Launcher {
     tmp: string,
   ): Promise<LaunchOutcome> => {
     const debugFile = join(tmp, `signal-cloud-${run.id}.log`);
-    const t = await spawn('wt.exe', cloudTerminalArgs(p.name, project.path, p.prompt, debugFile));
+    const promptFile = join(tmp, `signal-cloud-${run.id}.prompt`);
+    await writeText(promptFile, p.prompt);
+    const t = await spawn('wt.exe', cloudTerminalArgs(p.name, project.path, promptFile, debugFile));
     if (t.exitCode !== 0) return failed(run, p, refusal(t));
     const until = Date.now() + (deps.cloudTimeoutMs ?? 45_000);
     for (;;) {
@@ -435,9 +486,7 @@ export function launcher(deps: LauncherDeps): Launcher {
       const tmp = deps.tmp ?? tmpdir();
       const pushError = body.target === 'cloud' ? await pushFirst(project) : null;
 
-      const outcomes: LaunchOutcome[] = [];
-      // One at a time: the first may start claude's background service, which the rest share.
-      for (const p of planned) {
+      const one = async (p: Planned): Promise<LaunchOutcome> => {
         const run = runs.create({
           kind: 'agent',
           args: body.target === 'cloud' ? ['--cloud', p.prompt] : bgArgs(p, body),
@@ -446,10 +495,16 @@ export function launcher(deps: LauncherDeps): Launcher {
           issueN: p.issues[0] ?? null,
           skillId: skill?.id ?? null,
         });
-        if (pushError) outcomes.push(failed(run, p, pushError));
-        else if (body.target === 'cloud') outcomes.push(await launchCloud(project, p, run, tmp));
-        else outcomes.push(await launchBg(body, project, p, run, host));
-      }
+        if (pushError) return failed(run, p, pushError);
+        if (body.target === 'cloud') return launchCloud(project, p, run, tmp);
+        return launchBg(body, project, p, run, host);
+      };
+      // The first alone, since it may start claude's background service; the rest share it and
+      // go together. Cloud launches open a terminal tab each, so those stay one at a time.
+      const [first, ...rest] = planned;
+      const outcomes = [await one(first!)];
+      if (body.target === 'cloud') for (const p of rest) outcomes.push(await one(p));
+      else outcomes.push(...(await Promise.all(rest.map(one))));
       return { outcomes };
     },
   };

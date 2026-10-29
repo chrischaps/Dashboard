@@ -7,8 +7,9 @@ import { createApp } from '../app.js';
 import { loadConfig } from '../config.js';
 import type { RunResult } from '../run.js';
 import { Store } from '../store/store.js';
-import type { Claude } from './claude.js';
+import { claudeCli, type Claude } from './claude.js';
 import {
+  CLOUD_TAB,
   bgArgs,
   checkBody,
   cloudTerminalArgs,
@@ -96,11 +97,15 @@ function fakeClaude(refuse = false) {
       return Promise.resolve(
         ok(
           JSON.stringify(
-            ids.slice(0, launched).map((id) => ({
+            ids.slice(0, launched).map((id, i) => ({
+              pid: 4100 + i,
               id,
               sessionId: id === '84ee74f4' ? UUID : `${id}-0000-0000-0000-000000000000`,
-              cwd: 'C:/x',
+              cwd: 'C:/Users/chris/dev/TheCapitol/.claude/worktrees/x',
               kind: 'background',
+              name: i === 0 ? '#557 Grass caps the faucet' : '#558 Bots',
+              status: 'busy',
+              state: 'working',
             })),
           ),
         ),
@@ -118,6 +123,22 @@ function fakeClaude(refuse = false) {
   return { claude, calls };
 }
 
+describe('handsOff', () => {
+  it('reads a real process through files, without a shell', async () => {
+    const node = claudeCli({ bin: process.execPath });
+    const hostile = '#558 Bots & | "quotes"';
+    const res = await node(
+      [
+        '-e',
+        'console.log(process.argv[1]); console.error("Starting background service…")',
+        hostile,
+      ],
+      { handsOff: true },
+    );
+    expect(res).toEqual({ stdout: hostile, stderr: 'Starting background service…', exitCode: 0 });
+  });
+});
+
 describe('what claude prints', () => {
   it('reads the 8-hex id from --bg, and the uuid from agents --json', () => {
     expect(parseBackgrounded(bgOut('84ee74f4', '#21 spike probe A'))).toEqual({
@@ -125,11 +146,19 @@ describe('what claude prints', () => {
       name: '#21 spike probe A',
     });
     expect(parseBackgrounded('Starting background service…')).toBeNull();
+    // As claude really printed it to signald on 2026-10-28, with TERM set: coloured.
+    expect(
+      parseBackgrounded(
+        'backgrounded \u00b7 \u001b[36m68b2a81a\u001b[39m \u00b7 #31 Empty, error and stale states\n' +
+          '\u001b[2m  claude agents             list sessions\u001b[22m\n',
+      ),
+    ).toEqual({ shortId: '68b2a81a', name: '#31 Empty, error and stale states' });
     const rows = JSON.stringify([
       { pid: 1, cwd: 'C:/a', kind: 'interactive', sessionId: 'aaaa' },
       { id: '84ee74f4', cwd: 'C:/b', kind: 'background', sessionId: UUID, state: 'done' },
     ]);
-    expect(findAgent(rows, '84ee74f4')).toEqual({ sessionId: UUID, cwd: 'C:/b' });
+    // Just launched, as claude really lists it for the first second: no pid yet.
+    expect(findAgent(rows, '84ee74f4')).toEqual({ sessionId: UUID, cwd: 'C:/b', pid: null });
     expect(findAgent(rows, 'ffffffff')).toBeNull();
     expect(findAgent('not json', '84ee74f4')).toBeNull();
     expect(
@@ -198,10 +227,22 @@ describe('what Signal says to claude', () => {
     ]);
   });
 
-  it('escapes ; for Windows Terminal in the cloud tab', () => {
-    const args = cloudTerminalArgs('#1 a;b', 'C:/r', 'do x; then y', 'C:/t/log');
-    expect(args).toContain('do x\\; then y');
-    expect(args.slice(-3)).toEqual(['do x\\; then y', '--debug-file', 'C:/t/log']);
+  it('passes only plain paths through Windows Terminal; the prompt goes by file', () => {
+    const args = cloudTerminalArgs('#1 "a";b\nc', 'C:/r', 'C:/t/p.prompt', 'C:/t/log', 'node');
+    expect(args).toEqual([
+      '-w',
+      'new',
+      'new-tab',
+      '--title',
+      '#1 a b c',
+      '-d',
+      'C:/r',
+      'node',
+      CLOUD_TAB,
+      'C:/t/p.prompt',
+      'C:/t/log',
+    ]);
+    expect(CLOUD_TAB).toMatch(/cloud-tab\.mjs$/);
   });
 
   it('checks the body against the state and the offered targets', () => {
@@ -276,6 +317,7 @@ describe('launcher', () => {
   it('launches in the cloud through a terminal tab and reads the id from the debug log', async () => {
     const store = seeded();
     const spawned: { file: string; args: readonly string[] }[] = [];
+    const written: [string, string][] = [];
     const l = launcher({
       claude: () => Promise.reject(new Error('cloud never calls --bg')),
       runs: runsOf(store),
@@ -285,6 +327,10 @@ describe('launcher', () => {
         spawned.push({ file, args });
         // Up to date with its upstream: nothing to push.
         return Promise.resolve(ok(file === 'git' ? '0\n' : ''));
+      },
+      writeText: (path, text) => {
+        written.push([path, text]);
+        return Promise.resolve();
       },
       readText: () =>
         Promise.resolve('[DEBUG] Successfully created remote session: session_01abc\n'),
@@ -300,6 +346,9 @@ describe('launcher', () => {
     });
     expect(spawned.map((s) => s.file)).toEqual(['git', 'wt.exe']);
     expect(spawned.some((s) => s.args.includes('push'))).toBe(false);
+    // The prompt went to a file, and only its path to the terminal.
+    expect(written[0]![1]).toContain('Issue #557');
+    expect(spawned[1]!.args).toContain(written[0]![0]);
     store.close();
   });
 });
@@ -345,11 +394,57 @@ describe('POST /api/launch', () => {
     expect(answer.outcomes).toHaveLength(2);
     expect(answer.outcomes.every((o) => o.ok)).toBe(true);
 
-    // Once linked, a session that ends (stop, rm) finishes its run.
+    // Linked, and on the Board at once (not at the sessions collector's next poll).
     const id = answer.outcomes[0]!.run.id;
     await expect.poll(() => store.snapshot().runs[id]!.sessionId).toBe(UUID);
+    expect(store.snapshot().sessions[UUID]).toMatchObject({
+      projectId: CAP,
+      issueN: 557,
+      status: 'working',
+      kind: 'background',
+    });
+
+    // A session that ends (stop, rm) finishes its run.
     store.publish({ kind: 'session.ended', sessionId: UUID });
     expect(store.snapshot().runs[id]!.status).toBe('done');
+    store.close();
+  });
+});
+
+describe('putting a launched session on the Board', () => {
+  it('as soon as claude lists it, before its process (and pid) is up', async () => {
+    const store = seeded();
+    // As claude really lists a session for its first second: state, no pid, no status.
+    const starting = JSON.stringify([
+      {
+        id: '84ee74f4',
+        sessionId: UUID,
+        cwd: 'C:/Users/chris/dev/TheCapitol/.claude/worktrees/signal-557-ab12',
+        kind: 'background',
+        name: '#557 Grass caps the faucet',
+        state: 'working',
+      },
+    ]);
+    const claude: Claude = (args) =>
+      Promise.resolve(
+        args[0] === 'agents' ? ok(starting) : ok(bgOut('84ee74f4', '#557 Grass caps the faucet')),
+      );
+    const home = mkdtempSync(join(tmpdir(), 'signal-launch-'));
+    const config = { ...loadConfig(['--port', '4349'], { SIGNAL_HOME: home }), port: 4349 };
+    const app = createApp(config, { store, claude });
+    const res = await app.request('http://127.0.0.1:4349/api/launch', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-signal-token': config.token },
+      body: JSON.stringify(body({ issues: [557] })),
+    });
+    expect(res.status).toBe(200);
+    await expect.poll(() => store.snapshot().sessions[UUID]).toBeDefined();
+    expect(store.snapshot().sessions[UUID]).toMatchObject({
+      pid: 0,
+      projectId: CAP,
+      issueN: 557,
+      status: 'working',
+    });
     store.close();
   });
 });
