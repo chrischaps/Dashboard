@@ -17,6 +17,7 @@ export const emptySnapshot = (): Snapshot => ({
   runs: {},
   usage: emptyUsage(),
   build: null,
+  sources: {},
   stream: [],
 });
 
@@ -103,6 +104,9 @@ function applyEvent(s: Snapshot, e: SignalEvent): Snapshot {
     // The served build (#126)
     case 'build.checked':
       return { ...s, build: e.build };
+    // Source health (#31)
+    case 'source.health':
+      return { ...s, sources: { ...s.sources, [e.health.source]: e.health } };
   }
 }
 

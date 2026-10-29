@@ -2,6 +2,7 @@ import {
   DECISION_MEMO_MARKER,
   findMemo,
   issueKey,
+  SOURCE_NAMES,
   type Issue,
   type IssueDetail,
   type Session,
@@ -42,7 +43,12 @@ export function fakeCollector(intervalMs = 1000): Collector {
     start(ctx) {
       if (!ctx.snapshot().projects[PROJECT]) ctx.publish(...seed(new Date()));
       let tick = ctx.snapshot().cursor;
-      const timer = setInterval(() => ctx.publish(step(ctx, ++tick, new Date())), intervalMs);
+      // #31: every source of the demo reads well, each tick.
+      const health = SOURCE_NAMES.map((name) => ctx.health(name, intervalMs * 5));
+      const timer = setInterval(() => {
+        ctx.publish(step(ctx, ++tick, new Date()));
+        for (const source of health) source.ok();
+      }, intervalMs);
       // Usage (#88): a week of hourly readings once, then one every ten ticks.
       if (!ctx.snapshot().usage.latest) ctx.publish(...usageWeek(new Date()));
       const usage = setInterval(

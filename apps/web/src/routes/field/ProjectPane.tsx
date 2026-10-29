@@ -1,6 +1,9 @@
 import type { ReactNode } from 'react';
 import { Pane } from '../../ui/Pane';
 import { Sparkline } from '../../ui/primitives';
+import { FreshnessTag } from '../../ui/Freshness';
+
+const PANE_SOURCES = ['git', 'github'] as const;
 import { age, ciLabel, type FieldProject } from './model';
 import { usePanePulse } from './pulse';
 import { projectPath } from '../project/route';
@@ -36,10 +39,15 @@ export function ProjectPane({
     </span>
   );
 
+  // #31: the pane's commits and counts are only as current as git and GitHub. The Field's
+  // header says when a source is behind; the pane marks itself too, so it can't pass as current.
+  const stale = <FreshnessTag sources={PANE_SOURCES} quiet bare={tiny} />;
+
   const meta: ReactNode = tiny ? (
     <span className="field-meta">
       {badge}
       <span>{when}</span>
+      {stale}
     </span>
   ) : (
     <span className="field-meta">
@@ -47,6 +55,7 @@ export function ProjectPane({
       {ci && <span data-tone={ci.tone}>{ci.text}</span>}
       <span>{when}</span>
       {badge}
+      {stale}
     </span>
   );
 

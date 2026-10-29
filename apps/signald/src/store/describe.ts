@@ -1,4 +1,4 @@
-import type { PullRequest, SignalEvent } from '@signal/shared';
+import { SOURCE_LABEL, type PullRequest, type SignalEvent } from '@signal/shared';
 
 export interface Description {
   projectId: string | null;
@@ -124,6 +124,16 @@ export function describe(e: SignalEvent): Description {
         projectId: null,
         ref: 'build',
         summary: `serving ${b.branch ?? '(detached)'} @ ${b.commit.slice(0, 7)} · ${against}`,
+      };
+    }
+    // Source health (#31)
+    case 'source.health': {
+      const h = e.health;
+      const name = SOURCE_LABEL[h.source];
+      return {
+        projectId: null,
+        ref: `source:${h.source}`,
+        summary: h.problem ? `${name}: ${h.problem.message}` : `${name} reads again`,
       };
     }
   }

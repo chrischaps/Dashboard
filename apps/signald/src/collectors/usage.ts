@@ -45,9 +45,19 @@ export function usageCollector(options: UsageOptions = {}): Collector {
         if (message !== said) log((said = message));
       };
 
+      // #31: how old the reading is stays in the reading; this says whether there is one.
+      const health = ctx.health('usage', options.pollMs ?? 30_000);
       const pass = () => {
         const reading = newestReading(dir, say);
-        if (!reading) return;
+        if (!reading) {
+          health.fail({
+            code: 'no-reading',
+            message: 'no usage reading yet',
+            hint: 'Add scripts/usage-hook.sh to the Claude Code status line; a reading lands after the next reply.',
+          });
+          return;
+        }
+        health.ok();
         const held = ctx.snapshot().usage.latest;
         if (!changed(held, reading, refreshMs)) return;
         ctx.publish({ kind: 'usage.reading', reading });

@@ -15,6 +15,7 @@ import {
   RequestWorkSlot,
 } from './seams';
 import { isTyping } from '../../keys/typing';
+import { SourceLine } from '../../ui/Freshness';
 
 /**
  * One project, pulled forward (DESIGN.md §4, mock-up `D-Project`): the header (name, branch,
@@ -194,7 +195,11 @@ export function ProjectShell({
         aria-labelledby={`pshell-tab-${current.key}`}
       >
         {head ? (
-          <Body projectId={projectId} />
+          <>
+            {/* #31: how old this tab's data is, and what's wrong when a source fails. */}
+            <SourceLine sources={current.sources} />
+            <Body projectId={projectId} />
+          </>
         ) : (
           <Pane title={link === 'live' ? 'no such project' : 'waiting for signald…'}>
             <span className="label">{projectId}</span>

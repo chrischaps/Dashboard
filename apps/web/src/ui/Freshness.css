@@ -1,0 +1,120 @@
+/* #31: how old the data is, and what's wrong when a source fails. Current data stays quiet
+   (muted, cyan glyph); behind is amber, like everything that wants a look; failing is the
+   alarm rose. Each state carries its glyph (◇ ◆ ✕), so none rests on color alone. */
+
+.fresh-tag {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0;
+  white-space: nowrap;
+  color: var(--muted);
+}
+.fresh-tag[data-kind='fresh'] > [aria-hidden] {
+  color: var(--signal);
+}
+.fresh-tag[data-kind='stale'],
+.fresh-tag[data-kind='line'] {
+  color: var(--attention-ink);
+}
+.fresh-tag[data-kind='error'] {
+  color: var(--alarm);
+}
+.fresh-tag .visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.source-alert {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  margin: 0;
+  padding: 8px 12px;
+  font-size: var(--fs-small);
+  line-height: 1.5;
+  color: var(--text-soft);
+  border: 1px solid var(--attention-edge);
+  border-left-width: 3px;
+  border-radius: 2px;
+  background: rgb(255 159 67 / 0.06);
+}
+.source-alert[data-kind='error'] {
+  border-color: rgb(255 107 129 / 0.5);
+  background: rgb(255 107 129 / 0.06);
+}
+.source-alert-glyph {
+  color: var(--attention);
+  line-height: 1.5;
+}
+.source-alert[data-kind='error'] .source-alert-glyph {
+  color: var(--alarm);
+}
+.source-alert-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.source-alert-head strong {
+  color: var(--bright);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+.source-alert-kept {
+  color: var(--muted);
+}
+.source-alert-hint {
+  color: var(--muted);
+}
+.source-alert code {
+  font-family: var(--face-body);
+  color: var(--ice);
+  padding: 0 3px;
+  border: 1px solid var(--edge-faint);
+  border-radius: 2px;
+}
+
+/* Under the tab bar: one quiet line of sources, alerts beneath it when something's wrong. */
+.source-line {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 0 12px;
+}
+.source-line-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  color: var(--muted);
+}
+.source-line-item > [aria-hidden] {
+  color: var(--signal);
+}
+.source-line-item[data-kind='stale'],
+.source-line-item[data-kind='line'] {
+  color: var(--attention-ink);
+}
+.source-line-item[data-kind='stale'] > [aria-hidden],
+.source-line-item[data-kind='line'] > [aria-hidden] {
+  color: var(--attention);
+}
+.source-line-item[data-kind='error'],
+.source-line-item[data-kind='error'] > [aria-hidden] {
+  color: var(--alarm);
+}
+
+/* The Field's strip of failing sources, under its header. */
+.source-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0 0 12px;
+}
+.source-bar > .source-alert {
+  flex: 1 1 320px;
+  max-width: 640px;
+}

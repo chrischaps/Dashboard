@@ -45,6 +45,7 @@ export function registryCollector(options: RegistryOptions): Collector {
       let scanning: Promise<void> | undefined;
       let again = false;
       let stopped = false;
+      const health = ctx.health('registry', options.rescanMs ?? 60_000);
 
       const rescan = async () => {
         if (scanning) {
@@ -56,6 +57,15 @@ export function registryCollector(options: RegistryOptions): Collector {
             again = false;
             const scan = await scanRegistry(config, options.userHome);
             if (stopped) return;
+            // #31: projects are as fresh as the last scan; with no root on disk none are found.
+            const roots = rootsOf(config, options.userHome);
+            if (roots.length > 0 && !roots.some((root) => existsSync(root)))
+              health.fail({
+                code: 'no-roots',
+                message: `none of the project roots exist (${roots.join(', ')})`,
+                hint: 'Set "roots" in config.local.json to the folders your repos live in.',
+              });
+            else health.ok();
             const events = diffRegistry(ctx.snapshot(), scan, rootsOf(config, options.userHome));
             if (events.length > 0) ctx.publish(...events);
             syncWatchers(scan);

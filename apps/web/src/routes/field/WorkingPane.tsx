@@ -9,7 +9,11 @@ import { SESSION_STATUS } from '../project/sessions/model';
 import { useNow } from '../project/sessions/parts';
 import { PULSE_MS } from './pulse';
 import { elapsed, moved, restingLabel, workingView, type WorkingRow } from './working';
+import { emptyWords, FreshnessTag, useFreshness } from '../../ui/Freshness';
 import './working.css';
+
+/** #31: what this pane reads; "nothing running" is only true while it reads well. */
+const SOURCES = ['sessions'] as const;
 
 /**
  * Working (#89): who is at work right now, on what, across every project. One row per working
@@ -23,6 +27,7 @@ export function WorkingPane() {
   const pulsing = usePulsing();
   const [resting, setResting] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
+  const fresh = useFreshness(SOURCES);
 
   const n = view.busy.length;
   const row = (r: WorkingRow) => (
@@ -39,9 +44,12 @@ export function WorkingPane() {
     <Pane
       title="working"
       meta={
-        n > 0
-          ? `across ${view.projects} ${view.projects === 1 ? 'project' : 'projects'}`
-          : 'nothing running'
+        <>
+          {n > 0
+            ? `across ${view.projects} ${view.projects === 1 ? 'project' : 'projects'}`
+            : 'nothing running'}{' '}
+          · <FreshnessTag sources={SOURCES} />
+        </>
       }
       count={n}
       countLabel={n === 1 ? 'session' : 'sessions'}
@@ -56,7 +64,9 @@ export function WorkingPane() {
     >
       {n === 0 ? (
         <span className="working-empty">
-          <span>Nothing running. Agents you send show up here while they work.</span>
+          <span>
+            {emptyWords(fresh, 'Nothing running.')} Agents you send show up here while they work.
+          </span>
           <Button
             variant="ghost"
             onClick={() =>

@@ -1,4 +1,12 @@
-import { mkdirSync, mkdtempSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  renameSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -257,6 +265,69 @@ describe('the Vault collector', () => {
     } finally {
       await stop();
     }
+  });
+});
+
+describe('a Vault folder that goes away (#31)', () => {
+  const until = async (check: () => boolean, ms = 5000) => {
+    const end = performance.now() + ms;
+    while (!check()) {
+      if (performance.now() > end) throw new Error('timed out');
+      await new Promise((r) => setTimeout(r, 20));
+    }
+  };
+
+  it('is an error with the fix while renamed, and reads again when it is back', async () => {
+    const collector = vaultCollector({
+      home: dir,
+      config: { vault: dir, hydrateVault: false },
+      index,
+      attributes,
+      read,
+      debounceMs: 20,
+      prefixCheckMs: 40,
+      log: () => {},
+    });
+    const stop = await collector.start(contextFor(store, 'vault'));
+    const away = `${dir}-renamed`;
+    try {
+      await until(() => store.sourceHealth().vault?.state === 'ok');
+      expect(Object.keys(store.snapshot().notes)).toHaveLength(4);
+
+      renameSync(dir, away);
+      await until(() => store.sourceHealth().vault?.state === 'error');
+      expect(store.sourceHealth().vault?.problem).toMatchObject({
+        code: 'missing',
+        hint: expect.stringContaining('config.local.json'),
+      });
+      // What was indexed stays on screen, marked by its age, rather than vanishing.
+      expect(Object.keys(store.snapshot().notes)).toHaveLength(4);
+
+      renameSync(away, dir);
+      await until(() => store.sourceHealth().vault?.state === 'ok');
+      expect(
+        store
+          .snapshot()
+          .stream.map((e) => e.summary)
+          .slice(0, 2),
+      ).toEqual(['Vault reads again', `Vault: no Vault folder at ${slashes(dir)}`]);
+    } finally {
+      await stop();
+      if (existsSync(away)) renameSync(away, dir);
+    }
+  });
+
+  it('starts as an error when the folder was never there', async () => {
+    const missing = join(dir, 'nope');
+    const stop = await vaultCollector({
+      home: dir,
+      config: { vault: missing, hydrateVault: false },
+      index,
+      prefixCheckMs: 1000,
+      log: () => {},
+    }).start(contextFor(store, 'vault'));
+    expect(store.sourceHealth().vault).toMatchObject({ state: 'error', okAt: null });
+    await stop();
   });
 });
 

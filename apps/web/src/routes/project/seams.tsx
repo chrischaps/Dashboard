@@ -1,4 +1,5 @@
 import type { ComponentType } from 'react';
+import type { SourceName } from '@signal/shared';
 import { RequestButton } from '../../actions/request/RequestButton';
 import { SkillDock } from '../../actions/skills/SkillDock';
 import { Board } from './board/Board';
@@ -29,24 +30,29 @@ export interface ProjectTab {
    * with it; lay out its own panes (`<Pane>` without `size`). Read the store with `useSignal`.
    */
   Tab: ComponentType<{ projectId: string }>;
+  /**
+   * The collectors its data comes from (#31). The shell shows how old each is under the tab
+   * bar, and says what's wrong, with the fix, when one fails.
+   */
+  sources: readonly SourceName[];
 }
 
 export const PROJECT_TABS: ProjectTab[] = [
   /** #14: agent lanes, Working · Claimed · Landed today · Decide. */
-  { key: 'board', label: 'Board', Tab: Board },
+  { key: 'board', label: 'Board', Tab: Board, sources: ['sessions', 'claims', 'github'] },
   /** #15: the filterable issue table, multi-select → Launch (`useIssueSelection`, for #22). */
-  { key: 'issues', label: 'Issues', Tab: IssuesTab },
+  { key: 'issues', label: 'Issues', Tab: IssuesTab, sources: ['github', 'claims'] },
   /** #16: claude sessions for this project, live state, memory, issue state. */
-  { key: 'sessions', label: 'Sessions', Tab: SessionsTab },
+  { key: 'sessions', label: 'Sessions', Tab: SessionsTab, sources: ['sessions'] },
   /**
    * #20: the river of this project's notes, the note preview (`?note=<path>`, built by
    * `notePath()` in vault/links.ts) and Vault search (vault/search.ts, reused by #25).
    */
-  { key: 'vault', label: 'Vault', Tab: VaultTab },
+  { key: 'vault', label: 'Vault', Tab: VaultTab, sources: ['vault'] },
   /** #16: each worktree with its branch, dirty/unmerged status, issue state, size. */
-  { key: 'worktrees', label: 'Worktrees', Tab: WorktreesTab },
+  { key: 'worktrees', label: 'Worktrees', Tab: WorktreesTab, sources: ['registry', 'git'] },
   /** #16: recent CI runs. */
-  { key: 'ci', label: 'CI', Tab: CiTab },
+  { key: 'ci', label: 'CI', Tab: CiTab, sources: ['github'] },
 ];
 
 /**

@@ -8,6 +8,7 @@ import type { IndexedMeta, IndexedNote, VaultIndex } from '../vault/index.js';
 import { fromFilename, parseNote } from '../vault/parse.js';
 import { prefixKey, prefixesOf, projectOf, type Prefix } from '../vault/projects.js';
 import type { Collector } from './collector.js';
+import { vaultMissing } from './problems.js';
 
 export interface VaultOptions {
   /** Signal's home, for `config.local.json` (the Vault path and `hydrateVault`). */
@@ -63,10 +64,11 @@ export function vaultCollector(options: VaultOptions): Collector {
     async start(ctx) {
       const settings = options.config ?? readSettings(options.home, options.sharedConfigPath);
       const dir = expandRoot(settings.vault, options.userHome);
-      if (!existsSync(dir)) {
-        log(`no Vault at ${dir}; set "vault" in config.local.json`);
-        return () => {};
-      }
+      // #31: the watch keeps the index current, so the Vault is as fresh as its last look at
+      // the folder. A folder that's gone (renamed, unplugged) is an error until it's back.
+      const checkMs = options.prefixCheckMs ?? 5_000;
+      const health = ctx.health('vault', checkMs);
+      let failure: string | null = null;
       let prefixes = prefixesOf(Object.values(ctx.snapshot().projects));
       let watcher: FSWatcher | undefined;
       let timer: NodeJS.Timeout | undefined;
@@ -100,9 +102,13 @@ export function vaultCollector(options: VaultOptions): Collector {
             if (result && (first || result.added + result.updated + result.removed > 0))
               log(describePass(result, dir, settings.hydrateVault));
             if (result) first = false;
+            failure = null;
           } while (again && !stopped);
         })()
-          .catch((err) => log(`pass failed: ${(err as Error).message}`))
+          .catch((err) => {
+            failure = (err as Error).message;
+            log(`pass failed: ${failure}`);
+          })
           .finally(() => (running = undefined));
         return running;
       };
@@ -111,23 +117,70 @@ export function vaultCollector(options: VaultOptions): Collector {
         timer = setTimeout(() => void pass(), options.debounceMs ?? 250);
       };
 
-      // The first pass runs in the background, so the daemon doesn't wait for the Vault to serve.
-      void pass();
-      try {
-        // Recursive watching is native on Windows and macOS, and on Linux since Node 20.
-        watcher = watch(dir, { recursive: true }, (_event, file) => {
-          if (file === null || /\.md$/i.test(file) || !/\.\w+$/.test(file)) schedule();
-        });
-        watcher.on('error', (err) => log(`watch failed: ${err.message}`));
-      } catch (err) {
-        log(`can't watch ${dir}: ${(err as Error).message}; rescanning on a timer only`);
+      const rewatch = () => {
+        if (watcher) return;
+        try {
+          // Recursive watching is native on Windows and macOS, and on Linux since Node 20.
+          const w = watch(dir, { recursive: true }, (_event, file) => {
+            if (file === null || /\.md$/i.test(file) || !/\.\w+$/.test(file)) schedule();
+          });
+          w.on('error', (err) => {
+            log(`watch failed: ${err.message}`);
+            w.close();
+            if (watcher === w) watcher = undefined;
+          });
+          watcher = w;
+        } catch (err) {
+          log(`can't watch ${dir}: ${(err as Error).message}; rescanning on a timer only`);
+        }
+      };
+
+      let present = existsSync(dir);
+      if (present) {
+        // The first pass runs in the background, so the daemon doesn't wait for the Vault to serve.
+        void pass();
+        rewatch();
+      } else {
+        log(`no Vault at ${dir}; set "vault" in config.local.json`);
+        health.fail(vaultMissing(dir));
       }
-      const rescan = setInterval(() => void pass(), options.rescanMs ?? 10 * 60_000);
-      // The registry may name projects after the first pass, or change their prefixes.
+      const rescan = setInterval(
+        () => {
+          if (present) void pass();
+        },
+        options.rescanMs ?? 10 * 60_000,
+      );
       const prefixCheck = setInterval(() => {
+        const now = existsSync(dir);
+        if (!now) {
+          if (present) log(`the Vault at ${dir} is gone; keeping the index until it's back`);
+          present = false;
+          watcher?.close();
+          watcher = undefined;
+          health.fail(vaultMissing(dir));
+          return;
+        }
+        if (!present) {
+          // Back (or there at last): look at everything again and watch it.
+          present = true;
+          log(`the Vault at ${dir} is here; reading it`);
+          rewatch();
+          void pass().then(() => {
+            if (failure === null) health.ok();
+          });
+          return;
+        }
+        if (failure !== null)
+          health.fail({
+            code: 'failed',
+            message: `can't read the Vault: ${failure}`,
+            hint: 'Check the folder is readable. Signal reads it again every 10 minutes and on any change.',
+          });
+        else if (!first) health.ok();
+        // The registry may name projects after the first pass, or change their prefixes.
         const next = prefixesOf(Object.values(ctx.snapshot().projects));
         if (prefixKey(next) !== prefixKey(prefixes)) void pass();
-      }, options.prefixCheckMs ?? 5_000);
+      }, checkMs);
 
       return async () => {
         stopped = true;

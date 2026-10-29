@@ -12,6 +12,8 @@ import {
   type RepoData,
 } from './github/query.js';
 import { parseGhOutput, rateLimitWait, type GhResponse } from './github/response.js';
+import { ghProblem } from './problems.js';
+import type { SourceProblem } from '@signal/shared';
 
 export interface GithubOptions {
   /** Runs `gh` with these arguments; the real one by default, a fake in tests. */
@@ -100,6 +102,8 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
   const log = options.log ?? (() => {});
 
   const repos = new Map<string, RepoState>();
+  // #31: GitHub reads as well as its best repo this tick. A quiet repo waits up to quietMs.
+  const health = ctx.health('github', quietMs);
   let pausedUntil = 0;
   let firstRound = true;
 
@@ -121,7 +125,10 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
     return { result, res, limited: honour(res, result.stderr) };
   };
 
-  const pollRepo = async (id: string, state: RepoState): Promise<void> => {
+  /** How one repo's poll went: read, told to wait, or failed and why. */
+  type Outcome = 'ok' | 'limited' | SourceProblem;
+
+  const pollRepo = async (id: string, state: RepoState): Promise<Outcome> => {
     const [owner, name] = id.split('/') as [string, string];
     const since = new Date(now().getTime() - closedWindowMs).toISOString();
     const vars = ['-f', `owner=${owner}`, '-f', `name=${name}`];
@@ -131,13 +138,20 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
       if (first.limited) {
         // Not a failure: try again as soon as the wait is over.
         state.nextAt = pausedUntil;
-        return;
+        return 'limited';
       }
       if (!state.failing) log(`${id}: ${problem(first.result, first.res)}; backing off`);
       state.failing = true;
       state.intervalMs = Math.min(state.intervalMs * 2, quietMs);
       state.nextAt = now().getTime() + state.intervalMs;
-      return;
+      // A repo GitHub answered for, with an error of its own, is that repo's trouble.
+      return first.result.exitCode !== 0
+        ? ghProblem(first.result)
+        : {
+            code: 'repo',
+            message: `${id}: ${problem(first.result, first.res)}`,
+            hint: 'Check the repo still exists and gh can see it: `gh repo view ' + id + '`.',
+          };
     }
     if (state.failing) log(`${id}: reachable again`);
     state.failing = false;
@@ -174,6 +188,7 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
       ? activeMs
       : Math.min(Math.max(state.intervalMs, activeMs) * 2, quietMs);
     state.nextAt = Math.max(at + state.intervalMs, pausedUntil);
+    return 'ok';
   };
 
   return {
@@ -182,6 +197,8 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
       if (at < pausedUntil) return pausedUntil - at;
 
       const ids = githubProjects(ctx.snapshot());
+      // Nothing to ask GitHub about is not a failure: there's simply no GitHub data.
+      if (ids.length === 0) health.ok();
       for (const id of repos.keys()) if (!ids.includes(id)) repos.delete(id);
       for (const id of ids)
         if (!repos.has(id)) repos.set(id, { nextAt: 0, intervalMs: activeMs, failing: false });
@@ -189,9 +206,25 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
       const due = [...repos]
         .filter(([, s]) => s.nextAt <= at)
         .sort((a, b) => a[1].nextAt - b[1].nextAt);
+      const outcomes: Outcome[] = [];
       for (let i = 0; i < due.length; i += concurrency) {
         if (now().getTime() < pausedUntil) break;
-        await Promise.all(due.slice(i, i + concurrency).map(([id, s]) => pollRepo(id, s)));
+        outcomes.push(
+          ...(await Promise.all(due.slice(i, i + concurrency).map(([id, s]) => pollRepo(id, s)))),
+        );
+      }
+      if (outcomes.includes('ok')) health.ok();
+      else if (outcomes.includes('limited') || now().getTime() < pausedUntil)
+        health.fail({
+          code: 'rate-limited',
+          message: 'GitHub asked Signal to wait',
+          hint: `Reading resumes by ${new Date(pausedUntil).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} on its own; nothing to do.`,
+        });
+      else {
+        const failed = outcomes.filter((o): o is SourceProblem => typeof o === 'object');
+        // A tool or network failure says more than one repo's own trouble.
+        const worst = failed.find((p) => p.code !== 'repo') ?? failed[0];
+        if (worst) health.fail(worst);
       }
 
       if (firstRound && due.length > 0) {

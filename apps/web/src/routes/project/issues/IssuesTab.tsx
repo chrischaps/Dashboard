@@ -4,6 +4,7 @@ import { openLaunch } from '../../../actions/launch';
 import { useSignal } from '../../../store/signal';
 import { Button } from '../../../ui/primitives';
 import { Pane } from '../../../ui/Pane';
+import { emptyWords, useFreshness } from '../../../ui/Freshness';
 import { age } from '../../field/model';
 import { ISSUE_PARAM, projectPath } from '../route';
 import {
@@ -52,6 +53,9 @@ export function IssuesTab({ projectId }: { projectId: string }) {
   const body = useRef<HTMLTableSectionElement>(null);
 
   const all = useMemo(() => issueRows(state, projectId), [state, projectId]);
+  // #31: "no issues" only when GitHub read them; a project off GitHub has none to read.
+  const fresh = useFreshness(['github']);
+  const onGithub = /github\.com[/:]/i.test(state.projects[projectId]?.remote ?? '');
   const rows = useMemo(() => sortRows(filterRows(all, filter), sort), [all, filter, sort]);
   const facets = useMemo(() => labelFacets(all, filter), [all, filter]);
   const [allLabels, setAllLabels] = useState(false);
@@ -275,7 +279,14 @@ export function IssuesTab({ projectId }: { projectId: string }) {
         </table>
         {rows.length === 0 && (
           <p className="iss-empty label">
-            {all.length === 0 ? 'no issues in the snapshot' : 'nothing matches'}
+            {all.length > 0
+              ? 'nothing matches'
+              : !onGithub
+                ? 'this project has no GitHub remote, so it has no issues here'
+                : emptyWords(
+                    fresh,
+                    `no open issues in ${state.projects[projectId]?.name ?? projectId}`,
+                  )}
           </p>
         )}
       </div>

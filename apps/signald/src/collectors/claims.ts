@@ -8,6 +8,7 @@ import {
 } from '@signal/shared';
 import { run, type RunResult } from '../run.js';
 import type { Collector } from './collector.js';
+import { remoteProblem } from './problems.js';
 
 /** A claim branch's tip, as `git ls-remote` reports it. */
 export interface RemoteClaim {
@@ -85,10 +86,13 @@ export function claimsCollector(options: ClaimsOptions = {}): Collector {
       let polling: Promise<void> | undefined;
       let stopped = false;
 
-      const pollProject = async (project: Project) => {
+      /** Polls one project; returns the failed `ls-remote`, or null when origin answered. */
+      const pollProject = async (project: Project): Promise<RunResult | null> => {
         const style = claimStyle(project);
-        const claims = await listClaims(project, runner, style);
-        if (claims === null || stopped) return; // origin unreachable: keep what we know
+        let failed: RunResult | null = null;
+        const claims = await listClaims(project, runner, style, (r) => (failed = r));
+        if (claims === null) return failed; // origin unreachable: keep what we know
+        if (stopped) return null;
         if (claims.length > 0) usesClaims.add(project.id);
         const found = new Map<number, ClaimHolder>();
         for (const claim of claims) {
@@ -111,9 +115,10 @@ export function claimsCollector(options: ClaimsOptions = {}): Collector {
           }
           found.set(claim.n, holder);
         }
-        if (stopped) return;
+        if (stopped) return null;
         const events = diffClaims(ctx.snapshot(), project.id, found, new Date().toISOString());
         if (events.length > 0) ctx.publish(...events);
+        return null;
       };
 
       const poll = async () => {
@@ -128,9 +133,22 @@ export function claimsCollector(options: ClaimsOptions = {}): Collector {
             return asked === undefined || now - asked >= (hot ? intervalMs : discoverMs) - 1000;
           });
           for (const p of due) lastAsked.set(p.id, now);
-          await Promise.all(
-            due.map((p) => pollProject(p).catch((err: Error) => log(`${p.id}: ${err.message}`))),
+          const failures = await Promise.all(
+            due.map((p) =>
+              pollProject(p).catch((err: Error) => {
+                log(`${p.id}: ${err.message}`);
+                return null;
+              }),
+            ),
           );
+          // #31: claims read as well as the best origin this round. With no repo using claims
+          // yet, origins are only asked every discoverMs.
+          if (due.length > 0 && !stopped) {
+            const health = ctx.health('claims', usesClaims.size > 0 ? intervalMs : discoverMs);
+            const failed = failures.filter((f) => f !== null);
+            if (failed.length < due.length) health.ok();
+            else health.fail(remoteProblem(failed[0]!));
+          }
         })().finally(() => (polling = undefined));
         await polling;
       };
@@ -217,6 +235,8 @@ export async function listClaims(
   project: Project,
   runner: Runner,
   style: ClaimStyle = 'claim-branch',
+  /** Hears the failed `ls-remote`, for what the screen should say (#31). */
+  onFail?: (result: RunResult) => void,
 ): Promise<RemoteClaim[] | null> {
   const r = await runner('git', [
     '-C',
@@ -225,7 +245,9 @@ export async function listClaims(
     'origin',
     CLAIM_REFS[style].glob,
   ]);
-  return r.exitCode === 0 ? parseLsRemote(r.stdout, style) : null;
+  if (r.exitCode === 0) return parseLsRemote(r.stdout, style);
+  onFail?.(r);
+  return null;
 }
 
 /**

@@ -6,6 +6,8 @@ import type { Session, SessionStatus, SignalEvent, Snapshot } from '@signal/shar
 import { key } from '../registry/scan.js';
 import { run } from '../run.js';
 import type { Collector } from './collector.js';
+import { claudeProblem } from './problems.js';
+import type { SourceProblem } from '@signal/shared';
 
 /** One row of `claude agents --json`, as Claude Code 2.1 prints it. */
 export interface CliSession {
@@ -33,8 +35,11 @@ export interface SessionsOptions {
    * a session's status changes. Only a trigger; what the sessions are always comes from the CLI.
    */
   watchDir?: string;
-  /** The CLI's session list, or null when it couldn't be read. Overridden in tests. */
-  list?: () => Promise<CliSession[] | null>;
+  /**
+   * The CLI's session list, or why it couldn't be read (null when the reason isn't known).
+   * Overridden in tests.
+   */
+  list?: () => Promise<CliSession[] | SourceProblem | null>;
   memory?: MemoryReader;
   log?: (message: string) => void;
 }
@@ -50,7 +55,9 @@ export function sessionsCollector(options: SessionsOptions = {}): Collector {
   return {
     name: 'sessions',
     async start(ctx) {
-      const list = options.list ?? listAgents;
+      const list = options.list ?? readAgents;
+      const intervalMs = options.intervalMs ?? 5_000;
+      const health = ctx.health('sessions', intervalMs);
       const processes = options.memory ? undefined : processTable();
       const memory = options.memory ?? processes!.rss;
       let polling: Promise<void> | undefined;
@@ -68,12 +75,14 @@ export function sessionsCollector(options: SessionsOptions = {}): Collector {
             again = false;
             const cli = await list();
             if (stopped) return;
-            if (!cli) {
+            if (!Array.isArray(cli)) {
               if (!failing) log('`claude agents --json` failed; keeping the last list');
               failing = true;
+              health.fail(cli ?? claudeProblem({ stdout: '', stderr: '', exitCode: -1 }));
               continue;
             }
             failing = false;
+            health.ok();
             const pids = cli.map((s) => s.pid).filter((pid) => pid > 0);
             const rss = await memory(pids).catch(() => new Map<number, number>());
             if (stopped) return;
@@ -109,7 +118,7 @@ export function sessionsCollector(options: SessionsOptions = {}): Collector {
         `${sessions.length} sessions (${working} working), ${formatBytes(total)}, ` +
           `in ${(performance.now() - first).toFixed(0)} ms`,
       );
-      const interval = setInterval(() => void poll(), options.intervalMs ?? 5_000);
+      const interval = setInterval(() => void poll(), intervalMs);
 
       return async () => {
         stopped = true;
@@ -211,9 +220,15 @@ export function projectFor(cwd: string, state: Snapshot): string | null {
 }
 
 export async function listAgents(): Promise<CliSession[] | null> {
+  const read = await readAgents();
+  return Array.isArray(read) ? read : null;
+}
+
+/** `listAgents`, saying why when it can't (#31): claude missing, failing, or unreadable. */
+export async function readAgents(): Promise<CliSession[] | SourceProblem> {
   const r = await run('claude', ['agents', '--json']).catch(() => null);
-  if (!r || r.exitCode !== 0) return null;
-  return parseAgents(r.stdout);
+  if (!r || r.exitCode !== 0) return claudeProblem(r);
+  return parseAgents(r.stdout) ?? claudeProblem(r);
 }
 
 /** The rows of `claude agents --json` that have what Signal needs; null if it isn't a list. */
