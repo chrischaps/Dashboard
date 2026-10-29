@@ -145,9 +145,13 @@
 
 /* --- Inside a project pane --------------------------------------------------------------- */
 
+/* `fitMeta` fits the line beside the open count (#141); the clip is only the backstop that
+   keeps a miscount from ever drawing over the number. */
 .field-meta {
   display: flex;
   gap: 0 6px;
+  min-width: 0;
+  overflow: hidden;
   white-space: nowrap;
 }
 .field-meta > span {
@@ -191,6 +195,13 @@
 }
 
 /* PRs ready for review (#78): a small amber badge in the pane's meta line. */
+/* Its box already sets it apart, so no ` · ` before it: the dot drew inside the box (#141). */
+.field-meta > .field-review::before {
+  content: none;
+}
+.field-meta > * + .field-review {
+  margin-left: 2px;
+}
 .field-review {
   padding: 0 5px;
   border: 1px solid var(--attention-edge);

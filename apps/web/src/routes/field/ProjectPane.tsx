@@ -1,10 +1,12 @@
 import type { ReactNode } from 'react';
 import { Pane } from '../../ui/Pane';
 import { Sparkline } from '../../ui/primitives';
-import { FreshnessTag } from '../../ui/Freshness';
+import type { PaneSize } from '../../ui/encodings';
+import { FreshnessTagView, shortText, useFreshness, type View } from '../../ui/Freshness';
 
 const PANE_SOURCES = ['git', 'github'] as const;
 import { age, ciLabel, type FieldProject } from './model';
+import { fitMeta } from './fit';
 import { usePanePulse } from './pulse';
 import { projectPath } from '../project/route';
 import { PaneTraces } from './seams';
@@ -25,38 +27,24 @@ export function ProjectPane({
 }) {
   const size = fill ? undefined : p.size;
   const tiny = size === 'xs';
-  const ci = ciLabel(p.ci);
-  const when = age(p.days);
   const pulse = usePanePulse(p.id);
-
-  // PRs ready for review (#78): a small amber badge, kept even on the smallest pane.
-  const badge = p.review > 0 && (
-    <span
-      className="field-review"
-      title={`${p.review} ${p.review === 1 ? 'PR' : 'PRs'} ready for review`}
-    >
-      ⤴ {p.review}
-    </span>
-  );
 
   // #31: the pane's commits and counts are only as current as git and GitHub. The Field's
   // header says when a source is behind; the pane marks itself too, so it can't pass as current.
-  const stale = <FreshnessTag sources={PANE_SOURCES} quiet bare={tiny} />;
+  // It stays quiet while all is well.
+  const view = useFreshness(PANE_SOURCES);
+  const behind = view.kind !== 'fresh' && view.kind !== 'waiting';
 
-  const meta: ReactNode = tiny ? (
-    <span className="field-meta">
-      {badge}
-      <span>{when}</span>
-      {stale}
-    </span>
-  ) : (
-    <span className="field-meta">
-      {p.branch && size !== 's' && <span className="field-branch">{p.branch}</span>}
-      {ci && <span data-tone={ci.tone}>{ci.text}</span>}
-      <span>{when}</span>
-      {badge}
-      {stale}
-    </span>
+  const meta = (
+    <ProjectMeta
+      branch={tiny || size === 's' ? null : p.branch}
+      ci={tiny ? null : ciLabel(p.ci)}
+      when={age(p.days)}
+      review={p.review}
+      view={behind ? view : null}
+      size={size}
+      open={tiny ? undefined : p.open}
+    />
   );
 
   const footer: ReactNode = tiny ? undefined : (
@@ -86,4 +74,61 @@ export function ProjectPane({
   };
   // Clicking pulls the pane forward into its project shell (#13).
   return <Pane {...common} to={projectPath(p.id)} />;
+}
+
+/**
+ * The line under a project's name: branch · CI · age · review badge · freshness, fitted beside
+ * the open count so it never runs under it (#141). What gives way, and in what order, is
+ * `fitMeta`'s; the whole line stays in the tooltip.
+ */
+export function ProjectMeta({
+  branch,
+  ci,
+  when,
+  review,
+  view,
+  size,
+  open,
+}: {
+  branch: string | null;
+  ci: ReturnType<typeof ciLabel>;
+  when: string;
+  review: number;
+  /** How far behind the pane's sources are; null while they're current. */
+  view: View | null;
+  size: PaneSize | undefined;
+  open: number | undefined;
+}) {
+  const stale = view && shortText(view);
+  const fit = fitMeta({ branch, ci: ci?.text ?? null, age: when, review, stale, open }, size);
+  const reviews = `${review} ${review === 1 ? 'PR' : 'PRs'} ready for review`;
+  const whole = [branch, ci?.text, when, review > 0 && reviews, stale].filter(Boolean).join(' · ');
+
+  // PRs ready for review (#78): a small amber badge, kept even on the smallest pane.
+  const badge = review > 0 && (
+    <span className="field-review" title={reviews}>
+      ⤴ {review}
+    </span>
+  );
+  const tag = fit.stale && view && (
+    <FreshnessTagView view={view} sources={PANE_SOURCES} bare={fit.stale === 'glyph'} />
+  );
+
+  if (size === 'xs')
+    return (
+      <span className="field-meta" title={whole}>
+        {badge}
+        {fit.age && <span>{fit.age}</span>}
+        {tag}
+      </span>
+    );
+  return (
+    <span className="field-meta" title={whole}>
+      {fit.branch && <span className="field-branch">{branch}</span>}
+      {fit.ci && ci && <span data-tone={ci.tone}>{fit.ci}</span>}
+      {fit.age && <span>{fit.age}</span>}
+      {badge}
+      {tag}
+    </span>
+  );
 }
