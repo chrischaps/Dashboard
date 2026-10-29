@@ -276,7 +276,7 @@ function Pulls({ projectId, issue }: { projectId: string; issue: number }) {
             </Link>
             <span className="ifocus-terms">
               {p.state === 'merged' ? 'merged' : p.isDraft ? 'draft' : 'open'} · +{p.additions} −
-              {p.deletions} · {p.changedFiles} files{p.checks ? ` · checks ${p.checks}` : ''}
+              {p.deletions} · {p.changedFiles} files{p.checks ? ` · CI ${p.checks}` : ''}
             </span>
           </li>
         ))}

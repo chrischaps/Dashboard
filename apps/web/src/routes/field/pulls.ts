@@ -36,33 +36,36 @@ export const STATUS_ORDER: Record<PullStatus, number> = {
   draft: 4,
 };
 
-/** A PR's checks in a few characters: "✓ checks", "✗ checks", "◌ checks", "no checks". */
+/** A PR's CI in a few characters: "✓ CI", "✗ CI", "◌ CI", "no CI". */
 export function checksLabel(pr: PullRequest): {
   text: string;
   tone: 'live' | 'attention' | 'signal' | 'muted';
 } {
   switch (pr.checks) {
     case 'success':
-      return { text: '✓ checks', tone: 'live' };
+      return { text: '✓ CI', tone: 'live' };
     case 'failure':
     case 'error':
-      return { text: '✗ checks', tone: 'attention' };
+      return { text: '✗ CI', tone: 'attention' };
     case 'pending':
     case 'expected':
-      return { text: '◌ checks', tone: 'signal' };
+      return { text: '◌ CI', tone: 'signal' };
     default:
-      return { text: 'no checks', tone: 'muted' };
+      return { text: 'no CI', tone: 'muted' };
   }
 }
 
-/** Whether it can merge: "can merge", "conflicts", "merge ?" while GitHub works it out. */
+/**
+ * Whether it can merge, in the same glyph-then-name shape as `checksLabel` so the pair reads
+ * as CI and merge (#143): "✓ merge", "✗ conflicts", "◌ merge ?" while GitHub works it out.
+ */
 export function mergeLabel(pr: PullRequest): {
   text: string;
   tone: 'live' | 'attention' | 'muted';
 } {
-  if (pr.mergeable === 'mergeable') return { text: 'can merge', tone: 'live' };
-  if (pr.mergeable === 'conflicting') return { text: 'conflicts', tone: 'attention' };
-  return { text: 'merge ?', tone: 'muted' };
+  if (pr.mergeable === 'mergeable') return { text: '✓ merge', tone: 'live' };
+  if (pr.mergeable === 'conflicting') return { text: '✗ conflicts', tone: 'attention' };
+  return { text: '◌ merge ?', tone: 'muted' };
 }
 
 /** "+120 −8 · 5 files". */
@@ -73,9 +76,9 @@ export const sizeLabel = (pr: PullRequest): string =>
 export function blocker(pr: PullRequest): string | null {
   if (reviewStanding(pr) === 'working') return 'changes requested · agent working';
   if (pr.isDraft) return 'draft';
-  if (pr.checks === 'failure' || pr.checks === 'error') return 'checks failing';
+  if (pr.checks === 'failure' || pr.checks === 'error') return 'CI failing';
   if (pr.mergeable === 'conflicting') return 'conflicts';
-  if (pr.checks === 'pending' || pr.checks === 'expected') return 'checks running';
+  if (pr.checks === 'pending' || pr.checks === 'expected') return 'CI running';
   if (pr.mergeable === 'unknown') return 'mergeability unknown';
   return null;
 }

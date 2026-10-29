@@ -105,7 +105,7 @@ function pullCommands(pr: PullRequest, project: Project): Command[] {
     project.name,
     pr.state === 'merged' ? 'merged' : pr.isDraft ? 'draft' : 'open',
     pr.issueN !== null ? `for #${pr.issueN}` : null,
-    pr.checks ? `checks ${pr.checks}` : null,
+    pr.checks ? `CI ${pr.checks}` : null,
   ]
     .filter(Boolean)
     .join(' · ');
