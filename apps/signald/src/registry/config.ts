@@ -42,6 +42,11 @@ export interface ProjectConfig {
   name?: string;
   /** Vault note titles that start with one of these belong to the project (§6). */
   vaultPrefixes?: string[];
+  /**
+   * Stop this project's background sessions once they've sat idle this many minutes on a closed
+   * issue (signald's retirer, actions/retire.ts). Unset: they're left for you or Sweep.
+   */
+  retireAfterMinutes?: number;
 }
 
 /** One file's worth: any subset of the fields. */
@@ -160,7 +165,7 @@ export function validateConfigLayer(input: unknown): Validated {
           continue;
         }
         for (const key of Object.keys(value))
-          if (key !== 'name' && key !== 'vaultPrefixes')
+          if (key !== 'name' && key !== 'vaultPrefixes' && key !== 'retireAfterMinutes')
             errors.push(`${path}: unknown key "${key}"`);
         if (
           value.name !== undefined &&
@@ -171,6 +176,12 @@ export function validateConfigLayer(input: unknown): Validated {
         if (typeof value.name === 'string') project.name = value.name;
         if (value.vaultPrefixes !== undefined)
           project.vaultPrefixes = strings(value.vaultPrefixes, `${path}.vaultPrefixes`);
+        if (value.retireAfterMinutes !== undefined) {
+          const m = value.retireAfterMinutes;
+          if (typeof m !== 'number' || !Number.isInteger(m) || m < 1)
+            errors.push(`${path}.retireAfterMinutes must be a whole number of minutes, 1 or more`);
+          else project.retireAfterMinutes = m;
+        }
         layer.projects[repo] = project;
       }
     }

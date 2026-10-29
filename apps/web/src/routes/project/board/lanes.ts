@@ -7,8 +7,10 @@ import { needsYou, type Decision } from '../../field/needs';
  * in four lanes. Pure, so the lanes can be checked against the CLI and GitHub at one moment.
  *
  * - Working: this project's live sessions (#9), busiest first.
+ * - Idle: live sessions sitting still, except those whose issue has closed: their work landed.
  * - Claimed: every `claim/*` branch (#8), the issue it holds and whether a session here has it.
- * - Landed today: issues closed since local midnight (#7's `closedAt`), newest first.
+ * - Landed today: issues closed since local midnight (#7's `closedAt`), newest first, with any
+ *   idle session still open on one; an earlier landing shows too while such a session lingers.
  * - Decide: Needs you (#12) narrowed to this project, oldest first.
  */
 export interface Board {
@@ -39,6 +41,10 @@ export const CLAIM_TTL_MS = 24 * 3_600_000;
 export interface LandedCard {
   issue: Issue;
   closedAt: string;
+  /** Closed before local midnight: here only because a session on it is still open. */
+  earlier: boolean;
+  /** Idle sessions still open on it. Its work is done; they hold RAM until they're closed. */
+  lingering: Session[];
 }
 
 /** Sessions that still count: a finished or failed one has left the Board. */
@@ -81,7 +87,12 @@ export function board(state: Snapshot, projectId: string, now = Date.now()): Boa
         a.session.sessionId.localeCompare(b.session.sessionId),
     );
   const working = cards.filter((c) => c.session.status !== 'idle');
-  const idle = cards.filter((c) => c.session.status === 'idle');
+  // An idle session on a closed issue has nothing left to do: it shows on its Landed card.
+  const landedOn = (c: WorkingCard) => c.session.status === 'idle' && c.issue?.state === 'closed';
+  const idle = cards.filter((c) => c.session.status === 'idle' && !landedOn(c));
+  const lingering = new Map<number, Session[]>();
+  for (const c of cards.filter(landedOn))
+    lingering.set(c.issue!.n, [...(lingering.get(c.issue!.n) ?? []), c.session]);
 
   // A claim a live session here is on already shows on that session's card.
   const onHand = new Set(sessions.map((s) => s.issueN));
@@ -100,9 +111,16 @@ export function board(state: Snapshot, projectId: string, now = Date.now()): Boa
   const landed = issues
     .filter(
       (i): i is Issue & { closedAt: string } =>
-        i.state === 'closed' && !!i.closedAt && Date.parse(i.closedAt) >= midnight,
+        i.state === 'closed' &&
+        !!i.closedAt &&
+        (Date.parse(i.closedAt) >= midnight || lingering.has(i.n)),
     )
-    .map((issue) => ({ issue, closedAt: issue.closedAt }))
+    .map((issue) => ({
+      issue,
+      closedAt: issue.closedAt,
+      earlier: Date.parse(issue.closedAt) < midnight,
+      lingering: lingering.get(issue.n) ?? [],
+    }))
     .sort((a, b) => b.closedAt.localeCompare(a.closedAt) || a.issue.n - b.issue.n);
 
   // The same selector as the Field's Needs you, so the two can never disagree.
