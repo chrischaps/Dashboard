@@ -1,1 +1,2 @@
 * text=auto eol=lf
+scripts/issue*.sh text eol=lf

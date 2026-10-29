@@ -26,9 +26,11 @@ pnpm start   # builds the UI, then signald serves it from apps/web/dist
 | `apps/web`        | The UI (React + Vite + TS). `src/router.tsx` lists every route.                                              |
 | `packages/shared` | Types and constants shared by both: the port, `Health`, and (from #3) the event schema.                      |
 | `skills/sweep`    | The Sweep skill (#27), which works today from any Claude session. See below.                                 |
+| `skills/setup-claims` | The claim-before-work rule: the canonical `issue.sh`, its hooks, and the installer every repo vendors from. |
 
 ## Skills
 
 The first piece works today without the dashboard:
 
 - **[Sweep](skills/sweep/SKILL.md)** (#27), a Claude Code skill that inventories idle sessions on closed issues, stale worktrees and cargo caches, gives each one a safe / review / keep verdict with its evidence, and removes only the safe ones after re-checking them. Install it by copying `skills/sweep` to `~/.claude/skills/sweep`, then ask any session to "run sweep". Its plan matches [`result.schema.json`](skills/sweep/result.schema.json), which the Sweep panel (#28) will render.
+- **[Set up claims](skills/setup-claims/SKILL.md)** puts the claim-before-work rule into a repo: it vendors `scripts/issue.sh` (claim, renew, steal, land; a claim is the branch `claim/issue-<n>`), a SessionStart hook that lists claims, and a PreToolUse hook that refuses `git commit` / `git push` of issue work the session hasn't claimed. Hooks live in the repo's committed `.claude/settings.json`, so every machine follows the rule after a `git pull`. This folder is the canonical copy: change `kit/`, run `bash kit/scripts/issue-test.sh`, then re-run the skill (or `install.sh <repo>`) in each repo. Copy it to `~/.claude/skills/setup-claims` to offer it in every project's dock.
