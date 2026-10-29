@@ -5,7 +5,7 @@ import { Button, Chip } from '../../ui/primitives';
 import { useOpenIssueFocus } from './issue-focus';
 import { needsYou, waited, type Decision } from './needs';
 import { useNavigate } from 'react-router';
-import { prFocusPath } from './pr-focus';
+import { prFocusPath } from '../project/pr/open';
 import { checksLabel, reviewQueue, sizeLabel, type ReviewPull } from './pulls';
 import './NeedsYou.css';
 

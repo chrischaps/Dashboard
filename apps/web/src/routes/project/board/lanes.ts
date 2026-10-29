@@ -1,5 +1,5 @@
 import type { Issue, PullRequest, Session, SessionStatus, Snapshot } from '@signal/shared';
-import { issueKey, pullSession } from '@signal/shared';
+import { heldAfterMerge, issueKey, pullSession } from '@signal/shared';
 import { needsYou, type Decision } from '../../field/needs';
 import { pullStatus, STATUS_ORDER as PULL_ORDER, type PullStatus } from '../../field/pulls';
 
@@ -13,7 +13,8 @@ import { pullStatus, STATUS_ORDER as PULL_ORDER, type PullStatus } from '../../f
  * - Review: open PRs (#77, #78), ready first, then needs a fix, running, drafts; oldest first.
  * - Landed today: issues closed and PRs merged since local midnight, newest first, with any
  *   idle session still open on one; an earlier landing shows too while such a session lingers.
- *   A merged PR rides on its issue's card when the issue landed too.
+ *   A merged PR rides on its issue's card when the issue landed too. A card whose claim is
+ *   still held says so (#80): merging never releases it, only the claiming session does.
  * - Decide: Needs you (#12) narrowed to this project, oldest first.
  */
 export interface Board {
@@ -61,6 +62,8 @@ export interface LandedCard {
   earlier: boolean;
   /** Idle sessions still open on it. Its work is done; they hold RAM until they're closed. */
   lingering: Session[];
+  /** Its claim, still held after it landed: the claiming session (or `land`) releases it. */
+  held: { n: number; by: string } | null;
 }
 
 /** Sessions that still count: a finished or failed one has left the Board. */
@@ -156,6 +159,7 @@ export function board(state: Snapshot, projectId: string, now = Date.now()): Boa
       closedAt: issue.closedAt,
       earlier: !today(issue.closedAt),
       lingering: lingering.get(issue.n) ?? [],
+      held: issue.claimedBy ? { n: issue.n, by: issue.claimedBy } : null,
     }));
   for (const pr of pulls) {
     if (pr.state !== 'merged' || !today(pr.mergedAt)) continue;
@@ -171,6 +175,7 @@ export function board(state: Snapshot, projectId: string, now = Date.now()): Boa
         closedAt: pr.mergedAt,
         earlier: false,
         lingering: [],
+        held: heldAfterMerge(pr, state.issues),
       });
   }
   landed.sort(

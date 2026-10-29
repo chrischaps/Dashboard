@@ -224,6 +224,21 @@ describe('board: Review and merged PRs (#78)', () => {
   });
 });
 
+describe('board: a claim still held after it landed (#80)', () => {
+  it('flags a merged PR whose issue is still claimed, and nothing else', () => {
+    const s = fixture();
+    s.pulls['a/capitol#611'] = pr(611, { state: 'merged', issueN: 467, mergedAt: at(11) });
+    s.issues['a/capitol#545'] = { ...s.issues['a/capitol#545']!, claimedBy: 'MSI-7-7' };
+    const held = board(s, 'a/capitol', NOW).landed.map((c) => [c.issue?.n ?? c.pr?.n, c.held]);
+    expect(held).toEqual([
+      [436, null],
+      [467, { n: 467, by: 'MSI-0-0' }],
+      [545, { n: 545, by: 'MSI-7-7' }],
+      [400, null],
+    ]);
+  });
+});
+
 describe('startOfDay', () => {
   it('is local midnight', () => {
     expect(startOfDay(NOW)).toBe(MIDNIGHT);

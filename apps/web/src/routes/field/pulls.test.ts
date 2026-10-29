@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { emptySnapshot, type Project, type PullRequest } from '@signal/shared';
 import type { CommandContext } from '../../actions/seams';
 import { reviewCommands } from '../../command/reviewCommands';
-import { prFocusPath } from './pr-focus';
+import { prFocusPath } from '../project/pr/open';
 import {
   blocker,
   checksLabel,
