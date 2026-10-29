@@ -1,7 +1,10 @@
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import {
+  IMAGE_MAX_BYTES,
+  IMAGES_MAX,
   isRunLive,
+  TEXT_MAX_LENGTH,
   type Skill,
   type SkillRunDenied,
   type SkillRunInvalid,
@@ -11,6 +14,7 @@ import {
 import { parseClaudeJson, permissionDenials, slashPrompt, type Claude } from '../actions/claude.js';
 import type { Runs } from '../actions/runs.js';
 import { checkSchema } from '../actions/schema.js';
+import { tooBig, type Uploads } from '../uploads/uploads.js';
 import type { RouteModule } from './index.js';
 
 /**
@@ -38,7 +42,7 @@ import type { RouteModule } from './index.js';
  * a skill with a JSON answer is a short, read-only job. A long one still runs here, just with
  * the run showing `running` for longer.
  */
-export const skillRunRoutes: RouteModule = (api, { store, actions }) => {
+export const skillRunRoutes: RouteModule = (api, { store, actions, uploads }) => {
   api.post('/skills/run', async (c) => {
     let body: SkillRunRequest;
     try {
@@ -71,7 +75,7 @@ export const skillRunRoutes: RouteModule = (api, { store, actions }) => {
     if (body.model !== undefined && !/^[\w.[\]-]{1,64}$/.test(String(body.model)))
       return c.json({ error: 'not a model name' }, 400);
 
-    const text = inputText(skill, body.inputs ?? {});
+    const text = inputText(skill, body.inputs ?? {}, uploads);
     if (typeof text !== 'string') return c.json({ error: text.error }, 400);
 
     let schemaText: string;
@@ -91,6 +95,8 @@ export const skillRunRoutes: RouteModule = (api, { store, actions }) => {
       '--json-schema',
       schemaText,
       ...(body.model ? ['--model', body.model] : []),
+      // The files its inputs name live outside the project; let it Read there too (#104).
+      ...(takesFiles(skill) ? ['--add-dir', uploads.dir] : []),
     ];
     const run = actions.runs.create({
       kind: 'skill',
@@ -165,14 +171,29 @@ export function forClaude(schema: unknown): unknown {
   return rest;
 }
 
+/** A `text` input longer than this, or with a line break, goes to the skill as a file (#104). */
+export const INLINE_TEXT_MAX = 300;
+
+/** True for a skill whose inputs can hand it files under `<home>/uploads` to Read (#104). */
+export const takesFiles = (skill: Pick<Skill, 'dashboard'>): boolean =>
+  (skill.dashboard?.inputs ?? []).some((i) => i.type === 'text' || i.type === 'images');
+
 /**
  * The text after `/<skill>`: each input as `name=value`, in the order the skill lists them,
  * strings with spaces or quotes JSON-quoted. Checked against the skill's inputs: a missing
  * required one, an unknown one or a wrong type is a 400, not a confused run.
+ *
+ * Two kinds go as files, so the prompt line stays one tidy line (#104):
+ *   text     short and one line: JSON-quoted like a string. Longer, or with a line break:
+ *            written to `<home>/uploads/<sha256>.txt` and passed as `name=@<path>`, exactly
+ *            as typed, for the skill to Read.
+ *   images   upload ids from POST /api/uploads, passed as a JSON list of absolute paths:
+ *            `shots=["C:/Users/…/.signal/uploads/<sha256>.png"]`.
  */
 export function inputText(
   skill: Pick<Skill, 'name' | 'dashboard'>,
   given: Record<string, unknown>,
+  uploads?: Pick<Uploads, 'find' | 'saveText'>,
 ): string | { error: string } {
   const inputs = skill.dashboard?.inputs ?? [];
   if (typeof given !== 'object' || given === null || Array.isArray(given))
@@ -182,13 +203,44 @@ export function inputText(
   const parts: string[] = [];
   for (const input of inputs) {
     const raw = Object.hasOwn(given, input.name) ? given[input.name] : input.default;
-    if (raw === undefined || raw === '') {
+    if (raw === undefined || raw === '' || (Array.isArray(raw) && raw.length === 0)) {
       if (input.required) return { error: `${input.label} is required` };
       continue;
     }
     const bad = { error: `${input.label} is not a valid ${input.type}` };
     let value: string;
     switch (input.type) {
+      case 'text': {
+        if (typeof raw !== 'string') return bad;
+        const max = input.maxLength ?? TEXT_MAX_LENGTH;
+        if (raw.length > max)
+          return { error: `${input.label} is ${raw.length} characters, over its ${max} limit` };
+        if (raw.length <= INLINE_TEXT_MAX && !/[\r\n]/.test(raw)) {
+          value = /^[^\s"'\\]+$/.test(raw) ? raw : JSON.stringify(raw);
+          break;
+        }
+        if (!uploads) return { error: `${input.label} is too long to pass without a file` };
+        const path = uploads.saveText(raw);
+        value = /\s/.test(path) ? `@${JSON.stringify(path)}` : `@${path}`;
+        break;
+      }
+      case 'images': {
+        if (!Array.isArray(raw) || !raw.every((id) => typeof id === 'string')) return bad;
+        const max = input.max ?? IMAGES_MAX;
+        if (raw.length > max)
+          return { error: `${input.label} takes at most ${max} image${max === 1 ? '' : 's'}` };
+        const limit = input.maxBytes ?? IMAGE_MAX_BYTES;
+        const paths: string[] = [];
+        for (const id of raw as string[]) {
+          const found = uploads?.find(id);
+          if (!found) return { error: `${input.label}: no upload ${id.slice(0, 80)}` };
+          if (found.bytes > limit)
+            return { error: `${input.label}: ${tooBig(found.bytes, limit)}` };
+          paths.push(found.path);
+        }
+        value = JSON.stringify(paths);
+        break;
+      }
       case 'number':
       case 'issue':
         if (typeof raw !== 'number' || !Number.isFinite(raw)) return bad;

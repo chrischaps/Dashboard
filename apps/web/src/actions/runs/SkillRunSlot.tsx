@@ -10,7 +10,9 @@ import {
   type Run,
   type Skill,
   type SkillInput,
+  type SkillInputValue,
 } from '@signal/shared';
+import { ImagesField, TextField } from './InputFields';
 import { useSignal } from '../../store/signal';
 import { Pane } from '../../ui/Pane';
 import { Button } from '../../ui/primitives';
@@ -19,7 +21,7 @@ import { skillPanelFor } from '../seams';
 import { openSkillRun, runTime, runsOf, trayOf, useSkillRunStore } from './skillRun';
 import './runs.css';
 
-type Values = Record<string, string | number | boolean>;
+type Values = Record<string, SkillInputValue>;
 
 const MODELS = [
   { value: '', label: 'default model' },
@@ -109,11 +111,15 @@ function SkillRunDialog({ skill }: { skill: Skill | null }) {
   const inputs = skill?.dashboard?.inputs ?? [];
   const [values, setValues] = useState<Values>(() => defaults(inputs));
   const [model, setModel] = useState('');
+  // Images still uploading, by input (#104): the run waits for them.
+  const [uploading, setUploading] = useState<Record<string, boolean>>({});
+  const waiting = Object.values(uploading).some(Boolean);
+  const firstImages = inputs.find((i) => i.type === 'images')?.name;
   const dialog = useRef<HTMLDivElement>(null);
   useEffect(() => dialog.current?.focus(), []);
 
   const go = () => {
-    if (!open || !skill || busy) return;
+    if (!open || !skill || busy || waiting) return;
     void start({
       skillId: skill.id,
       projectId: open.projectId,
@@ -194,13 +200,15 @@ function SkillRunDialog({ skill }: { skill: Skill | null }) {
                 key={input.name}
                 input={input}
                 value={values[input.name]}
+                takesPaste={input.name === firstImages}
                 onChange={(v) => setValues((old) => ({ ...old, [input.name]: v }))}
+                onBusy={(b) => setUploading((old) => ({ ...old, [input.name]: b }))}
               />
             ))}
             <div className="run-form-go">
               <ModelPick value={model} onChange={setModel} />
-              <Button type="submit" disabled={busy}>
-                {busy ? 'starting…' : `run ${skillCommand(skill)}`}
+              <Button type="submit" disabled={busy || waiting}>
+                {busy ? 'starting…' : waiting ? 'uploading…' : `run ${skillCommand(skill)}`}
               </Button>
             </div>
           </form>
@@ -337,11 +345,15 @@ export function RunFailure({ run, skill }: { run: Run; skill: Skill | null }) {
 function Field({
   input,
   value,
+  takesPaste,
   onChange,
+  onBusy,
 }: {
   input: SkillInput;
-  value: string | number | boolean | undefined;
-  onChange: (v: string | number | boolean) => void;
+  value: SkillInputValue | undefined;
+  takesPaste: boolean;
+  onChange: (v: SkillInputValue) => void;
+  onBusy: (busy: boolean) => void;
 }) {
   const id = `run-in-${input.name}`;
   const label = (
@@ -350,6 +362,31 @@ function Field({
       {input.required && <span aria-hidden="true"> *</span>}
     </label>
   );
+  if (input.type === 'text')
+    return (
+      <div className="run-field run-field-text">
+        {label}
+        <TextField
+          id={id}
+          input={input}
+          value={typeof value === 'string' ? value : ''}
+          onChange={onChange}
+        />
+      </div>
+    );
+  if (input.type === 'images')
+    return (
+      <div className="run-field">
+        {label}
+        <ImagesField
+          id={id}
+          input={input}
+          takesPaste={takesPaste}
+          onChange={onChange}
+          onBusy={onBusy}
+        />
+      </div>
+    );
   if (input.type === 'boolean')
     return (
       <div className="run-field run-field-check">

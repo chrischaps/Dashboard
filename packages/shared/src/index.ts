@@ -14,6 +14,8 @@ export * from './sessions.ts';
 export * from './skill-runs.ts';
 // Launch (#22): the form's request and answer.
 export * from './launch.ts';
+// #104: pictures and long text for a skill's inputs.
+export * from './uploads.ts';
 
 /** signald listens here, on 127.0.0.1 only (DESIGN.md §5). */
 export const SIGNAL_HOST = '127.0.0.1';

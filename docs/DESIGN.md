@@ -260,6 +260,18 @@ allowed-tools:
 
 Use `Bash(...)` rules for a script: the PowerShell tool refuses a nested `powershell -File` whatever the rule says. Signal passes no `--allowedTools` and no permission mode of its own. When the envelope still lists `permission_denials`, the run ends `failed` with a `SkillRunDenied` (`{ error, denials, said }`), and the panel lists each denied call, whatever the skill answered.
 
+**Inputs.** Each `inputs` entry is `{ name, label, type, required, default }`, `type` being `string`, `number`, `boolean`, `issue`, `choice` (with `options`), and, for paragraphs and pictures (#104):
+
+```yaml
+inputs:
+  - { name: request, label: Request, type: text, required: true, maxLength: 8000 } # default 20000, at most 100000
+  - { name: shots, label: Screenshots, type: images, max: 4, maxBytes: 5242880 } # defaults 4 and 5 MB
+```
+
+- `text` is a textarea that grows. A short one-line value goes on the prompt JSON-quoted, like a string. Anything over 300 characters or with a line break is written, exactly as typed, to `~/.signal/uploads/<sha256>.txt` and passed as `request=@<path>`: the skill Reads it. The prompt line never carries a newline.
+- `images` takes paste (Ctrl V a screenshot), drop or a file picker, with thumbnails and a remove button. Each picture goes first to `POST /api/uploads` (multipart, token and origin checked like every POST, the body capped at 5 MB plus framing). signald judges it by its magic bytes and header, never its name, so a `.png` with HTML inside is a 415. It is stored as `~/.signal/uploads/<sha256>.<ext>`, a name signald chose, and the answer is `{ id, path, type, bytes, width, height }`. The run sends only ids. The skill gets `shots=["C:/…/<sha256>.png", …]`, absolute paths, and `--add-dir ~/.signal/uploads` so it may Read there. It still needs `Read` in its `allowed-tools`.
+- Uploads and text files that no run has named for 7 days are pruned when signald starts. `.claude/skills/read-back` is the test skill: it quotes the paragraphs back and says what each picture shows.
+
 ## 9. Sweep: the first one-off skill
 
 **Sweep** finds stale work and what it costs, shows it, and cleans up only what is provably safe. It is a real skill (`skills/sweep/SKILL.md`), so it also works from any Claude session. Signal adds the visual panel.
