@@ -13,7 +13,7 @@ const skill = join(repo, 'skills', 'request-work');
 const read = (...p: string[]) => readFileSync(join(repo, ...p), 'utf8');
 
 describe('the request-work skill', () => {
-  it('is a Signal skill with a text and an images input and a JSON answer', () => {
+  it('is a Signal skill with a text, an images and a kind input and a JSON answer', () => {
     const at: SkillDir = {
       dir: join(repo, 'skills'),
       source: 'global',
@@ -32,7 +32,10 @@ describe('the request-work skill', () => {
     expect(s.dashboard?.inputs.map((i) => [i.name, i.type, i.required])).toEqual([
       ['request', 'text', true],
       ['images', 'images', false],
+      // #107's pane: what the requester says it is; left out, the agent decides.
+      ['kind', 'choice', false],
     ]);
+    expect(s.dashboard?.inputs.find((i) => i.name === 'kind')?.options).toEqual(['feature', 'bug']);
   });
 
   // #90: whatever a `claude -p` run needs must be granted here, and nothing that files.

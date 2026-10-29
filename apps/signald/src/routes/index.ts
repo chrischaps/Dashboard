@@ -12,6 +12,7 @@ import { issueRoutes } from './issue.js';
 import { launchRoutes } from './launch.js';
 import { prActionRoutes } from './pr-actions.js';
 import { pullRoutes } from './pull.js';
+import { requestWorkRoutes, type RequestWorkDeps } from './request-work.js';
 import { sessionRoutes } from './sessions.js';
 import { skillRunRoutes } from './skill-runs.js';
 import { skillRoutes } from './skills.js';
@@ -59,6 +60,8 @@ export interface RouteDeps {
   sweep: SweepDeps;
   /** #104: pictures and long text for skill inputs, under `<home>/uploads`. */
   uploads: Uploads;
+  /** Request Work (#107): where the skill is copied from and to. */
+  requestWork: RequestWorkDeps;
 }
 
 export type RouteModule = (api: Hono, deps: RouteDeps) => void;
@@ -91,4 +94,7 @@ export const ROUTES: RouteModule[] = [
   // --- M5 · Sweep ---
   /** #29: POST /api/sweep/execute, a plan by its hash, re-checked live; the report to the Vault. */
   sweepRoutes,
+  // --- M8 · Request Work ---
+  /** #107: GET /api/request-work/status (gh sign-in, installable) and POST …/install. */
+  requestWorkRoutes,
 ];

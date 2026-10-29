@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { DragEvent } from 'react';
 import { IMAGES_MAX, TEXT_MAX_LENGTH, type SkillInput } from '@signal/shared';
-import { imageFiles, refuseImage, uploadImage } from './uploads';
+import { imageFiles, refuseImage, thumbOf, uploadImage, type KeptImage } from './uploads';
 
 // The two inputs a request needs (#104): paragraphs, and pictures.
 
@@ -10,11 +10,14 @@ export function TextField({
   id,
   input,
   value,
+  placeholder,
   onChange,
 }: {
   id: string;
   input: SkillInput;
   value: string;
+  /** A quiet line in the empty field (#107's pane). */
+  placeholder?: string;
   onChange: (v: string) => void;
 }) {
   const area = useRef<HTMLTextAreaElement>(null);
@@ -36,6 +39,7 @@ export function TextField({
         rows={4}
         required={input.required}
         maxLength={max}
+        placeholder={placeholder}
         value={value}
         onChange={(e) => onChange(e.target.value)}
         aria-describedby={`${id}-count`}
@@ -56,6 +60,8 @@ interface Picked {
   id?: string;
   size?: string;
   error?: string;
+  /** A small JPEG of it, kept so a saved draft can show it again after a reload (#107). */
+  thumb?: string;
 }
 
 /**
@@ -67,21 +73,38 @@ export function ImagesField({
   id,
   input,
   takesPaste,
+  initial,
   onChange,
+  onKept,
   onBusy,
 }: {
   id: string;
   input: SkillInput;
   /** The first images field takes what's pasted into the form. */
   takesPaste: boolean;
+  /** Pictures already uploaded, from a saved draft (#107): shown by their kept thumbnails. */
+  initial?: KeptImage[];
   onChange: (ids: string[]) => void;
+  /** The kept pictures in full, for a draft to save. */
+  onKept?: (kept: KeptImage[]) => void;
   onBusy: (busy: boolean) => void;
 }) {
   const max = input.max ?? IMAGES_MAX;
-  const [picked, setPicked] = useState<Picked[]>([]);
+  // Restored pictures take keys 0…n-1; added ones count on from there.
+  const nextKey = useRef(initial?.length ?? 0);
+  const [picked, setPicked] = useState<Picked[]>(() =>
+    (initial ?? []).map((k, key) => ({
+      key,
+      name: k.name,
+      url: k.thumb ?? '',
+      state: 'kept',
+      id: k.id,
+      size: k.size,
+      thumb: k.thumb,
+    })),
+  );
   const [over, setOver] = useState(false);
   const [note, setNote] = useState<string | null>(null);
-  const nextKey = useRef(0);
   const picker = useRef<HTMLInputElement>(null);
   const urls = useRef(new Set<string>());
 
@@ -90,6 +113,11 @@ export function ImagesField({
   const keptKey = kept.join(',');
   useEffect(() => onChange(keptKey ? keptKey.split(',') : []), [keptKey]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => onBusy(busy), [busy]); // eslint-disable-line react-hooks/exhaustive-deps
+  const keptFull = picked
+    .filter((p) => p.state === 'kept')
+    .map((p): KeptImage => ({ id: p.id!, name: p.name, size: p.size ?? '', thumb: p.thumb }));
+  const keptFullKey = JSON.stringify(keptFull.map((k) => [k.id, !!k.thumb]));
+  useEffect(() => onKept?.(keptFull), [keptFullKey]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => () => urls.current.forEach((u) => URL.revokeObjectURL(u)), []);
 
   const update = (key: number, patch: Partial<Picked>) =>
@@ -117,7 +145,10 @@ export function ImagesField({
       ]);
       if (refused) continue;
       uploadImage(file).then(
-        (u) => update(key, { state: 'kept', id: u.id, size: `${u.width} × ${u.height}` }),
+        (u) => {
+          update(key, { state: 'kept', id: u.id, size: `${u.width} × ${u.height}` });
+          if (onKept) void thumbOf(file).then((thumb) => thumb && update(key, { thumb }));
+        },
         (e: unknown) =>
           update(key, { state: 'refused', error: e instanceof Error ? e.message : String(e) }),
       );
@@ -170,7 +201,7 @@ export function ImagesField({
         <ul className="run-thumbs" aria-label={`${input.label}, added`}>
           {picked.map((p) => (
             <li key={p.key} className="run-thumb" data-state={p.state}>
-              <img src={p.url} alt={p.name} />
+              {p.url ? <img src={p.url} alt={p.name} /> : <span className="run-thumb-none" />}
               <span className="run-thumb-say label" title={p.error}>
                 {p.state === 'uploading' ? 'uploading…' : p.state === 'kept' ? p.size : p.error}
               </span>

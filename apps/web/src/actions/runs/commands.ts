@@ -1,4 +1,4 @@
-import { dockedSkills, skillCommand, skillLabel } from '@signal/shared';
+import { dockedSkills, isRequestWork, skillCommand, skillLabel } from '@signal/shared';
 import type { Command, CommandSource } from '../seams';
 import { openSkillRun, runsAsPanel, runsOf } from './skillRun';
 
@@ -8,7 +8,7 @@ import { openSkillRun, runsAsPanel, runsOf } from './skillRun';
  */
 export const skillRunCommands: CommandSource = ({ state, projectId }) =>
   dockedSkills(state.skills, projectId)
-    .filter(runsAsPanel)
+    .filter((skill) => runsAsPanel(skill) && !isRequestWork(skill))
     .flatMap((skill): Command[] => {
       const label = skillLabel(skill);
       const run: Command = {

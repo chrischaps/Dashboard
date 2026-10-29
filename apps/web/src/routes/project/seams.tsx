@@ -1,4 +1,5 @@
 import type { ComponentType } from 'react';
+import { RequestButton } from '../../actions/request/RequestButton';
 import { SkillDock } from '../../actions/skills/SkillDock';
 import { Board } from './board/Board';
 import { CiTab } from './ci/CiTab';
@@ -79,4 +80,12 @@ export function PrFocusSlot(props: { projectId: string; pr: number; onClose: () 
  */
 export function ProjectDockSlot(props: { projectId: string }) {
   return <SkillDock projectId={props.projectId} />;
+}
+
+/**
+ * Request Work (#107), just before the dock: say what should change, then read its proposal.
+ * `R` anywhere in the shell opens it too (`openRequest` in actions/request/request.ts).
+ */
+export function RequestWorkSlot(props: { projectId: string }) {
+  return <RequestButton projectId={props.projectId} />;
 }

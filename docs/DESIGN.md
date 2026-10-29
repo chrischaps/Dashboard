@@ -396,3 +396,12 @@ Its `allowed-tools` grants exactly that: Read, Grep, Glob, `node` on its own two
 **Filing** (`scripts/file.mjs <proposal.json> [--dry-run]`) creates the labels the tickets need (refusing an area label the repo lacks), a new epic, then each ticket in `filingOrder` with `ticketBody`, then the sub-issue and blocked-by links. A record beside the proposal (`.filed.json`) keeps each number as it's filed, so a retry files only what's missing. #106 builds Signal's route, the SQLite request record and image upload on it.
 
 **The eval** (`node skills/request-work/eval/run.mjs`) runs five saved requests against this repo the way signald runs a skill (same prompt line, `--json-schema`, images as sha-named uploads, no extra grants): a one-line bug (one ticket), a vague idea (at most three), a screenshot-only bug (a bug carrying the image), a cross-cutting feature (an epic with a dependency) and a duplicate of #30. A denied tool call fails the case.
+
+### The pane
+
+**Request work…** (#107) sits in the project shell's tab bar, just before the skills dock; `R` in the shell and the command bar ("request work in The Capitol", "report a bug in …") open it too. It is a Glass overlay with one large field, #104's images strip (paste, drop or pick), and an optional kind: *Let the agent decide* (the default, sends no `kind`), *Feature* or *Bug* (sends the skill's `kind` input). Ctrl Enter sends.
+
+- **The draft is the source of truth.** Text, kind and image ids (with a 240 px thumbnail each, since signald never serves uploads back) live per project in `localStorage` under `signal.requestWork.drafts`. A draft also remembers the run it started: reopening shows that run, live or finished, never a second one (#98). A run that comes back `done` clears the text; a failed one keeps every word and offers "edit and try again".
+- **Every way into a request-work run opens this pane**: `openSkillRun` hands it over, so the tray and any "last result" land here, and the dock and the generic verbs leave the skill out.
+- **What stands in the way is said, not hidden.** `GET /api/request-work/status` asks `gh auth status` (cached a minute when signed in) and whether Signal can install the skill; `POST /api/request-work/install` copies this repo's `skills/request-work` (without `eval/`) to `~/.claude/skills`, and never over an existing copy. Writing is never blocked, only sending.
+- Until the proposal panel (#108) lands, a finished run shows the proposal read-only: the summary, the body of work and a card per ticket, with "Nothing is filed".

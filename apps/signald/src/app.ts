@@ -1,5 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { Hono } from 'hono';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { proxy } from 'hono/proxy';
@@ -13,6 +15,7 @@ import { issueDetails, type IssueDetails } from './collectors/github/issue.js';
 import { pullDetails, type PullDetails } from './collectors/github/pull.js';
 import { expandRoot, loadRegistryConfig } from './registry/config.js';
 import { ROUTES, type RouteDeps } from './routes/index.js';
+import type { RequestWorkDeps } from './routes/request-work.js';
 import type { SweepDeps } from './routes/sweep.js';
 import { run } from './run.js';
 import { Uploads } from './uploads/uploads.js';
@@ -54,6 +57,8 @@ export interface Services {
   sweep?: Partial<SweepDeps>;
   /** #104: where uploads live. Defaults to `<home>/uploads`. */
   uploads?: Uploads;
+  /** #107: the request-work skill's source and `~/.claude/skills`. Tests pass temp folders. */
+  requestWork?: Partial<RequestWorkDeps>;
 }
 
 export function createApp(config: Config, services: Services = {}): Hono {
@@ -96,6 +101,12 @@ export function createApp(config: Config, services: Services = {}): Hono {
       now: services.sweep?.now,
     },
     uploads: services.uploads ?? new Uploads(join(config.home, 'uploads')),
+    requestWork: {
+      source:
+        services.requestWork?.source ??
+        fileURLToPath(new URL('../../../skills/request-work', import.meta.url)),
+      skillsDir: services.requestWork?.skillsDir ?? join(homedir(), '.claude', 'skills'),
+    },
   };
   for (const mount of ROUTES) mount(api, deps);
   app.route('/api', api);
