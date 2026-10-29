@@ -35,6 +35,14 @@ allowed-tools:
   - Bash(gh issue view:*)
   - Bash(gh issue list:*)
   - Bash(gh label list:*)
+  # The same reads through the PowerShell tool, which a model on Windows sometimes picks.
+  - PowerShell(node *request-work/scripts/context.mjs*)
+  - PowerShell(node *request-work\scripts\context.mjs*)
+  - PowerShell(node *request-work/scripts/check.mjs*)
+  - PowerShell(node *request-work\scripts\check.mjs*)
+  - PowerShell(gh issue view *)
+  - PowerShell(gh issue list *)
+  - PowerShell(gh label list *)
 ---
 
 # Request work
@@ -55,7 +63,7 @@ You're given:
 
 ## 2. Read the project (read-only, a few minutes at most)
 
-**Tools.** Read files with **Read**, search with **Grep** and **Glob**, write your draft with **Write**. The only commands you run are `node` on this skill's `context.mjs` and `check.mjs`, and `gh issue view`, `gh issue list`, `gh label list`. No `cat`, `sed`, `head`, `cd`, `mkdir`, pipes, heredocs or PowerShell: in a Signal run anything else is refused, and the run fails.
+**Tools.** Read files with **Read**, search with **Grep** and **Glob**, write your draft with **Write**. The only commands you run are `node` on this skill's `context.mjs` and `check.mjs`, and `gh issue view`, `gh issue list`, `gh label list`, each as one plain command (the Bash tool is best). No `cat`, `sed`, `head`, `cd`, `mkdir`, `&&`, pipes or heredocs: in a Signal run anything else is refused, and the run fails.
 
 1. Run the context script, with this skill's folder (the base directory you were given) in place of `<skill>`:
 
