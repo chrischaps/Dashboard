@@ -351,12 +351,50 @@ describe('launcher', () => {
       url: 'https://claude.ai/code/session_01abc',
       target: 'cloud',
     });
-    expect(spawned.map((s) => s.file)).toEqual(['git', 'wt.exe']);
+    expect(spawned.map((s) => s.file)).toEqual(['git', 'git', 'wt.exe']);
     expect(spawned.some((s) => s.args.includes('push'))).toBe(false);
     // The prompt went to a file, and only its path to the terminal.
     expect(written[0]![1]).toContain('Issue #557');
-    expect(spawned[1]!.args).toContain(written[0]![0]);
+    expect(spawned[2]!.args).toContain(written[0]![0]);
     store.close();
+  });
+
+  it('levels the checkout with GitHub before a cloud launch, and refuses when it has diverged', async () => {
+    const launchWith = async (counts: string) => {
+      const store = seeded();
+      const git: string[][] = [];
+      const l = launcher({
+        claude: () => Promise.reject(new Error('cloud never calls --bg')),
+        runs: runsOf(store),
+        snapshot: () => store.snapshot(),
+        laptop: () => null,
+        spawn: (file, args) => {
+          if (file === 'git') git.push([...args]);
+          return Promise.resolve(ok(args[0] === 'rev-list' ? counts : ''));
+        },
+        writeText: () => Promise.resolve(),
+        readText: () =>
+          Promise.resolve('[DEBUG] Successfully created remote session: session_01abc\n'),
+        sleep: () => Promise.resolve(),
+        tmp: 'C:/tmp',
+      });
+      const { outcomes } = await l.launch(body({ issues: [557], target: 'cloud' }));
+      store.close();
+      return { outcome: outcomes[0]!, git: git.map((a) => a[0]) };
+    };
+    // Behind, as Terrarium was when #89 merged: fast-forward, then launch.
+    expect(await launchWith('3\t0\n')).toMatchObject({
+      outcome: { ok: true },
+      git: ['fetch', 'rev-list', 'merge'],
+    });
+    expect(await launchWith('0\t2\n')).toMatchObject({
+      outcome: { ok: true },
+      git: ['fetch', 'rev-list', 'push'],
+    });
+    const diverged = await launchWith('3\t2\n');
+    expect(diverged.outcome.ok).toBe(false);
+    expect(diverged.outcome.error).toMatch(/diverged from its upstream \(2 ahead, 3 behind\)/);
+    expect(diverged.git).toEqual(['fetch', 'rev-list']);
   });
 
   it('gives the cloud the issue text, and warns when it got a bundle with no GitHub App', async () => {
@@ -402,6 +440,7 @@ describe('launcher', () => {
     expect(prompt).not.toContain('as CLAUDE.md asks');
     expect(prompt).toContain("don't stop to ask");
     expect(outcomes[0]!.warning).toMatch(/GitHub App isn't installed on chrischaps\/thecapitol/);
+    expect(outcomes[0]!.warning).toContain("can't claim the issue");
     expect(outcomes[0]!.run.result).toMatchObject({ warning: outcomes[0]!.warning });
     store.close();
   });
