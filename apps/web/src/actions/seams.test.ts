@@ -63,16 +63,16 @@ describe('the command registry (#25 reads it)', () => {
     expect(COMMAND_SOURCES.length).toBeGreaterThan(0);
     const field = commandsFor(ctx(null)).map((c) => c.id);
     const capitol = commandsFor(ctx('chrischaps/TheCapitol')).map((c) => c.id);
-    expect(field).toEqual(['skill:global:sweep', 'skill:plugin:engineering:debug']);
+    expect(field).toEqual(['skill:global:sweep', 'skill:plugin:engineering:debug', 'launch:agent']);
     expect(capitol).toContain('skill:repo:chrischaps/TheCapitol:next-issue');
     expect(commandsFor(ctx('chrischaps/Dashboard')).map((c) => c.id)).not.toContain(
       'skill:repo:chrischaps/TheCapitol:next-issue',
     );
   });
 
-  it('says a skill command is pending, and still opens the launch slot', () => {
+  it('opens the launch form with the skill picked', () => {
     const [sweep] = commandsFor(ctx(null));
-    expect(sweep!.pending).toMatch(/#22/);
+    expect(sweep!.pending).toBeUndefined();
     sweep!.run(ctx(null));
     expect(useLaunchStore.getState().request).toEqual({
       projectId: null,
@@ -107,7 +107,7 @@ describe('the launch slot (#22 fills it)', () => {
       skillId: null,
       from: 'focus',
     });
-    expect(send.pending).toMatch(/#22/);
+    expect(send.pending).toBe('');
   });
 });
 

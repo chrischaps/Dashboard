@@ -272,6 +272,7 @@ describe('signal.config.json and config.local.json', () => {
       links: [],
       projects: { [SOBA]: { name: 'Soba (laptop)', vaultPrefixes: ['Soba '] } },
       hydrateVault: false,
+      laptop: null,
     });
     expect(sources).toEqual({
       roots: 'local',
@@ -280,6 +281,7 @@ describe('signal.config.json and config.local.json', () => {
       links: 'built-in',
       projects: 'shared+local',
       hydrateVault: 'built-in',
+      laptop: 'built-in',
     });
   });
 
@@ -302,6 +304,7 @@ describe('signal.config.json and config.local.json', () => {
         'links    ← built-in default',
         'projects ← built-in default',
         'hydrateVault ← built-in default',
+        'laptop   ← built-in default',
       ]);
 
       writeFileSync(join(home, 'config.local.json'), '{ "roots": [1] }');

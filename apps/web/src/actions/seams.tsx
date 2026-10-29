@@ -1,8 +1,10 @@
 import type { ComponentType } from 'react';
 import type { Run, Session, Skill, Snapshot } from '@signal/shared';
-import { LaunchPlaceholder, SessionActionsPlaceholder } from './placeholders';
+import { SessionActionsPlaceholder } from './placeholders';
 import { JsonPanel } from './JsonPanel';
 import { useLaunchStore } from './launch';
+import { LaunchForm } from './launch/LaunchForm';
+import { launchCommands } from './launch/commands';
 import { skillCommands } from './skills/commands';
 
 // Where M4 (Actions) plugs into the UI without tickets touching each other's files (#24).
@@ -50,7 +52,8 @@ export type CommandSource = (ctx: CommandContext) => Command[];
 export const COMMAND_SOURCES: CommandSource[] = [
   /** #24: one command per docked skill; it opens the launch slot with that skill. */
   skillCommands,
-  // #22 adds: launchCommands (launch an agent on an issue, on the selection)
+  /** #22: send an agent; launch the Issues tab's picks. */
+  launchCommands,
   // #23 adds: sessionCommands (attach, stop, remove a session)
   // #26 adds: skillRunCommands (run a skill with a JSON result, open its last result)
 ];
@@ -76,7 +79,8 @@ export function LaunchSlot() {
   const request = useLaunchStore((s) => s.request);
   const close = useLaunchStore((s) => s.close);
   if (!request) return null;
-  return <LaunchPlaceholder request={request} onClose={close} />;
+  // Keyed by the request, so opening it again starts a fresh form.
+  return <LaunchForm key={JSON.stringify(request)} request={request} onClose={close} />;
 }
 
 // --- Session actions: the end of each Sessions tab row (#23) ------------------------------
