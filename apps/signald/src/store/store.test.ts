@@ -59,6 +59,27 @@ describe('Store', () => {
     expect(snap.stream.map((s) => s.kind)).toEqual(['claim.taken', 'issue.updated']);
   });
 
+  it('delivers in order when a subscriber publishes in answer (#67)', () => {
+    const store = Store.open({ path: ':memory:' });
+    // Launch's follower: a session that ends finishes its run, from inside the delivery.
+    store.subscribe(({ event }) => {
+      if (event.kind === 'issue.updated' && event.issue.n === 1)
+        store.publish({ kind: 'issue.updated', issue: issue(2) });
+    });
+    // A page that connected after it, as one does after a reload.
+    const seen: number[] = [];
+    let state = store.snapshot();
+    store.subscribe((patch) => {
+      seen.push(patch.entry.id);
+      state = reduce(state, patch);
+    });
+    store.publish({ kind: 'issue.updated', issue: issue(1) });
+    expect(seen).toEqual([...seen].sort((a, b) => a - b));
+    expect(seen).toHaveLength(2);
+    // Neither patch was dropped as stale, so the page agrees with a fresh snapshot.
+    expect(state.issues).toEqual(store.snapshot().issues);
+  });
+
   it('agrees with the shared reducer: snapshot + patches = a fresh snapshot', () => {
     const store = Store.open({ path: ':memory:' });
     const before = store.snapshot();
