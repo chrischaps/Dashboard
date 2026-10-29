@@ -152,6 +152,37 @@ describe('Store', () => {
     expect(before).toEqual(emptySnapshot());
   });
 
+  it('keeps usage as the reducer does: latest, hourly peaks, a week back (#88)', () => {
+    const store = Store.open({ path: ':memory:' });
+    const before = store.snapshot();
+    const reading = (at: string, session: number): SignalEvent => ({
+      kind: 'usage.reading',
+      reading: {
+        source: 'statusline',
+        host: 'h',
+        observedAt: at,
+        session: { usedPct: session, resetsAt: '2026-10-29T15:00:00.000Z' },
+        week: { usedPct: 40, resetsAt: null },
+        tiers: {},
+      },
+    });
+    const patches = store.publishAll([
+      reading('2026-10-20T09:10:00.000Z', 5), // more than a week before the last: dropped
+      reading('2026-10-29T10:05:00.000Z', 30),
+      reading('2026-10-29T10:40:00.000Z', 20), // a lower number in the same hour keeps the peak
+      reading('2026-10-29T11:02:00.000Z', 45),
+      reading('2026-10-29T10:50:00.000Z', 60), // arrives late: the latest stays at 11:02
+    ]);
+    const snap = store.snapshot();
+    expect(snap.usage.latest?.observedAt).toBe('2026-10-29T11:02:00.000Z');
+    expect(snap.usage.hours).toEqual({
+      '2026-10-29T10:00:00.000Z': 60,
+      '2026-10-29T11:00:00.000Z': 45,
+    });
+    expect(patches.reduce(reduce, before)).toEqual(snap);
+    expect(snap.stream[0]!.summary).toBe('usage: session 60% · week 40% · h');
+  });
+
   it('bridges a Last-Event-ID gap, or says it cannot', () => {
     const store = Store.open({ path: ':memory:', retain: 3 });
     for (let n = 1; n <= 300; n++) store.publish({ kind: 'issue.updated', issue: issue(n) });

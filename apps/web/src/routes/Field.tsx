@@ -9,6 +9,7 @@ import { ProjectPane } from './field/ProjectPane';
 import { needsYou } from './field/needs';
 import { reviewQueue } from './field/pulls';
 import { FIELD_SIDE } from './field/seams';
+import { UsageMeter } from './field/UsageMeter';
 import './Field.css';
 
 const GAP = 20;
@@ -94,6 +95,7 @@ export function Field() {
           sessions
         </span>
         <span className="field-bar-gap" />
+        <UsageMeter now={now} />
         <span className="field-stat" data-tone="live">
           ● {counts.working} working
         </span>

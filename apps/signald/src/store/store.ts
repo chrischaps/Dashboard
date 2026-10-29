@@ -19,7 +19,10 @@ import {
   type SignalEvent,
   type Snapshot,
   type StreamEntry,
+  type UsageReading,
   type Worktree,
+  usageFloor,
+  usageHour,
 } from '@signal/shared';
 import { EventBus } from './bus.js';
 import { describe } from './describe.js';
@@ -110,6 +113,15 @@ export class Store {
           .map((row) => toRun(row as Row)),
         (r) => r.id,
       ),
+      usage: {
+        latest: this.usageLatest(),
+        hours: Object.fromEntries(
+          this.all('SELECT hour, session_pct FROM usage_hour').map((r) => [
+            str(r.hour),
+            r.session_pct as number,
+          ]),
+        ),
+      },
       stream: this.stmt(
         'SELECT id, at, kind, project_id, ref, summary FROM event ORDER BY id DESC LIMIT ?',
       )
@@ -142,6 +154,11 @@ export class Store {
   run(id: string): Run | null {
     const row = this.stmt('SELECT * FROM run WHERE id = ?').get(id) as Row | undefined;
     return row ? toRun(row) : null;
+  }
+
+  private usageLatest(): UsageReading | null {
+    const row = this.stmt('SELECT reading FROM usage_latest WHERE id = 1').get() as Row | undefined;
+    return row ? (JSON.parse(str(row.reading)) as UsageReading) : null;
   }
 
   close(): void {
@@ -392,6 +409,21 @@ export class Store {
       case 'pr.removed':
         this.stmt('DELETE FROM pull_request WHERE project_id = ? AND n = ?').run(e.projectId, e.n);
         return;
+      // Claude usage (#88): as `withReading` does it in the UI.
+      case 'usage.reading': {
+        const r = e.reading;
+        const held = this.usageLatest();
+        const latest = held && held.observedAt > r.observedAt ? held : r;
+        if (latest === r)
+          this.stmt('INSERT OR REPLACE INTO usage_latest (id, reading) VALUES (1, ?)').run(json(r));
+        if (r.session)
+          this.stmt(
+            `INSERT INTO usage_hour (hour, session_pct) VALUES (?, ?)
+             ON CONFLICT (hour) DO UPDATE SET session_pct = max(session_pct, excluded.session_pct)`,
+          ).run(usageHour(r.observedAt), r.session.usedPct);
+        this.stmt('DELETE FROM usage_hour WHERE hour < ?').run(usageFloor(latest.observedAt));
+        return;
+      }
     }
   }
 

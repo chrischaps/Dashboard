@@ -1,0 +1,191 @@
+/* The usage meter (#88): two thin bars in the Field's header strip. */
+
+.usage {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: var(--fs-small);
+  color: var(--text-soft);
+}
+
+.usage-face {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 14px;
+  padding: 4px 10px;
+  border: 1px solid var(--edge-faint);
+  background: var(--glass-tint);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.usage-face:hover,
+.usage-face[aria-expanded='true'] {
+  border-color: var(--edge);
+}
+.usage-face:focus-visible {
+  outline: 1px solid var(--edge-lit);
+  outline-offset: 2px;
+}
+
+.usage-label {
+  font-size: var(--fs-label);
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.usage-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  --tone: var(--signal);
+}
+.usage-bar[data-tone='amber'] {
+  --tone: var(--attention);
+}
+.usage-bar[data-tone='red'] {
+  --tone: var(--alarm);
+}
+
+.usage-track {
+  position: relative;
+  width: 60px;
+  height: 4px;
+  background: var(--edge-faint);
+}
+.usage-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--tone);
+  box-shadow: 0 0 8px var(--tone);
+  transition: width var(--t-settle) var(--ease);
+}
+.usage-tick {
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  width: 1px;
+  background: var(--muted);
+  opacity: 0.6;
+}
+
+.usage-pct {
+  min-width: 3ch;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+.usage-bar[data-tone='amber'] .usage-pct {
+  color: var(--attention-ink);
+}
+.usage-bar[data-tone='red'] .usage-pct {
+  color: var(--alarm);
+  font-weight: 500;
+}
+
+.usage-note {
+  color: var(--muted);
+}
+.usage-note code {
+  color: var(--ice);
+}
+
+.usage-source {
+  font-size: var(--fs-label);
+  color: var(--muted);
+}
+
+/* Stale: the numbers are old. They dim, and the caption says so in words. */
+.usage[data-state='stale'] .usage-fill {
+  opacity: 0.45;
+  box-shadow: none;
+}
+.usage[data-state='stale'] .usage-pct {
+  color: var(--muted);
+}
+.usage-stale {
+  color: var(--attention-ink);
+  text-transform: uppercase;
+  letter-spacing: var(--track-label);
+}
+
+/* --- The week: hourly peaks, opened from the meter -------------------------------------- */
+
+.usage-week {
+  position: absolute;
+  z-index: 30;
+  top: calc(100% + 8px);
+  right: 0;
+  width: min(460px, calc(100vw - 32px));
+  padding: 12px 14px 22px;
+  border: 1px solid var(--edge);
+  background: var(--ground-mid);
+  box-shadow: var(--glow);
+}
+.usage-week-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+.usage-spark {
+  display: block;
+  width: 100%;
+  height: 72px;
+}
+.usage-spark-bar {
+  fill: var(--signal);
+  opacity: 0.85;
+}
+.usage-spark-bar[data-tone='amber'] {
+  fill: var(--attention);
+}
+.usage-spark-bar[data-tone='red'] {
+  fill: var(--alarm);
+}
+.usage-spark-limit {
+  stroke-width: 0.4;
+  stroke-dasharray: 1.5 1.5;
+  vector-effect: non-scaling-stroke;
+}
+.usage-spark-limit[data-tone='amber'] {
+  stroke: var(--attention);
+}
+.usage-spark-limit[data-tone='red'] {
+  stroke: var(--alarm);
+}
+.usage-spark-day {
+  stroke: var(--edge-faint);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+.usage-week-days {
+  position: relative;
+  height: 12px;
+  font-size: var(--fs-label);
+  color: var(--muted);
+}
+.usage-week-days span {
+  position: absolute;
+  transform: translateX(2px);
+}
+
+/* Phone width: the meter takes its own row, the bars share it. */
+@media (max-width: 760px) {
+  .usage {
+    flex-basis: 100%;
+  }
+  .usage-face {
+    width: 100%;
+  }
+  .usage-track {
+    width: 52px;
+  }
+  .usage-week {
+    left: 0;
+    right: auto;
+  }
+}

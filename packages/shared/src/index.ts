@@ -42,3 +42,5 @@ export interface Health {
 export * from './presentations.ts';
 // PR focus (#79): one pull request in full, and its diff split into files and lines.
 export * from './pulls.ts';
+// Claude usage (#88): the session and weekly limits, from the status line.
+export * from './usage.ts';

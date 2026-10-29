@@ -47,6 +47,8 @@
   --attention: #ff9f43;
   --attention-ink: #ffb874;
   --attention-edge: rgb(255 159 67 / 0.5);
+  /* Past amber: a limit nearly reached (#88). 6.4 on --ground; lighter than amber's edge. */
+  --alarm: #ff6b81;
   --on-accent: #03060b;
 
   /* Faces. */

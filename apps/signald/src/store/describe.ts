@@ -103,6 +103,16 @@ export function describe(e: SignalEvent): Description {
       const what = r.skillId ?? (r.issueN !== null ? `#${r.issueN}` : r.kind);
       return { projectId: r.projectId, ref: r.id, summary: `${r.kind} ${what} · ${r.status}` };
     }
+    // Claude usage (#88)
+    case 'usage.reading': {
+      const { session, week, host } = e.reading;
+      const pct = (w: { usedPct: number } | null) => (w ? `${Math.round(w.usedPct)}%` : '—');
+      return {
+        projectId: null,
+        ref: 'usage',
+        summary: `usage: session ${pct(session)} · week ${pct(week)} · ${host}`,
+      };
+    }
   }
 }
 
