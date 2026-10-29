@@ -54,8 +54,13 @@ function fixture() {
   run(session('asks', { status: 'waiting', startedAt: at(3) }));
   run(session('gone', { status: 'done', issueN: 563 }));
   run(session('other', { projectId: 'a/soba', issueN: 302 }));
+  run(session('rogue', { issueN: 580, startedAt: at(0.5) })); // working with no claim
+  run(session('lost', { issueN: 999, startedAt: at(0.25) })); // an issue the snapshot doesn't know
 
-  put(issue('a/capitol', 467, { title: 'station packing' }));
+  put(
+    issue('a/capitol', 467, { title: 'station packing', claimedBy: 'MSI-0-0', claimedAt: at(1) }),
+  );
+  put(issue('a/capitol', 580));
   put(issue('a/capitol', 410, { claimedBy: 'MSI-1-2', claimedAt: at(4) }));
   put(issue('a/capitol', 563, { claimedBy: 'MSI-3-4', claimedAt: at(5) })); // its session finished
   put(issue('a/capitol', 302, { claimedBy: 'cloud-9-9', claimedAt: at(-30) }));
@@ -77,19 +82,26 @@ function fixture() {
 describe('board', () => {
   const b = board(fixture(), 'a/capitol', NOW);
 
-  it('works: live sessions here, working before waiting before idle', () => {
-    expect(b.working.map((c) => c.session.sessionId)).toEqual(['busy', 'asks', 'idle']);
+  it('works: sessions in flight here, working before waiting', () => {
+    expect(b.working.map((c) => c.session.sessionId)).toEqual(['busy', 'rogue', 'lost', 'asks']);
     expect(b.working[0]!.issue?.title).toBe('station packing');
-    expect(b.working[1]!.issue).toBeNull();
+    expect(b.working[3]!.issue).toBeNull();
   });
 
-  it('claims: every claimed issue here, newest first, held here or elsewhere', () => {
-    expect(b.claimed.map((c) => [c.issue.n, c.elsewhere])).toEqual([
-      [563, true], // its session is done, so nothing here holds it
-      [410, false],
-      [302, true], // a session elsewhere in the repo list doesn't count
+  it('idles apart from the working', () => {
+    expect(b.idle.map((c) => c.session.sessionId)).toEqual(['idle']);
+  });
+
+  it('flags a session on an open issue nobody claimed, and nothing it cannot see', () => {
+    const flagged = [...b.working, ...b.idle].filter((c) => c.unclaimed);
+    expect(flagged.map((c) => c.session.sessionId)).toEqual(['rogue']);
+  });
+
+  it('claims only what no live session here is on, newest first', () => {
+    expect(b.claimed.map((c) => [c.issue.n, c.stale])).toEqual([
+      [563, false], // its session is done, so nothing here holds it
+      [302, true], // a session in another project doesn't count, and 45h is past the 24h a claim lasts
     ]);
-    expect(b.claimed[1]!.session?.sessionId).toBe('idle');
   });
 
   it('lands: closed since local midnight, newest first', () => {
@@ -105,6 +117,7 @@ describe('board', () => {
   it('is empty for a project with nothing going on', () => {
     expect(board(fixture(), 'nobody/here', NOW)).toEqual({
       working: [],
+      idle: [],
       claimed: [],
       landed: [],
       decide: [],
