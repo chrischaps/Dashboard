@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { emptySnapshot, type Issue, type Project, type Session } from '@signal/shared';
+import {
+  emptySnapshot,
+  type Issue,
+  type Project,
+  type PullRequest,
+  type Session,
+} from '@signal/shared';
 import { needsYou } from '../../field/needs';
 import { board, startOfDay } from './lanes';
 
@@ -105,7 +111,7 @@ describe('board', () => {
   });
 
   it('lands: closed since local midnight, newest first', () => {
-    expect(b.landed.map((c) => c.issue.n)).toEqual([436, 545]);
+    expect(b.landed.map((c) => c.issue?.n)).toEqual([436, 545]);
   });
 
   it('decides with the Needs you selector, narrowed to this project', () => {
@@ -119,9 +125,84 @@ describe('board', () => {
       working: [],
       idle: [],
       claimed: [],
+      review: [],
       landed: [],
       decide: [],
     });
+  });
+});
+
+const pr = (n: number, extra: Partial<PullRequest> = {}): PullRequest => ({
+  projectId: 'a/capitol',
+  n,
+  title: `pr ${n}`,
+  url: `https://github.com/a/capitol/pull/${n}`,
+  state: 'open',
+  isDraft: false,
+  headRef: `issue-${n - 100}`,
+  headSha: 'abc',
+  baseRef: 'main',
+  mergeable: 'mergeable',
+  mergeState: 'clean',
+  checks: 'success',
+  additions: 10,
+  deletions: 2,
+  changedFiles: 3,
+  comments: 0,
+  closes: [],
+  issueN: null,
+  presentation: null,
+  createdAt: at(-10),
+  updatedAt: at(1),
+  mergedAt: null,
+  ...extra,
+});
+
+describe('board: Review and merged PRs (#78)', () => {
+  function withPulls() {
+    const s = fixture();
+    const put = (p: PullRequest) => (s.pulls[`${p.projectId}#${p.n}`] = p);
+    put(pr(601, { createdAt: at(-5), issueN: 467 })); // ready, younger
+    put(pr(602, { createdAt: at(-20), checks: null })); // ready: no checks at all (TheCapitol)
+    put(pr(603, { checks: 'failure' })); // needs a fix
+    put(pr(604, { mergeable: 'conflicting', mergeState: 'dirty' })); // needs a fix
+    put(pr(605, { checks: 'pending' })); // running
+    put(pr(606, { mergeable: 'unknown' })); // running until GitHub decides
+    put(pr(607, { isDraft: true, mergeState: 'draft' }));
+    put(pr(608, { projectId: 'a/soba' })); // another project
+    // Merged today: one closes #436 (closed today), one is named for an issue still open.
+    put(pr(610, { state: 'merged', issueN: 436, mergedAt: at(13.5) }));
+    put(pr(611, { state: 'merged', issueN: 467, mergedAt: at(11) }));
+    put(pr(612, { state: 'merged', mergedAt: at(-2) })); // merged yesterday
+    return s;
+  }
+  const b = board(withPulls(), 'a/capitol', NOW);
+
+  it('reviews: open PRs here, ready first, then fix, running, draft; oldest first in each', () => {
+    expect(b.review.map((c) => [c.pr.n, c.status])).toEqual([
+      [602, 'ready'],
+      [601, 'ready'],
+      [603, 'fix'],
+      [604, 'fix'],
+      [605, 'running'],
+      [606, 'running'],
+      [607, 'draft'],
+    ]);
+  });
+
+  it("carries a PR's issue and the live session working it", () => {
+    const card = b.review.find((c) => c.pr.n === 601)!;
+    expect(card.issue?.title).toBe('station packing');
+    expect(card.session?.sessionId).toBe('busy');
+    expect(b.review.find((c) => c.pr.n === 602)!.session).toBeNull();
+  });
+
+  it('lands merged PRs today: on their issue when it closed today, else on their own', () => {
+    expect(b.landed.map((c) => [c.issue?.n ?? null, c.pr?.n ?? null, c.closedAt])).toEqual([
+      [436, 610, at(13.5)],
+      [467, 611, at(11)],
+      [545, null, at(9)],
+    ]);
   });
 });
 

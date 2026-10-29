@@ -1,20 +1,25 @@
-import type { Issue, Session, SessionStatus, Snapshot } from '@signal/shared';
-import { issueKey } from '@signal/shared';
+import type { Issue, PullRequest, Session, SessionStatus, Snapshot } from '@signal/shared';
+import { issueKey, pullSession } from '@signal/shared';
 import { needsYou, type Decision } from '../../field/needs';
+import { pullStatus, STATUS_ORDER as PULL_ORDER, type PullStatus } from '../../field/pulls';
 
 /**
  * The Board (#14, DESIGN.md §4): where every agent and every decision stands for one project,
- * in four lanes. Pure, so the lanes can be checked against the CLI and GitHub at one moment.
+ * in six lanes. Pure, so the lanes can be checked against the CLI and GitHub at one moment.
  *
- * - Working: this project's live sessions (#9), busiest first.
- * - Claimed: every `claim/*` branch (#8), the issue it holds and whether a session here has it.
- * - Landed today: issues closed since local midnight (#7's `closedAt`), newest first.
+ * - Working: this project's sessions working or waiting on you (#9), busiest first.
+ * - Idle: its idle sessions.
+ * - Claimed: `claim/*` branches (#8) no live session here is on, stale past 24 hours.
+ * - Review: open PRs (#77, #78), ready first, then needs a fix, running, drafts; oldest first.
+ * - Landed today: issues closed and PRs merged since local midnight, newest first. A merged PR
+ *   rides on its issue's card when the issue closed today too.
  * - Decide: Needs you (#12) narrowed to this project, oldest first.
  */
 export interface Board {
   working: WorkingCard[];
   idle: WorkingCard[];
   claimed: ClaimCard[];
+  review: ReviewCard[];
   landed: LandedCard[];
   decide: Decision[];
 }
@@ -36,8 +41,20 @@ export interface ClaimCard {
 /** How long a claim lasts before it can be stolen. */
 export const CLAIM_TTL_MS = 24 * 3_600_000;
 
+export interface ReviewCard {
+  pr: PullRequest;
+  status: PullStatus;
+  /** The issue it closes or is named for, when the snapshot has it. */
+  issue: Issue | null;
+  /** The session working it, if one is live (`pullSession`). */
+  session: Session | null;
+}
+
+/** An issue closed today, a PR merged today, or both when the PR closed the issue. */
 export interface LandedCard {
-  issue: Issue;
+  issue: Issue | null;
+  pr: PullRequest | null;
+  /** When it closed or merged, whichever is later. */
   closedAt: string;
 }
 
@@ -96,17 +113,46 @@ export function board(state: Snapshot, projectId: string, now = Date.now()): Boa
         (b.issue.claimedAt ?? '').localeCompare(a.issue.claimedAt ?? '') || a.issue.n - b.issue.n,
     );
 
+  const pulls = Object.values(state.pulls).filter((p) => p.projectId === projectId);
+  const review = pulls
+    .filter((pr) => pr.state === 'open')
+    .map((pr): ReviewCard => {
+      const session = pullSession(pr, state.sessions, state.worktrees);
+      return {
+        pr,
+        status: pullStatus(pr),
+        issue: issueOf(pr.issueN),
+        session: session && isLive(session) ? session : null,
+      };
+    })
+    .sort(
+      (a, b) =>
+        PULL_ORDER[a.status] - PULL_ORDER[b.status] ||
+        a.pr.createdAt.localeCompare(b.pr.createdAt) ||
+        a.pr.n - b.pr.n,
+    );
+
   const midnight = startOfDay(now);
-  const landed = issues
-    .filter(
-      (i): i is Issue & { closedAt: string } =>
-        i.state === 'closed' && !!i.closedAt && Date.parse(i.closedAt) >= midnight,
-    )
-    .map((issue) => ({ issue, closedAt: issue.closedAt }))
-    .sort((a, b) => b.closedAt.localeCompare(a.closedAt) || a.issue.n - b.issue.n);
+  const today = (iso: string | null | undefined): iso is string =>
+    !!iso && Date.parse(iso) >= midnight;
+  const landed: LandedCard[] = issues
+    .filter((i) => i.state === 'closed' && today(i.closedAt))
+    .map((issue) => ({ issue, pr: null, closedAt: issue.closedAt! }));
+  for (const pr of pulls) {
+    if (pr.state !== 'merged' || !today(pr.mergedAt)) continue;
+    const card = landed.find((c) => c.issue && !c.pr && c.issue.n === pr.issueN);
+    if (card) {
+      card.pr = pr;
+      if (pr.mergedAt > card.closedAt) card.closedAt = pr.mergedAt;
+    } else landed.push({ issue: issueOf(pr.issueN), pr, closedAt: pr.mergedAt });
+  }
+  landed.sort(
+    (a, b) =>
+      b.closedAt.localeCompare(a.closedAt) || (a.issue?.n ?? a.pr!.n) - (b.issue?.n ?? b.pr!.n),
+  );
 
   // The same selector as the Field's Needs you, so the two can never disagree.
   const decide = needsYou(state, now).filter((d) => d.issue.projectId === projectId);
 
-  return { working, idle, claimed, landed, decide };
+  return { working, idle, claimed, review, landed, decide };
 }

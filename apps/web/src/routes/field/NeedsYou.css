@@ -96,3 +96,32 @@
   background: var(--attention-edge);
   transition: width var(--t-settle) var(--ease);
 }
+
+/* Ready PRs (#78) under the decisions; the ones that need a fix step back, so they never read
+   as ready. */
+.needs-pulls {
+  padding-top: 10px;
+}
+.needs-lead + .needs-pulls,
+.needs-list + .needs-pulls,
+.needs-pulls + .needs-pulls {
+  margin-top: 6px;
+  border-top: 1px solid var(--edge-faint);
+}
+.needs-pulls-head {
+  margin: 0 0 2px;
+  color: var(--attention-ink);
+}
+.needs-pulls[data-kind='fix'] .needs-pulls-head {
+  color: var(--muted);
+}
+.needs-pulls[data-kind='fix'] .needs-row {
+  color: var(--muted);
+}
+.needs-pulls[data-kind='fix'] .needs-n {
+  color: var(--attention);
+  opacity: 0.7;
+}
+.needs-pull {
+  padding-bottom: 8px;
+}

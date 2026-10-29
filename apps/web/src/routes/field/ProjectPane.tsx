@@ -26,13 +26,27 @@ export function ProjectPane({
   const when = age(p.days);
   const pulse = usePanePulse(p.id);
 
+  // PRs ready for review (#78): a small amber badge, kept even on the smallest pane.
+  const badge = p.review > 0 && (
+    <span
+      className="field-review"
+      title={`${p.review} ${p.review === 1 ? 'PR' : 'PRs'} ready for review`}
+    >
+      ⤴ {p.review}
+    </span>
+  );
+
   const meta: ReactNode = tiny ? (
-    when
+    <span className="field-meta">
+      {badge}
+      <span>{when}</span>
+    </span>
   ) : (
     <span className="field-meta">
       {p.branch && size !== 's' && <span className="field-branch">{p.branch}</span>}
       {ci && <span data-tone={ci.tone}>{ci.text}</span>}
       <span>{when}</span>
+      {badge}
     </span>
   );
 

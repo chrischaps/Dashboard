@@ -1,18 +1,20 @@
-/* The Board tab (#14, mock-up D-Project): five lanes, Working · Idle · Claimed · Landed today · Decide. */
+/* The Board tab (#14, mock-up D-Project): six lanes, Working · Idle · Claimed · Review ·
+   Landed today · Decide. */
 
 .board {
   --board-live: var(--live);
   --board-idle: rgb(182 255 92 / 0.45);
   --board-signal: var(--signal);
+  --board-review: var(--ice);
   --board-landed: var(--muted);
   --board-attention: var(--attention);
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 18px;
   align-items: start;
 }
 
-@media (max-width: 1300px) {
+@media (max-width: 1600px) {
   .board {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
@@ -139,4 +141,57 @@ a.board-card-body:focus-visible {
 
 .board-unclaimed {
   white-space: nowrap;
+}
+
+/* --- Review (#78): a PR's edge says where it stands; ready is a decision, so it glows amber. --- */
+
+.board-card[data-tone='review'][data-status='ready'] .board-card-body {
+  border-left-color: var(--attention);
+}
+.board-card[data-tone='review'][data-status='fix'] .board-card-body {
+  border-left-color: rgb(255 159 67 / 0.45);
+  border-left-style: dashed;
+}
+.board-card[data-tone='review'][data-status='running'] .board-card-body {
+  border-left-color: var(--signal);
+}
+.board-card[data-tone='review'][data-status='draft'] .board-card-body {
+  border-left-color: var(--muted);
+  color: var(--text-soft);
+}
+.board-card[data-tone='review'][data-status='ready'] .board-n {
+  color: var(--attention-ink);
+}
+
+.board-pr-status[data-status='ready'] {
+  color: var(--attention-ink);
+}
+.board-pr-status[data-status='fix'] {
+  color: var(--attention);
+}
+.board-pr-status[data-status='running'] {
+  color: var(--signal);
+}
+
+.board-pr-issue {
+  color: var(--ice);
+}
+
+.board-card-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  font-size: var(--fs-label);
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.board-card-facts [data-tone='live'] {
+  color: var(--live);
+}
+.board-card-facts [data-tone='attention'] {
+  color: var(--attention);
+}
+.board-card-facts [data-tone='signal'] {
+  color: var(--signal);
 }

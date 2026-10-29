@@ -189,6 +189,14 @@
   color: var(--attention);
 }
 
+/* PRs ready for review (#78): a small amber badge in the pane's meta line. */
+.field-review {
+  padding: 0 5px;
+  border: 1px solid var(--attention-edge);
+  color: var(--attention-ink);
+  font-variant-numeric: tabular-nums;
+}
+
 /* --- The list: same panes, ranked -------------------------------------------------------- */
 
 .field-list {

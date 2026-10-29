@@ -1,6 +1,7 @@
 import type { ComponentType } from 'react';
 import { SkillDock } from '../../actions/skills/SkillDock';
 import { Board } from './board/Board';
+import { PrPending } from './board/PrPending';
 import { CiTab } from './ci/CiTab';
 import { IssueFocus } from './focus/IssueFocus';
 import { IssuesTab } from './issues/IssuesTab';
@@ -58,6 +59,18 @@ export const PROJECT_TABS: ProjectTab[] = [
  */
 export function IssueFocusSlot(props: { projectId: string; issue: number; onClose: () => void }) {
   return <IssueFocus {...props} />;
+}
+
+/**
+ * PR focus (#79), an overlay like Issue focus. It mounts while the URL has `?pr=N`
+ * (`projectPath(id, tab, { pr })`, `PR_PARAM` in route.ts); the shell closes it on Esc before
+ * Issue focus. Review cards on the Board (#78), Needs you's ready PRs (`useOpenPrFocus` in
+ * `routes/field/pr-focus.ts`) and "review #N" in the command bar all open it. Until #79 lands
+ * it shows `board/PrPending.tsx`: the PR from the snapshot and a link to GitHub. #79 replaces
+ * this body and the import above.
+ */
+export function PrFocusSlot(props: { projectId: string; pr: number; onClose: () => void }) {
+  return <PrPending {...props} />;
 }
 
 /**
