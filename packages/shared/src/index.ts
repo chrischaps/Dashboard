@@ -8,6 +8,8 @@ export * from './reduce.ts';
 export * from './vault.ts';
 // M4 (#24): skills and runs.
 export * from './actions.ts';
+// M4 (#26): skill runs with a JSON result.
+export * from './skill-runs.ts';
 
 /** signald listens here, on 127.0.0.1 only (DESIGN.md §5). */
 export const SIGNAL_HOST = '127.0.0.1';
