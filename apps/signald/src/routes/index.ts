@@ -59,6 +59,8 @@ export interface RouteDeps {
   sweep: SweepDeps;
   /** #104: pictures and long text for skill inputs, under `<home>/uploads`. */
   uploads: Uploads;
+  /** #120: a folder per skill run whose skill writes its result to a file, `<home>/runs`. */
+  resultsDir: string;
 }
 
 export type RouteModule = (api: Hono, deps: RouteDeps) => void;

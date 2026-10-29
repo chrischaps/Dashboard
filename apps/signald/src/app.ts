@@ -54,6 +54,8 @@ export interface Services {
   sweep?: Partial<SweepDeps>;
   /** #104: where uploads live. Defaults to `<home>/uploads`. */
   uploads?: Uploads;
+  /** #120: where file-backed skill results are written. Defaults to `<home>/runs`. */
+  resultsDir?: string;
 }
 
 export function createApp(config: Config, services: Services = {}): Hono {
@@ -96,6 +98,7 @@ export function createApp(config: Config, services: Services = {}): Hono {
       now: services.sweep?.now,
     },
     uploads: services.uploads ?? new Uploads(join(config.home, 'uploads')),
+    resultsDir: services.resultsDir ?? join(config.home, 'runs'),
   };
   for (const mount of ROUTES) mount(api, deps);
   app.route('/api', api);

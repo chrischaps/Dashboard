@@ -189,8 +189,26 @@ export function readDashboard(
   }
   if (result === 'json' && !schema) problems.push('dashboard.result is json but has no schema');
 
+  let resultFile = false;
+  if (raw.resultFile === true) {
+    if (result === 'json') resultFile = true;
+    else problems.push('dashboard.resultFile needs result: json');
+  } else if (raw.resultFile !== undefined && raw.resultFile !== false)
+    problems.push('dashboard.resultFile is not true or false');
+
   const icon = typeof raw.icon === 'string' && raw.icon.trim() ? raw.icon.trim() : null;
-  return { dashboard: { label, scope, icon, inputs, result, schema }, problems };
+  return {
+    dashboard: {
+      label,
+      scope,
+      icon,
+      inputs,
+      result,
+      schema,
+      ...(resultFile ? { resultFile } : {}),
+    },
+    problems,
+  };
 }
 
 /**

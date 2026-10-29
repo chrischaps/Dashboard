@@ -170,6 +170,19 @@ dashboard:
     expect(s.problem).toContain('result is json but has no schema');
   });
 
+  it('reads resultFile for a json result only (#120)', () => {
+    const block = (extra: string) =>
+      parseSkill('/x/s/SKILL.md', `---\nname: s\ndashboard:\n${extra}\n---\n`, at, 's');
+    expect(block('  result: json\n  resultFile: true').dashboard?.resultFile).toBe(true);
+    expect(block('  result: json').dashboard).not.toHaveProperty('resultFile');
+    const session = block('  resultFile: true');
+    expect(session.dashboard).not.toHaveProperty('resultFile');
+    expect(session.problem).toContain('dashboard.resultFile needs result: json');
+    expect(block('  result: json\n  resultFile: yes please').problem).toContain(
+      'dashboard.resultFile is not true or false',
+    );
+  });
+
   it('reads text and images inputs and their limits (#104)', () => {
     const text = `---
 name: request

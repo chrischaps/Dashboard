@@ -1,5 +1,7 @@
-import { readFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { mkdir, readFile, realpath, rm, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
+import { isAbsolute, join, relative } from 'node:path';
 import {
   IMAGE_MAX_BYTES,
   IMAGES_MAX,
@@ -35,6 +37,15 @@ import type { RouteModule } from './index.js';
  *            (`{ error, problems, value }`) when the skill answered something its schema
  *            doesn't allow.
  *
+ * A skill with `dashboard.resultFile` (#120) writes its answer to a file instead of saying it:
+ * claude reading 190 KB of sweep plan back as its answer took 10 minutes, the inventory under
+ * one. The daemon makes `<home>/runs/<random>/`, puts `result-file=<that>/result.json` at the
+ * end of the prompt line, and passes no `--json-schema`, so claude answers in a sentence. When
+ * claude exits, the daemon reads that one path, read-only, and nothing the skill names: a file
+ * that isn't there, resolves outside the folder (a link), is over `RESULT_FILE_MAX` or isn't
+ * JSON fails the run, keeping what claude said. Then the schema check and `run.result` are as
+ * above, and the folder is removed. #90's denial rule comes first, as for any skill run.
+ *
  * No `--allowedTools` and no permission mode: what a skill may run is its own `allowed-tools`
  * frontmatter, which `-p` honours, so the grant stays narrow and travels with the skill.
  *
@@ -42,7 +53,7 @@ import type { RouteModule } from './index.js';
  * a skill with a JSON answer is a short, read-only job. A long one still runs here, just with
  * the run showing `running` for longer.
  */
-export const skillRunRoutes: RouteModule = (api, { store, actions, uploads }) => {
+export const skillRunRoutes: RouteModule = (api, { store, actions, uploads, resultsDir }) => {
   api.post('/skills/run', async (c) => {
     let body: SkillRunRequest;
     try {
@@ -87,13 +98,28 @@ export const skillRunRoutes: RouteModule = (api, { store, actions, uploads }) =>
       return c.json({ error: `${skill.name}'s schema is missing or not JSON` }, 400);
     }
 
+    // A file-backed result (#120): the folder exists before claude starts, for the skill to
+    // write into, and the path the skill is told is the only one read back.
+    let out: ResultFile | null = null;
+    if (dashboard.resultFile) {
+      const dir = join(resultsDir, randomUUID());
+      try {
+        await mkdir(dir, { recursive: true });
+      } catch {
+        return c.json({ error: `can't make a folder for ${skill.name}'s result` }, 500);
+      }
+      out = { dir, path: join(dir, 'result.json') };
+    }
+    const prompt = out
+      ? `${text} result-file=${/\s/.test(out.path) ? JSON.stringify(out.path) : out.path}`
+      : text;
+
     const args = [
       '-p',
-      slashPrompt(skill.name, text),
+      slashPrompt(skill.name, prompt),
       '--output-format',
       'json',
-      '--json-schema',
-      schemaText,
+      ...(out ? [] : ['--json-schema', schemaText]),
       ...(body.model ? ['--model', body.model] : []),
       // The files its inputs name live outside the project; let it Read there too (#104).
       ...(takesFiles(skill) ? ['--add-dir', uploads.dir] : []),
@@ -105,10 +131,69 @@ export const skillRunRoutes: RouteModule = (api, { store, actions, uploads }) =>
       skillId: skill.id,
       projectId,
     });
-    void finish(actions.claude, actions.runs, run.id, args, project?.path ?? homedir(), schema);
+    void finish(
+      actions.claude,
+      actions.runs,
+      run.id,
+      args,
+      project?.path ?? homedir(),
+      schema,
+      out,
+    );
     return c.json<SkillRunStarted>({ run }, 202);
   });
 };
+
+/** Where a file-backed run's skill writes its result (#120): `path` is `<dir>/result.json`. */
+interface ResultFile {
+  dir: string;
+  path: string;
+}
+
+/** The largest result file the daemon reads (#120). A 173-item sweep plan is about 190 KB. */
+export const RESULT_FILE_MAX = 16 * 1024 * 1024;
+
+/**
+ * Reads a file-backed result (#120): `path` must be inside `dir`, as written and once links are
+ * resolved, at most `RESULT_FILE_MAX`, and JSON (a UTF-8 BOM is allowed). Never throws.
+ */
+export async function readResultFile(
+  dir: string,
+  path: string,
+): Promise<{ ok: true; value: unknown } | { ok: false; error: string }> {
+  const inside = (base: string, p: string) => {
+    const rel = relative(base, p);
+    return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel);
+  };
+  if (!inside(dir, path))
+    return { ok: false, error: "the result file is outside the run's folder" };
+  let real: string;
+  try {
+    real = await realpath(path);
+  } catch {
+    return { ok: false, error: 'the skill wrote no result file' };
+  }
+  try {
+    if (!inside(await realpath(dir), real))
+      return { ok: false, error: "the result file resolves outside the run's folder" };
+    const info = await stat(real);
+    if (!info.isFile()) return { ok: false, error: 'the result file is not a file' };
+    if (info.size > RESULT_FILE_MAX)
+      return { ok: false, error: `the result file is ${info.size} bytes, over ${RESULT_FILE_MAX}` };
+    const raw = await readFile(real, 'utf8');
+    const text = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
+    try {
+      return { ok: true, value: JSON.parse(text) as unknown };
+    } catch {
+      return { ok: false, error: 'the result file is not JSON' };
+    }
+  } catch (e) {
+    return {
+      ok: false,
+      error: `can't read the result file: ${e instanceof Error ? e.message : e}`,
+    };
+  }
+}
 
 /** Runs claude and ends the run with what it said. Never throws: every end is a run update. */
 async function finish(
@@ -118,6 +203,7 @@ async function finish(
   args: string[],
   cwd: string,
   schema: unknown,
+  resultFile: ResultFile | null,
 ): Promise<void> {
   try {
     // An empty, closed stdin: with an open one, `claude -p` waits 3 s for input first.
@@ -141,19 +227,32 @@ async function finish(
       runs.finish(id, 'failed', { error: why.slice(0, 2000) });
       return;
     }
-    const problems = checkSchema(parsed.value, schema);
+    let value = parsed.value;
+    if (resultFile) {
+      const file = await readResultFile(resultFile.dir, resultFile.path);
+      if (!file.ok) {
+        const said = typeof value === 'string' && value.trim() ? ` It said: ${value.trim()}` : '';
+        runs.finish(id, 'failed', { error: `${file.error}.${said}`.slice(0, 2000) });
+        return;
+      }
+      value = file.value;
+    }
+    const problems = checkSchema(value, schema);
     if (problems.length > 0) {
       const invalid: SkillRunInvalid = {
         error: 'the result does not match its schema',
         problems,
-        value: parsed.value,
+        value,
       };
       runs.finish(id, 'failed', invalid);
       return;
     }
-    runs.finish(id, 'done', parsed.value);
+    runs.finish(id, 'done', value);
   } catch (e) {
     runs.finish(id, 'failed', { error: e instanceof Error ? e.message : String(e) });
+  } finally {
+    // The result is in the run now; the file was only its way in (#120).
+    if (resultFile) await rm(resultFile.dir, { recursive: true, force: true }).catch(() => {});
   }
 }
 

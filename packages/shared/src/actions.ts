@@ -57,6 +57,12 @@ export interface SkillDashboard {
   result: 'json' | 'session';
   /** The schema file, resolved to an absolute path; null when none is given or found. */
   schema: string | null;
+  /**
+   * `json` only (#120): the skill writes its answer to a file the daemon chose, passed as
+   * `result-file=<path>`, and answers claude in a sentence. For a large answer (a sweep plan
+   * is about 190 KB), which claude would otherwise spend minutes reading back.
+   */
+  resultFile?: boolean;
 }
 
 export interface Skill {
