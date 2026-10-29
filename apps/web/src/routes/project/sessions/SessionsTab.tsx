@@ -1,4 +1,5 @@
 import { useMemo } from 'react';
+import { SessionActionsSlot } from '../../../actions/seams';
 import { useSignal } from '../../../store/signal';
 import { Pane } from '../../../ui/Pane';
 import { age } from '../../field/model';
@@ -28,7 +29,7 @@ export function SessionsTab({ projectId }: { projectId: string }) {
       ) : (
         <Table
           label="Claude sessions"
-          head={['State', 'Session', 'Issue', 'Memory', 'Started', 'Where']}
+          head={['State', 'Session', 'Issue', 'Memory', 'Started', 'Where', 'Act']}
         >
           {view.rows.map(({ session: s, issue, where, stale }) => {
             const st = SESSION_STATUS[s.status];
@@ -50,6 +51,10 @@ export function SessionsTab({ projectId }: { projectId: string }) {
                 <td className="ptable-num">{age(daysSince(s.startedAt, now))}</td>
                 <td className="ptable-path" title={s.cwd}>
                   {where}
+                </td>
+                <td>
+                  {/* M4 (#23 fills): Attach, Stop, Remove. */}
+                  <SessionActionsSlot session={s} projectId={projectId} />
                 </td>
               </tr>
             );

@@ -4,6 +4,8 @@ import { Hono } from 'hono';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { proxy } from 'hono/proxy';
 import type { Health } from '@signal/shared';
+import { claudeCli, type Claude } from './actions/claude.js';
+import { runsOf } from './actions/runs.js';
 import type { Config } from './config.js';
 import { eventsRoute, type EventsOptions } from './events.js';
 import { Store } from './store/store.js';
@@ -35,6 +37,8 @@ export interface Services {
   sizes?: { requestSizes(projectId: string): number };
   /** The Vault index (#18). Defaults to reading the store's own tables, unhydrated. */
   vault?: VaultQuery;
+  /** M4 (#24): how `claude` is spawned. Defaults to the real CLI; tests pass a fake. */
+  claude?: Claude;
 }
 
 export function createApp(config: Config, services: Services = {}): Hono {
@@ -65,6 +69,7 @@ export function createApp(config: Config, services: Services = {}): Hono {
     issues: services.issues ?? issueDetails({ snapshot: () => store.snapshot() }),
     sizes: services.sizes,
     vault: services.vault ?? vaultQuery(store.db, { hydrate: false }),
+    actions: { claude: services.claude ?? claudeCli(), runs: runsOf(store) },
   };
   for (const mount of ROUTES) mount(api, deps);
   app.route('/api', api);

@@ -1,4 +1,5 @@
 import type { ComponentType } from 'react';
+import { SkillDock } from '../../actions/skills/SkillDock';
 import { Board } from './board/Board';
 import { CiTab } from './ci/CiTab';
 import { IssueFocus } from './focus/IssueFocus';
@@ -57,4 +58,12 @@ export const PROJECT_TABS: ProjectTab[] = [
  */
 export function IssueFocusSlot(props: { projectId: string; issue: number; onClose: () => void }) {
   return <IssueFocus {...props} />;
+}
+
+/**
+ * The project's skills dock (#24), at the right end of the tab bar: global and plugin skills
+ * plus this repo's own (`.claude/skills`). A click opens the launch slot (actions/seams.tsx).
+ */
+export function ProjectDockSlot(props: { projectId: string }) {
+  return <SkillDock projectId={props.projectId} />;
 }

@@ -1,3 +1,4 @@
+import { RUN_WINDOW } from './actions.ts';
 import { STREAM_WINDOW, type Patch, type SignalEvent, type Snapshot } from './events.ts';
 import { issueKey } from './model.ts';
 
@@ -10,6 +11,8 @@ export const emptySnapshot = (): Snapshot => ({
   notes: {},
   git: {},
   ci: {},
+  skills: {},
+  runs: {},
   stream: [],
 });
 
@@ -73,6 +76,15 @@ function applyEvent(s: Snapshot, e: SignalEvent): Snapshot {
       for (const note of e.upserted) notes[note.path] = note;
       return { ...s, notes };
     }
+    // Skills and runs (#24)
+    case 'skills.synced': {
+      const skills = { ...s.skills };
+      for (const id of e.removed) delete skills[id];
+      for (const skill of e.upserted) skills[skill.id] = skill;
+      return { ...s, skills };
+    }
+    case 'run.updated':
+      return { ...s, runs: newestRuns({ ...s.runs, [e.run.id]: e.run }) };
   }
 }
 
@@ -81,4 +93,12 @@ function without<T>(record: Record<string, T>, key: string): Record<string, T> {
   const copy = { ...record };
   delete copy[key];
   return copy;
+}
+
+/** Keeps the newest `RUN_WINDOW` runs, as the store's snapshot does. */
+function newestRuns(runs: Snapshot['runs']): Snapshot['runs'] {
+  const all = Object.values(runs);
+  if (all.length <= RUN_WINDOW) return runs;
+  all.sort((a, b) => b.startedAt.localeCompare(a.startedAt) || b.id.localeCompare(a.id));
+  return Object.fromEntries(all.slice(0, RUN_WINDOW).map((r) => [r.id, r]));
 }

@@ -1,0 +1,323 @@
+/* --- M4 actions (#24): the skills dock, the launch slot, the result fallback ----------- */
+
+/* The dock: glass keys with a glyph, a tracked label, and a lit edge on hover. */
+
+.act-dock-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.act-dock-more {
+  display: grid;
+  gap: 10px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--edge-faint);
+}
+
+.act-plugin-name {
+  margin: 0 0 6px;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.act-skill {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 6px 14px 6px 6px;
+  box-sizing: border-box;
+  font: inherit;
+  font-family: var(--face-body);
+  font-size: var(--fs-small);
+  color: var(--text);
+  background: var(--glass);
+  border: 1px solid var(--edge-faint);
+  cursor: pointer;
+  transition:
+    border-color var(--t-hover) var(--ease),
+    box-shadow var(--t-hover) var(--ease),
+    color var(--t-hover) var(--ease);
+}
+
+.act-skill[data-dashboard] {
+  border-color: var(--edge);
+}
+
+.act-skill:hover,
+.act-skill:focus-visible {
+  color: var(--ice);
+  border-color: var(--edge-lit);
+  box-shadow: var(--glow);
+}
+
+.act-skill[data-small] {
+  min-height: 36px;
+  padding: 4px 12px 4px 4px;
+  font-size: var(--fs-label);
+}
+
+.act-glyph {
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  font-size: 16px;
+  line-height: 1;
+  color: var(--signal);
+  background: rgb(92 225 255 / 0.06);
+  border: 1px solid var(--edge-faint);
+}
+
+.act-skill[data-small] .act-glyph {
+  width: 26px;
+  height: 26px;
+  font-size: 12px;
+}
+
+.act-glyph[data-monogram] {
+  font-family: var(--face-display);
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--text-soft);
+}
+
+.act-skill[data-source='repo'] .act-glyph {
+  color: var(--live);
+  border-color: rgb(182 255 92 / 0.35);
+}
+
+.act-skill-label {
+  letter-spacing: 0.02em;
+}
+
+.act-skill[data-dashboard] .act-skill-label {
+  font-family: var(--face-display);
+  font-size: var(--fs-body);
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
+}
+
+.act-skill-tag {
+  padding: 1px 6px;
+  font-size: 10px;
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
+  color: var(--live);
+  border: 1px solid rgb(182 255 92 / 0.35);
+}
+
+.act-skill[data-problem] .act-skill-label::after {
+  content: ' ◆';
+  color: var(--attention);
+}
+
+.act-more {
+  min-height: 44px;
+  padding: 6px 12px;
+  font: inherit;
+  font-size: var(--fs-label);
+  letter-spacing: var(--track-label);
+  color: var(--muted);
+  background: none;
+  border: 1px dashed var(--edge-faint);
+  cursor: pointer;
+}
+
+.act-more:hover,
+.act-more:focus-visible {
+  color: var(--text);
+  border-color: var(--edge);
+}
+
+/* In a project: a strip on the right of the tab bar. */
+.act-dock-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+  padding: 4px 0;
+}
+
+/* Its "more" drops down under it, so opening it never reflows the tab bar. */
+.act-dock-bar {
+  position: relative;
+}
+
+.act-dock-bar .act-dock-more {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 5;
+  width: min(560px, calc(100vw - 32px));
+  margin: 0;
+  padding: 14px;
+  background: var(--ground-mid);
+  border: 1px solid var(--edge);
+  box-shadow: var(--glow);
+}
+
+.act-dock-label {
+  color: var(--muted);
+}
+
+/* --- The launch slot (placeholder until #22) ----------------------------------------- */
+
+.act-launch {
+  position: fixed;
+  inset: 0;
+  /* Over everything, the pulled-forward project (.pf, 50) included. */
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgb(3 6 11 / 0.72);
+  backdrop-filter: blur(3px);
+  outline: none;
+  animation: act-fade var(--t-hover) var(--ease);
+}
+
+.act-launch > .pane.act-launch-pane {
+  width: min(720px, 100%);
+  max-height: calc(100vh - 48px);
+  background: var(--ground-mid);
+  animation: act-rise var(--t-settle) var(--ease);
+}
+
+.act-launch-pane .pane-content {
+  gap: 16px;
+  overflow: auto;
+}
+
+@keyframes act-fade {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes act-rise {
+  from {
+    opacity: 0;
+    transform: perspective(var(--perspective)) translateZ(-60px);
+  }
+}
+
+.act-launch-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 18px;
+}
+
+.act-launch-title {
+  margin: 0;
+  font-family: var(--face-display);
+  font-size: 22px;
+  font-weight: 400;
+  color: var(--bright);
+}
+
+.act-soon {
+  display: flex;
+  gap: 10px;
+  margin: 0;
+  padding: 10px 12px;
+  font-size: var(--fs-small);
+  color: var(--text-soft);
+  border-left: 2px solid var(--signal);
+  background: rgb(92 225 255 / 0.05);
+}
+
+.act-soon b {
+  color: var(--ice);
+  font-weight: 500;
+}
+
+.act-soon-mark {
+  color: var(--signal);
+}
+
+.act-launch-facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 8px 18px;
+  margin: 0;
+  font-size: var(--fs-small);
+}
+
+.act-launch-facts dt {
+  font-size: var(--fs-label);
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.act-launch-facts dd {
+  margin: 0;
+  color: var(--text);
+}
+
+.act-cmd {
+  padding: 1px 6px;
+  color: var(--ice);
+  background: rgb(92 225 255 / 0.08);
+  border: 1px solid var(--edge-faint);
+}
+
+.act-problem {
+  color: var(--attention-ink);
+}
+
+.act-peek {
+  border-top: 1px solid var(--edge-faint);
+  padding-top: 12px;
+}
+
+.act-peek summary {
+  cursor: pointer;
+  font-size: var(--fs-small);
+  color: var(--text-soft);
+}
+
+.act-peek-body {
+  margin-top: 12px;
+  max-height: 40vh;
+  overflow: auto;
+}
+
+/* --- Session actions placeholder (#23) ------------------------------------------------ */
+
+.act-session-soon {
+  color: var(--muted);
+  cursor: help;
+}
+
+/* --- The JSON fallback panel (#26) ---------------------------------------------------- */
+
+.act-json pre {
+  margin: 8px 0 0;
+  padding: 12px;
+  max-height: 50vh;
+  overflow: auto;
+  font-size: var(--fs-small);
+  color: var(--text-soft);
+  background: rgb(3 6 11 / 0.6);
+  border: 1px solid var(--edge-faint);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+@media (max-width: 760px) {
+  .act-dock-bar {
+    margin-left: 0;
+    width: 100%;
+  }
+  .act-launch-facts {
+    grid-template-columns: 1fr;
+  }
+}

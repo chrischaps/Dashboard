@@ -1,6 +1,8 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
+import { LAUNCH_LIVE, openLaunch } from '../../../actions/launch';
 import { useSignal } from '../../../store/signal';
+import { Button } from '../../../ui/primitives';
 import { Pane } from '../../../ui/Pane';
 import { age } from '../../field/model';
 import { ISSUE_PARAM, projectPath } from '../route';
@@ -295,7 +297,21 @@ export function IssuesTab({ projectId }: { projectId: string }) {
             <button type="button" className="iss-clear" onClick={selection.clear}>
               clear
             </button>
-            <span className="label iss-foot-next">launch arrives with #22</span>
+            <span className="iss-foot-next">
+              {!LAUNCH_LIVE && <span className="label">form arrives with #22</span>}
+              <Button
+                onClick={() =>
+                  openLaunch({
+                    projectId,
+                    issues: selection.selected,
+                    skillId: null,
+                    from: 'issues',
+                  })
+                }
+              >
+                Launch {selection.selected.length}
+              </Button>
+            </span>
           </>
         ) : (
           <span className="label">

@@ -1,0 +1,111 @@
+import { describe, expect, it } from 'vitest';
+import { RUN_WINDOW, emptySnapshot, reduce, type Patch } from '@signal/shared';
+import { SCHEMA_VERSION } from '../store/migrations.js';
+import { Store } from '../store/store.js';
+import { claudeCli, parseClaudeJson, slashPrompt } from './claude.js';
+import { runsOf } from './runs.js';
+
+describe('claude.ts', () => {
+  it('spawns the binary with the argument array, untouched', async () => {
+    const calls: unknown[] = [];
+    const claude = claudeCli({
+      bin: 'claude-test',
+      spawn: (file, args, opts) => {
+        calls.push({ file, args, opts });
+        return Promise.resolve({ stdout: '', stderr: '', exitCode: 0 });
+      },
+    });
+    const brief = 'fix it && rm -rf / | more "quoted"';
+    await claude(['-p', slashPrompt('next-issue', brief)], { cwd: '/repo' });
+    expect(calls).toEqual([
+      { file: 'claude-test', args: ['-p', `/next-issue ${brief}`], opts: { cwd: '/repo' } },
+    ]);
+  });
+
+  it('really runs without a shell: shell syntax arrives as one argument', async () => {
+    const node = claudeCli({ bin: process.execPath });
+    const hostile = '/sweep a && echo pwned | more';
+    const res = await node(['-e', 'console.log(process.argv[1])', hostile]);
+    expect(res.exitCode).toBe(0);
+    expect(res.stdout).toBe(hostile);
+  });
+
+  it('refuses a skill name that is not one', () => {
+    expect(() => slashPrompt('sweep; rm')).toThrow();
+    expect(slashPrompt('engineering:debug')).toBe('/engineering:debug');
+  });
+
+  it('reads claude -p JSON envelopes', () => {
+    expect(parseClaudeJson('{"result":"{\\"a\\":1}"}')).toEqual({ ok: true, value: { a: 1 } });
+    expect(parseClaudeJson('{"structured_output":{"b":2},"result":"x"}')).toEqual({
+      ok: true,
+      value: { b: 2 },
+    });
+    expect(parseClaudeJson('{"is_error":true,"result":"nope"}')).toEqual({
+      ok: false,
+      error: 'nope',
+    });
+    expect(parseClaudeJson('')).toMatchObject({ ok: false });
+  });
+});
+
+describe('runs.ts and migration 6', () => {
+  it('is at schema 6 with the M4 run columns, and checks the target', () => {
+    const store = Store.open({ path: ':memory:' });
+    expect(SCHEMA_VERSION).toBe(6);
+    const cols = (store.db.pragma('table_info(run)') as { name: string }[]).map((c) => c.name);
+    expect(cols).toEqual(
+      expect.arrayContaining(['target', 'url', 'project_id', 'issue_n', 'skill_id']),
+    );
+    const insert = store.db.prepare(
+      `INSERT INTO run (id, kind, args_json, status, started_at, target)
+       VALUES ('x', 'agent', '[]', 'queued', '', ?)`,
+    );
+    expect(() => insert.run('mars')).toThrow();
+    expect(() => insert.run('cloud')).not.toThrow();
+    store.close();
+  });
+
+  it('creates, moves and finishes a run, and the snapshot and reduce() agree', () => {
+    let t = 0;
+    const store = Store.open({ path: ':memory:' });
+    const patches: Patch[] = [];
+    store.subscribe((p) => patches.push(p));
+    const runs = runsOf(store, () => new Date(Date.UTC(2026, 9, 28, 12, 0, t++)));
+
+    const run = runs.create({
+      kind: 'agent',
+      args: ['--bg', '-n', '#557 Grass caps the faucet'],
+      target: 'worktree',
+      projectId: 'chrischaps/TheCapitol',
+      issueN: 557,
+      skillId: 'repo:chrischaps/TheCapitol:next-issue',
+    });
+    expect(run.status).toBe('queued');
+    runs.update(run.id, { status: 'running', sessionId: 's-1' });
+    const done = runs.finish(run.id, 'done', { ok: true });
+    expect(done).toMatchObject({ status: 'done', sessionId: 's-1', result: { ok: true } });
+    expect(done.endedAt).not.toBeNull();
+    expect(() => runs.update('nope', { status: 'failed' })).toThrow();
+
+    const snap = store.snapshot();
+    expect(snap.runs[run.id]).toEqual(done);
+    let replayed = emptySnapshot();
+    for (const p of patches) replayed = reduce(replayed, p);
+    expect(replayed.runs).toEqual(snap.runs);
+    expect(snap.stream[0]!.summary).toBe('agent repo:chrischaps/TheCapitol:next-issue · done');
+    store.close();
+  });
+
+  it('keeps the newest RUN_WINDOW runs, in the snapshot and in reduce()', () => {
+    const store = Store.open({ path: ':memory:' });
+    let t = 0;
+    const runs = runsOf(store, () => new Date(Date.UTC(2026, 0, 1) + 1000 * t++));
+    let state = emptySnapshot();
+    store.subscribe((p) => (state = reduce(state, p)));
+    for (let i = 0; i < RUN_WINDOW + 5; i++) runs.create({ kind: 'action', args: [String(i)] });
+    expect(Object.keys(store.snapshot().runs)).toHaveLength(RUN_WINDOW);
+    expect(Object.keys(state.runs).sort()).toEqual(Object.keys(store.snapshot().runs).sort());
+    store.close();
+  });
+});

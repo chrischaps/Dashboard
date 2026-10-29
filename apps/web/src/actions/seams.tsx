@@ -1,0 +1,116 @@
+import type { ComponentType } from 'react';
+import type { Run, Session, Skill, Snapshot } from '@signal/shared';
+import { LaunchPlaceholder, SessionActionsPlaceholder } from './placeholders';
+import { JsonPanel } from './JsonPanel';
+import { useLaunchStore } from './launch';
+import { skillCommands } from './skills/commands';
+
+// Where M4 (Actions) plugs into the UI without tickets touching each other's files (#24).
+// Each wave-2 ticket changes its own lines here and adds its own files:
+//
+//   #22 launch form and runner   `LaunchSlot`, a `launchCommands` line in COMMAND_SOURCES
+//   #23 attach / stop / remove   `SessionActionsSlot`, a `sessionCommands` line
+//   #25 command bar (Ctrl K)     reads `commandsFor()`; registers nothing of its own here
+//   #26 skill results as panels  entries in SKILL_PANELS, a `skillRunCommands` line
+//
+// The daemon's half is `apps/signald/src/routes/index.ts` (the M4 route lines) and
+// `apps/signald/src/actions/` (`claude.ts`, `runs.ts`). Runs arrive in `state.runs` and
+// skills in `state.skills`; nothing here fetches.
+
+// --- Commands: what the command bar (#25) lists -------------------------------------------
+
+/** Where the command bar was opened, which decides what's offered. */
+export interface CommandContext {
+  state: Snapshot;
+  /** The project the user is in, or null on the Field. */
+  projectId: string | null;
+  /** react-router's navigate, for commands that go somewhere. */
+  navigate: (to: string) => void;
+}
+
+export type CommandGroup = 'launch' | 'skill' | 'session' | 'go';
+
+export interface Command {
+  /** Stable across renders, e.g. `skill:global:sweep`. */
+  id: string;
+  label: string;
+  group: CommandGroup;
+  /** One line under the label. */
+  hint?: string;
+  /** Extra words the bar's search matches. */
+  keywords?: string[];
+  /** Set when the command is listed but can't act yet; says which ticket brings it. */
+  pending?: string;
+  run(ctx: CommandContext): void;
+}
+
+/** One ticket's verbs, worked out from the state each time the bar opens. */
+export type CommandSource = (ctx: CommandContext) => Command[];
+
+export const COMMAND_SOURCES: CommandSource[] = [
+  /** #24: one command per docked skill; it opens the launch slot with that skill. */
+  skillCommands,
+  // #22 adds: launchCommands (launch an agent on an issue, on the selection)
+  // #23 adds: sessionCommands (attach, stop, remove a session)
+  // #26 adds: skillRunCommands (run a skill with a JSON result, open its last result)
+];
+
+/** Every command for this context, in COMMAND_SOURCES order. The bar (#25) ranks them. */
+export function commandsFor(ctx: CommandContext, sources = COMMAND_SOURCES): Command[] {
+  return sources.flatMap((source) => source(ctx));
+}
+
+// --- The launch slot: one place every "go do this" opens (#22) ----------------------------
+
+// The request, its store and `openLaunch()` live in launch.ts, so the files that open the
+// form don't import this one (and it can import them).
+export { LAUNCH_LIVE, openLaunch, useLaunchStore, type LaunchRequest } from './launch';
+
+/**
+ * The launch form, mounted once at the app's root (Shell.tsx) over everything, while a request
+ * is open. #22 replaces the placeholder with its form: issues, skill, brief, model, target
+ * (worktree, checkout, laptop, cloud: #21's findings), one `claude --bg` per issue through
+ * `POST /api/launch`, then `close()` and the Issues selection's `clear()`.
+ */
+export function LaunchSlot() {
+  const request = useLaunchStore((s) => s.request);
+  const close = useLaunchStore((s) => s.close);
+  if (!request) return null;
+  return <LaunchPlaceholder request={request} onClose={close} />;
+}
+
+// --- Session actions: the end of each Sessions tab row (#23) ------------------------------
+
+/**
+ * The last cell of a row on the Sessions tab. #23 replaces the placeholder with Attach (Windows
+ * Terminal on `claude attach <id>`), Stop and Remove, through `POST /api/sessions/:id/*`.
+ * It gets the row's session; `background` sessions (`kind`) are the ones claude can manage.
+ */
+export function SessionActionsSlot(props: { session: Session; projectId: string }) {
+  return <SessionActionsPlaceholder {...props} />;
+}
+
+// --- Skill result panels (#26) -------------------------------------------------------------
+
+/** What a result panel gets: the run, its skill when the registry still has it, the result. */
+export interface SkillPanelProps {
+  run: Run;
+  skill: Skill | null;
+  /** `run.result`: the JSON the skill printed, matching its `dashboard.schema`. */
+  result: unknown;
+}
+
+/**
+ * Panels by skill name (`Skill.name`: `sweep`, `engineering:debug`). #26 adds
+ * `sweep: SweepPanel` (the treemap, the RAM bar, the rows with evidence chips, DESIGN.md §9)
+ * and the panel host that shows a run's result.
+ */
+export const SKILL_PANELS: Record<string, ComponentType<SkillPanelProps>> = {};
+
+/** The panel for a skill's result: its own, else the generic JSON view. */
+export function skillPanelFor(
+  name: string | null | undefined,
+  panels = SKILL_PANELS,
+): ComponentType<SkillPanelProps> {
+  return (name && Object.hasOwn(panels, name) ? panels[name] : undefined) ?? JsonPanel;
+}
