@@ -126,15 +126,23 @@ export class Uploads {
     return this.pathOf(id);
   }
 
-  /** An image upload by its id, if it's a well-formed id and the file is there. */
+  /**
+   * An image upload by its id, if it's a well-formed id and the file is there. The bare hash
+   * finds it too: request-work names an image by its file name without the extension (#105).
+   */
   find(id: string): { path: string; bytes: number } | null {
-    if (!UPLOAD_ID.test(id)) return null;
-    const path = join(this.dir, id);
-    try {
-      return { path: slashes(path), bytes: statSync(path).size };
-    } catch {
-      return null;
+    const ids = /^[0-9a-f]{64}$/.test(id)
+      ? Object.values(IMAGE_TYPES).map((ext) => `${id}.${ext}`)
+      : [id];
+    for (const name of ids.filter((n) => UPLOAD_ID.test(n))) {
+      const path = join(this.dir, name);
+      try {
+        return { path: slashes(path), bytes: statSync(path).size };
+      } catch {
+        // Not this one.
+      }
     }
+    return null;
   }
 
   pathOf(id: string): string {

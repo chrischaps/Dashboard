@@ -24,7 +24,7 @@ import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const ASSETS_BRANCH = 'signal/request-assets';
@@ -355,7 +355,8 @@ async function putImages(api, repo, hash, images) {
   for (const image of images) {
     const content = readFileSync(image.path).toString('base64');
     const blob = await api('POST', `repos/${repo}/git/blobs`, { content, encoding: 'base64' });
-    paths[image.id] = `${dir}/${image.id}`;
+    // The file's own name, extension and all, so GitHub serves it as the image it is.
+    paths[image.id] = `${dir}/${basename(image.path)}`;
     tree.push({ path: paths[image.id], mode: '100644', type: 'blob', sha: blob.sha });
   }
   const made = await api('POST', `repos/${repo}/git/trees`, {

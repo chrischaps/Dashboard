@@ -268,6 +268,8 @@ describe('the panel', () => {
       result: filed,
     } as Partial<Run>);
     expect(filingsOf({ 'run-2': filing }, 'me/repo', hash)).toEqual([filing]);
+    // signald names the run by Signal's lowercase id; the proposal spells the repo as gh does.
+    expect(filingsOf({ 'run-2': filing }, 'Me/Repo', hash)).toEqual([filing]);
     const html = view({ runs: { 'run-2': filing } });
     expect(html).toContain('href="https://x/201"');
     expect(html).toContain('<b>#203</b> Pins first on the phone');
