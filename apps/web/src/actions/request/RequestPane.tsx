@@ -6,6 +6,7 @@ import {
   isRunLive,
   requestWorkSkill,
   type RequestPaneKind,
+  type RequestWorkInstalled,
   type RequestWorkStatus,
   type Run,
   type Skill,
@@ -309,7 +310,7 @@ function Running({ run, skill, projectId }: { run: Run; skill: Skill | null; pro
  * What stands between you and a run: the skill not installed (Signal can install its own
  * copy), or `gh` not signed in. Writing is never blocked; only sending is.
  */
-function Readiness({
+export function Readiness({
   skill,
   status,
   onInstalled,
@@ -320,14 +321,25 @@ function Readiness({
 }) {
   const [installing, setInstalling] = useState(false);
   const [said, setSaid] = useState<string | null>(null);
-  const install = async () => {
+  const install = async (update = false) => {
     setInstalling(true);
     setSaid(null);
     try {
-      const res = await signalFetch(REQUEST_WORK_INSTALL_PATH, { method: 'POST' });
-      const body = (await res.json().catch(() => ({}))) as { path?: string; error?: string };
+      const res = await signalFetch(REQUEST_WORK_INSTALL_PATH, {
+        method: 'POST',
+        ...(update
+          ? { headers: { 'content-type': 'application/json' }, body: '{"update":true}' }
+          : {}),
+      });
+      const body = (await res.json().catch(() => ({}))) as Partial<RequestWorkInstalled> & {
+        error?: string;
+      };
       if (!res.ok) throw new Error(body.error ?? `signald said ${res.status}`);
-      setSaid(`installed to ${body.path}; it appears here in a moment`);
+      setSaid(
+        update
+          ? `updated ${body.path}; the old copy is kept at ${body.keptAt}`
+          : `installed to ${body.path}; it appears here in a moment`,
+      );
       onInstalled();
     } catch (e) {
       setSaid(e instanceof Error ? e.message : String(e));
@@ -347,7 +359,7 @@ function Readiness({
             : 'Copy skills/request-work from chrischaps/Dashboard into ~/.claude/skills.'}
         </p>
         {status?.installable && (
-          <Button variant="ghost" onClick={() => void install()} disabled={installing}>
+          <Button variant="ghost" onClick={() => void install(false)} disabled={installing}>
             {installing ? 'installing…' : 'install to ~/.claude/skills'}
           </Button>
         )}
@@ -373,7 +385,30 @@ function Readiness({
         {status.ghSaid && <p className="label">gh said: {status.ghSaid}</p>}
       </div>
     );
-  return null;
+  // #101: this project runs the global copy, and it's older than Signal's. Sending still works,
+  // as that older Request Work did; the update is offered, never forced.
+  if (skill.source === 'global' && status?.installed === 'behind')
+    return (
+      <div className="req-ready req-behind" role="status">
+        <p>
+          <b>The installed request-work skill is behind Signal’s.</b> This project runs the copy in
+          ~/.claude/skills, and{' '}
+          {status.behind.length === 1 ? 'one file differs' : `${status.behind.length} files differ`}{' '}
+          ({status.behind.slice(0, 3).join(', ')}
+          {status.behind.length > 3 ? ', …' : ''}), so it proposes and files as an older Request
+          Work did.
+        </p>
+        <Button variant="ghost" onClick={() => void install(true)} disabled={installing}>
+          {installing ? 'updating…' : 'update from Signal’s copy'}
+        </Button>
+        {said && <p className="label">{said}</p>}
+      </div>
+    );
+  return said ? (
+    <p className="label req-note" role="status">
+      {said}
+    </p>
+  ) : null;
 }
 
 /** `GET /api/request-work/status`, asked each time the pane opens and after an install. */

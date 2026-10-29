@@ -1,0 +1,18 @@
+{
+  "about": "Request Work's own done-when (#101), against The Capitol: a bug from a real screenshot becomes one filed bug carrying the picture, and a large feature becomes an epic with dependencies and a size on every ticket. Run with `--cases skills/request-work/eval/capitol.json --cwd <TheCapitol checkout>`; file the answers with `scripts/file.mjs --dry-run` to see the filing without touching GitHub. The screenshot is the client's own render at 1280×720 (flint-client/renders/442/hall-1280.png).",
+  "cases": [
+    {
+      "id": "capitol-overlap-bug",
+      "what": "A screenshot with one line: one bug, carrying the image.",
+      "request": "At 1280×720 the windows pile on top of each other: the inventory opens over the chat, the Hall card covers the inventory's count, and the crafting panel shows a heading bleeding through behind it.",
+      "images": ["fixtures/capitol-hall-1280.png"],
+      "expect": { "tickets": 1, "kind": "bug", "imagesUsed": true, "bodyOfWork": "not-new" }
+    },
+    {
+      "id": "capitol-town-trade",
+      "what": "A large feature: an epic with sub-tickets, dependencies between them, and impact and complexity on each.",
+      "request": "Multiplayer trade between towns: players in one town can sell goods to players in another, carried by caravans along the roads, with prices that differ town to town.",
+      "expect": { "minTickets": 3, "epic": true, "minDependencies": 1 }
+    }
+  ]
+}

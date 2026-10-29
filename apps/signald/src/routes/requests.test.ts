@@ -1,6 +1,8 @@
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { execaSync } from 'execa';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import {
   TOKEN_HEADER,
@@ -11,7 +13,7 @@ import {
 import { createApp } from '../app.js';
 import { loadConfig } from '../config.js';
 import { fakeGitHub, type FakeOptions } from '../requests/fake-github.js';
-import { loadFiler, template } from '../requests/filer.js';
+import { FILER_PATH, loadFiler, template } from '../requests/filer.js';
 import { Store } from '../store/store.js';
 import { Uploads } from '../uploads/uploads.js';
 
@@ -364,5 +366,54 @@ describe('file.mjs', () => {
     const shuffled = Object.fromEntries(Object.entries(p).reverse()) as unknown as RequestProposal;
     expect(hashOf(shuffled)).toBe(hashOf(p));
     expect(hashOf(p)).toMatch(/^sha256:[0-9a-f]{64}$/);
+  });
+
+  // A plain session files through file.mjs's own lookup, not Uploads.find (#101): before this,
+  // it joined the id to the folder as it was, so the bare-hash ids SKILL.md asks for never
+  // matched a file and every request with a screenshot failed to file.
+  it('finds an image by its id with or without the extension, and nothing outside its folder', async () => {
+    const { findImage } = (await import(pathToFileURL(FILER_PATH).href)) as {
+      findImage: (dir: string, id: string) => string | null;
+    };
+    const dir = mkdtempSync(join(tmpdir(), 'signal-images-'));
+    const hash = 'ab'.repeat(32);
+    writeFileSync(join(dir, `${hash}.png`), png());
+    writeFileSync(join(dir, 'guild-hall.jpg'), png());
+    writeFileSync(join(dir, 'token'), 'secret');
+    expect(findImage(dir, hash)).toBe(join(dir, `${hash}.png`));
+    expect(findImage(dir, `${hash}.png`)).toBe(join(dir, `${hash}.png`));
+    expect(findImage(dir, 'guild-hall')).toBe(join(dir, 'guild-hall.jpg'));
+    expect(findImage(dir, join(dir, 'guild-hall.jpg'))).toBe(join(dir, 'guild-hall.jpg'));
+    expect(findImage(dir, 'cd'.repeat(32))).toBeNull();
+    expect(findImage(join(dir, 'sub'), '../token')).toBeNull();
+    expect(findImage(dir, '')).toBeNull();
+  });
+
+  it('--dry-run says where each image is, and fails when one is missing', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'signal-dry-'));
+    const hash = 'ef'.repeat(32);
+    const p = chain(true);
+    p.request.images = [hash];
+    p.tickets[1]!.images = [hash];
+    const proposal = join(dir, 'proposal.json');
+    writeFileSync(proposal, JSON.stringify(p));
+    const dry = (images: string) =>
+      execaSync(process.execPath, [FILER_PATH, proposal, '--dry-run', '--images', images], {
+        reject: false,
+      });
+
+    const missing = dry(dir);
+    expect(missing.exitCode).toBe(1);
+    const said = JSON.parse(missing.stdout) as { problems: string[]; images: unknown[] };
+    expect(said.problems).toEqual([expect.stringContaining(`the image ${hash} isn't in`)]);
+    expect(said.images).toEqual([{ id: hash, path: null }]);
+
+    writeFileSync(join(dir, `${hash}.png`), png());
+    const found = dry(dir);
+    expect(found.exitCode).toBe(0);
+    expect(JSON.parse(found.stdout)).toMatchObject({
+      problems: [],
+      images: [{ id: hash, path: join(dir, `${hash}.png`) }],
+    });
   });
 });

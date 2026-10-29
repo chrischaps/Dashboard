@@ -7,9 +7,11 @@
 //
 //   node file.mjs <proposal.json>              file it; prints a RequestFiling as JSON
 //        [--hash <h>]           the hash that was shown; default: the file as it is now
-//        [--dry-run]            what would be filed, touching nothing
+//        [--dry-run]            what would be filed and where each image is, touching nothing;
+//                               exits 1 if anything would stop the filing
 //        [--record <file>]      default <proposal>.filed.json, beside it
-//        [--images <dir>]       where image ids are files, default ~/.signal/uploads
+//        [--images <dir>]       where image ids are files (with or without their extension),
+//                               default ~/.signal/uploads
 //   node file.mjs hash <proposal.json>         the hash to show with the proposal
 //
 // The order (DESIGN.md §13): labels first, creating Request Work's own and refusing an area or
@@ -42,6 +44,22 @@ const KIND_LABELS = {
 /** `sha256:<hex>` of the proposal's canonical JSON (`proposalBasis`). */
 export function proposalHash(proposal, template) {
   return `sha256:${createHash('sha256').update(template.proposalBasis(proposal), 'utf8').digest('hex')}`;
+}
+
+/** The image types an upload can be (signald's IMAGE_TYPES). */
+const IMAGE_EXTS = ['png', 'jpg', 'gif', 'webp'];
+
+/**
+ * Where an image id is in `dir`, or null: an absolute path as it is; a file name in `dir`; or a
+ * name without its extension, as SKILL.md has the agent write an id (a Signal upload's sha256,
+ * a screenshot's file name), with whichever image extension it has. signald's Uploads.find
+ * does the same for its uploads (#129). Never a path out of `dir`.
+ */
+export function findImage(dir, id) {
+  if (isAbsolute(id)) return existsSync(id) ? id : null;
+  if (!id || basename(id) !== id || id.startsWith('.')) return null;
+  const names = [id, ...IMAGE_EXTS.map((ext) => `${id}.${ext}`)];
+  return names.map((name) => join(dir, name)).find((path) => existsSync(path)) ?? null;
 }
 
 /** The hidden line each filed body ends with, so a retry can find an issue it filed. */
@@ -438,18 +456,26 @@ async function main(argv) {
     console.log(hash);
     return 0;
   }
+  const home = process.env.SIGNAL_HOME ?? join(homedir(), '.signal');
+  const images = resolve(flag('--images') ?? join(home, 'uploads'));
   if (argv.includes('--dry-run')) {
-    console.log(JSON.stringify({ hash, ...planFiling(proposal, template) }, null, 2));
-    return 0;
+    // The images too: one this machine can't find stops a real filing, so say it now (#101).
+    const plan = planFiling(proposal, template);
+    const ids = [...new Set(proposal.tickets.flatMap((t) => t.images))];
+    const found = ids.map((id) => ({ id, path: findImage(images, id) }));
+    const missing = found
+      .filter((f) => !f.path)
+      .map((f) => `the image ${f.id} isn't in ${images}; pass --images <the folder it's in>`);
+    const problems = [...plan.problems, ...missing];
+    console.log(JSON.stringify({ hash, ...plan, problems, images: found }, null, 2));
+    return problems.length ? 1 : 0;
   }
   // In a conversation the yes is to this file as it stands now, so it pins itself; Signal and
   // anyone who showed a hash earlier pass it, and an edit since then is refused.
   const given = flag('--hash') ?? hash;
-  const home = process.env.SIGNAL_HOME ?? join(homedir(), '.signal');
   const recordPath = resolve(
     flag('--record') ?? `${proposalPath.replace(/.json$/, '')}.filed.json`,
   );
-  const images = resolve(flag('--images') ?? join(home, 'uploads'));
   const record = existsSync(recordPath)
     ? JSON.parse(readFileSync(recordPath, 'utf8'))
     : { ...freshRecord(), hash: given };
@@ -470,7 +496,7 @@ async function main(argv) {
       mkdirSync(dirname(recordPath), { recursive: true });
       writeFileSync(recordPath, JSON.stringify(r, null, 2) + '\n');
     },
-    imagePath: (id) => (isAbsolute(id) ? id : join(images, id)),
+    imagePath: (id) => findImage(images, id),
     pause: flag('--pause') === undefined ? PAUSE_MS : Number(flag('--pause')),
     log: (line) => console.error(line),
   });

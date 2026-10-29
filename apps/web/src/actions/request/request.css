@@ -208,6 +208,14 @@
   color: var(--attention-ink);
   font-weight: 500;
 }
+/* Behind, not blocked: sending still works, so it reads as a note rather than a stop (#101). */
+.req-behind {
+  border-left-color: var(--edge-lit);
+  background: none;
+}
+.req-behind b {
+  color: var(--text);
+}
 
 /* While it reads. */
 .req-running {
