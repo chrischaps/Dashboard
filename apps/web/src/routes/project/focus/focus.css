@@ -112,6 +112,21 @@
   font-weight: 400;
 }
 
+/* Pull requests (#79): each opens PR focus. */
+.ifocus-pulls ul {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ifocus-pulls li {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
 /* Vault threads (#19): the dashed amber box of the mock-up. */
 .ifocus-threads {
   padding: 12px 14px;

@@ -3,10 +3,12 @@ import type { Claude } from '../actions/claude.js';
 import type { Runs } from '../actions/runs.js';
 import type { Config } from '../config.js';
 import type { IssueDetails } from '../collectors/github/issue.js';
+import type { PullDetails } from '../collectors/github/pull.js';
 import type { Store } from '../store/store.js';
 import type { VaultQuery } from '../vault/query.js';
 import { issueRoutes } from './issue.js';
 import { launchRoutes } from './launch.js';
+import { pullRoutes } from './pull.js';
 import { sessionRoutes } from './sessions.js';
 import { skillRunRoutes } from './skill-runs.js';
 import { skillRoutes } from './skills.js';
@@ -31,6 +33,8 @@ export interface RouteDeps {
   requireToken: MiddlewareHandler;
   /** Issue focus (#17): one issue in full. */
   issues: IssueDetails;
+  /** PR focus (#79): one pull request in full, its diff cached by head commit. */
+  pulls: PullDetails;
   /** Worktrees (#16): the disk worker, behind POST /api/worktrees/sizes. */
   sizes?: { requestSizes(projectId: string): number };
   /** The Vault index (#18), read-only. Always present; empty until the collector fills it. */
@@ -63,4 +67,7 @@ export const ROUTES: RouteModule[] = [
   sessionRoutes,
   /** #26 fills: POST /api/skills/run, a skill's JSON result into `run.result`. */
   skillRunRoutes,
+  // --- M7 · Review ---
+  /** #79: GET /api/pull/:owner/:repo/:n, one PR's body, checks, diff and conversation. */
+  pullRoutes,
 ];

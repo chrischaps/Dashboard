@@ -3,14 +3,17 @@ import {
   dockedSkills,
   emptySnapshot,
   issueKey,
+  pullKey,
   type Issue,
   type Note,
   type Project,
+  type PullRequest,
   type Skill,
   type Snapshot,
 } from '@signal/shared';
 import { commandsFor, useLaunchStore, type Command, type CommandContext } from '../actions/seams';
 import { ISSUE_ACTIONS } from '../routes/project/focus/actions';
+import { prFocusPath } from '../routes/project/pr/open';
 import { notePath } from '../routes/project/vault/links';
 import { PROJECT_TAB_KEYS, projectPath } from '../routes/project/route';
 import { issueRef, noteCommand } from './goCommands';
@@ -261,5 +264,50 @@ describe('what the bar lists by design', () => {
     ];
     const ids = commandsFor(ctx(null), [extra]).map((c) => c.id);
     expect(ids).toEqual(['session:stop:x']);
+  });
+});
+
+describe('PR focus (#79) is in the command bar', () => {
+  const pr: PullRequest = {
+    projectId: SIGNAL,
+    n: 82,
+    title: 'PR collector',
+    url: 'https://github.com/chrischaps/dashboard/pull/82',
+    state: 'open',
+    isDraft: false,
+    headRef: 'claude/issue-77-6d7c41',
+    headSha: '1d51c4e',
+    baseRef: 'main',
+    mergeable: 'mergeable',
+    mergeState: 'clean',
+    checks: 'success',
+    additions: 10,
+    deletions: 1,
+    changedFiles: 3,
+    comments: 0,
+    closes: [77],
+    issueN: 77,
+    presentation: null,
+    createdAt: '2026-10-29T10:00:00Z',
+    updatedAt: '2026-10-29T11:00:00Z',
+    mergedAt: null,
+  };
+  const withPr = {
+    ...ctx(null),
+    state: { ...STATE, pulls: { [pullKey(SIGNAL, 82)]: pr } },
+  };
+
+  it("a PR opens in PR focus, on its project's Board", () => {
+    const cmd = byId(withPr).get(`go:pr:${issueRef(SIGNAL, 82)}`);
+    expect(cmd?.label).toBe('PR #82 PR collector');
+    expect(lands(cmd, withPr)).toBe(prFocusPath(SIGNAL, 82));
+    expect(prFocusPath(SIGNAL, 82)).toBe('/p/chrischaps/dashboard/board?pr=82');
+  });
+
+  it('and opens on GitHub', () => {
+    byId(withPr)
+      .get(`go:pr-github:${issueRef(SIGNAL, 82)}`)!
+      .run(withPr);
+    expect(opened.mock.calls.at(-1)![0]).toBe(pr.url);
   });
 });

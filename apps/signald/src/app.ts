@@ -10,6 +10,7 @@ import type { Config } from './config.js';
 import { eventsRoute, type EventsOptions } from './events.js';
 import { Store } from './store/store.js';
 import { issueDetails, type IssueDetails } from './collectors/github/issue.js';
+import { pullDetails, type PullDetails } from './collectors/github/pull.js';
 import { ROUTES, type RouteDeps } from './routes/index.js';
 import { vaultQuery, type VaultQuery } from './vault/query.js';
 import { guardHostAndOrigin, requireToken, requireTokenToAct, withoutToken } from './security.js';
@@ -33,6 +34,8 @@ export interface Services {
   events?: EventsOptions;
   /** Issue focus (#17): one issue in full. Defaults to asking `gh` about the store's projects. */
   issues?: IssueDetails;
+  /** PR focus (#79): one PR in full. Defaults to asking `gh` about the store's projects. */
+  pulls?: PullDetails;
   // Worktrees (#16): the disk worker, behind POST /api/worktrees/sizes.
   sizes?: { requestSizes(projectId: string): number };
   /** The Vault index (#18). Defaults to reading the store's own tables, unhydrated. */
@@ -67,6 +70,7 @@ export function createApp(config: Config, services: Services = {}): Hono {
     store,
     requireToken: requireToken(config.token),
     issues: services.issues ?? issueDetails({ snapshot: () => store.snapshot() }),
+    pulls: services.pulls ?? pullDetails({ snapshot: () => store.snapshot() }),
     sizes: services.sizes,
     vault: services.vault ?? vaultQuery(store.db, { hydrate: false }),
     actions: { claude: services.claude ?? claudeCli(), runs: runsOf(store) },

@@ -79,6 +79,19 @@
   --depth-2-blur: 0.6px;
   --depth-3-blur: 1px;
 
+  /* Code (PR focus, #79): syntax on glass, and the diff's two sides. Additions are lime and
+     removals amber, the same pair as live and attention; the tints sit under full-contrast ink. */
+  --code-keyword: #5ce1ff;
+  --code-string: #c9f59b;
+  --code-comment: #7f96ab;
+  --code-number: #ffb874;
+  --code-fn: #cff6ff;
+  --diff-add: #b6ff5c;
+  --diff-del: #ffb874;
+  --diff-add-tint: rgb(182 255 92 / 0.07);
+  --diff-del-tint: rgb(255 159 67 / 0.08);
+  --diff-hunk-tint: rgb(92 225 255 / 0.06);
+
   /* Motion. */
   --perspective: 1400px;
   --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
