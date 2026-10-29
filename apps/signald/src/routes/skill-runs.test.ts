@@ -239,7 +239,7 @@ describe('POST /api/skills/run', () => {
   };
 
   /** An app whose claude prints `stdout`; it records each call. */
-  const setup = (stdout: string, exitCode = 0) => {
+  const setup = (stdout: string, exitCode = 0, gate?: Promise<void>) => {
     const store = Store.open({ path: ':memory:' });
     store.publish({ kind: 'project.upserted', project });
     store.publish({ kind: 'skills.synced', upserted: [haiku, plain], removed: [] });
@@ -248,6 +248,7 @@ describe('POST /api/skills/run', () => {
     const settled = new Promise<void>((r) => (settle = r));
     const claude: Claude = async (args, opts) => {
       calls.push({ args, cwd: opts?.cwd, input: opts?.input });
+      if (gate) await gate;
       setTimeout(settle, 0);
       return { stdout, stderr: exitCode ? 'boom' : '', exitCode };
     };
@@ -305,6 +306,28 @@ describe('POST /api/skills/run', () => {
       '--model',
       'haiku',
     ]);
+  });
+
+  it('hands back the run already going instead of starting a second (#98)', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const out = JSON.stringify({ type: 'result', structured_output: GOOD, result: '' });
+    const { post, calls, ended } = setup(out, 0, gate);
+    const first = await post({ skillId: haiku.id });
+    expect(first.status).toBe(202);
+    const { run } = (await first.json()) as { run: Run };
+
+    const again = await post({ skillId: haiku.id, inputs: { subject: 'another' } });
+    expect(again.status).toBe(200);
+    expect(await again.json()).toMatchObject({ run: { id: run.id }, resumed: true });
+    expect(calls).toHaveLength(1);
+
+    release();
+    expect((await ended(run.id)).status).toBe('done');
+    // Once it has ended, the next click is a new run.
+    const third = await post({ skillId: haiku.id });
+    expect(third.status).toBe(202);
+    expect(((await third.json()) as { run: Run }).run.id).not.toBe(run.id);
   });
 
   it('hands claude the schema without the $schema URI its validator refuses', () => {

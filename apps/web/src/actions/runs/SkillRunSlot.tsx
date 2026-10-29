@@ -16,7 +16,7 @@ import { Pane } from '../../ui/Pane';
 import { Button } from '../../ui/primitives';
 import { JsonPanel } from '../JsonPanel';
 import { skillPanelFor } from '../seams';
-import { runTime, runsOf, useSkillRunStore } from './skillRun';
+import { openSkillRun, runTime, runsOf, trayOf, useSkillRunStore } from './skillRun';
 import './runs.css';
 
 type Values = Record<string, string | number | boolean>;
@@ -38,8 +38,67 @@ const MODELS = [
 export function SkillRunSlot() {
   const open = useSkillRunStore((s) => s.open);
   const skill = useSignal((s) => (open ? s.state.skills[open.skillId] : undefined));
-  if (!open) return null;
+  if (!open) return <RunTray />;
   return <SkillRunDialog key={open.skillId} skill={skill ?? null} />;
+}
+
+/**
+ * While the overlay is shut (#98): a pill in the corner for each skill still running, and for
+ * each answer that came back while you were elsewhere. A click opens it; × puts an answer away.
+ */
+function RunTray() {
+  const runs = useSignal((s) => s.state.runs);
+  const skills = useSignal((s) => s.state.skills);
+  const seen = useSkillRunStore((s) => s.seen);
+  const markSeen = useSkillRunStore((s) => s.markSeen);
+  const tray = trayOf(runs, seen);
+  const live = tray.some((t) => t.mark === 'running');
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!live) return;
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [live]);
+  if (tray.length === 0) return null;
+  return (
+    <ul className="run-tray" aria-label="Skill runs" aria-live="polite">
+      {tray.map(({ mark, run }) => {
+        const skill = run.skillId ? skills[run.skillId] : undefined;
+        const name = skill ? skillLabel(skill) : (run.skillId ?? 'skill');
+        const said =
+          mark === 'running'
+            ? `running · ${runTime(run, now)}`
+            : mark === 'ready'
+              ? `ready · took ${runTime(run)}`
+              : 'failed';
+        return (
+          <li key={run.id} className="run-tray-item" data-mark={mark}>
+            <button
+              type="button"
+              className="run-tray-open"
+              title={mark === 'running' ? 'Watch it run' : 'Open the answer'}
+              onClick={() =>
+                openSkillRun({ skillId: run.skillId!, projectId: run.projectId, runId: run.id })
+              }
+            >
+              <span className="run-dot" aria-hidden="true" />
+              <b>{name}</b> <span className="label">{said}</span>
+            </button>
+            {mark !== 'running' && (
+              <button
+                type="button"
+                className="run-tray-x"
+                aria-label={`Put away ${name}'s answer`}
+                onClick={() => markSeen(run.id)}
+              >
+                ×
+              </button>
+            )}
+          </li>
+        );
+      })}
+    </ul>
+  );
 }
 
 function SkillRunDialog({ skill }: { skill: Skill | null }) {
@@ -113,8 +172,16 @@ function SkillRunDialog({ skill }: { skill: Skill | null }) {
           <h2 id="run-title" className="act-launch-title">
             {title}
           </h2>
-          <Button variant="ghost" onClick={close}>
-            close · esc
+          <Button
+            variant="ghost"
+            onClick={close}
+            title={
+              run && isRunLive(run)
+                ? 'It keeps running; the corner says when it’s ready'
+                : undefined
+            }
+          >
+            {run && isRunLive(run) ? 'keep running in background · esc' : 'close · esc'}
           </Button>
         </div>
 
@@ -183,6 +250,11 @@ function SkillRunDialog({ skill }: { skill: Skill | null }) {
 /** One run: live, done (the skill's panel), or failed (invalid with why, or the error). */
 function RunView({ run, skill }: { run: Run; skill: Skill | null }) {
   const live = isRunLive(run);
+  const markSeen = useSkillRunStore((s) => s.markSeen);
+  // Shown finished is read: it won't wait in the tray or reopen on the next click (#98).
+  useEffect(() => {
+    if (!live) markSeen(run.id);
+  }, [live, run.id, markSeen]);
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!live) return;

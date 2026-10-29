@@ -308,3 +308,102 @@
     font-size: 18px;
   }
 }
+
+/* --- The tray: runs that go on while the overlay is shut (#98) ------------------------- */
+
+.run-tray {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  /* Over a pulled-forward project (50), under the overlays and the command bar (60, 70). */
+  z-index: 55;
+  display: grid;
+  gap: 6px;
+  justify-items: end;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-width: calc(100vw - 32px);
+}
+
+.run-tray-item {
+  display: flex;
+  align-items: stretch;
+  background: rgb(6 10 17 / 0.92);
+  border: 1px solid var(--edge-faint);
+  box-shadow: 0 6px 24px rgb(0 0 0 / 0.45);
+  backdrop-filter: blur(6px);
+  animation: run-tray-in 260ms var(--ease) both;
+}
+
+.run-tray-item[data-mark='ready'] {
+  border-color: var(--signal);
+}
+.run-tray-item[data-mark='failed'] {
+  border-color: var(--attention);
+}
+
+.run-tray-open,
+.run-tray-x {
+  font: inherit;
+  font-size: var(--fs-small);
+  color: var(--text);
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+
+.run-tray-open {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+}
+
+.run-tray-open .label {
+  color: var(--text-soft);
+}
+
+.run-tray-x {
+  padding: 0 10px;
+  color: var(--muted);
+  border-left: 1px solid var(--edge-faint);
+}
+
+.run-tray-open:hover b,
+.run-tray-x:hover {
+  color: var(--signal);
+}
+
+.run-tray-open:focus-visible,
+.run-tray-x:focus-visible {
+  outline: 1px solid var(--signal);
+  outline-offset: -1px;
+}
+
+.run-tray-item[data-mark='running'] .run-dot {
+  background: var(--live);
+  box-shadow: 0 0 8px var(--live);
+  animation: run-pulse 1.1s var(--ease) infinite alternate;
+}
+.run-tray-item[data-mark='ready'] .run-dot {
+  background: var(--signal);
+  box-shadow: 0 0 8px var(--signal);
+}
+.run-tray-item[data-mark='failed'] .run-dot {
+  background: var(--attention);
+}
+
+@keyframes run-tray-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .run-tray-item,
+  .run-tray-item .run-dot {
+    animation: none;
+  }
+}

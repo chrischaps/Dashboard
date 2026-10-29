@@ -56,6 +56,43 @@
   box-shadow: var(--glow);
 }
 
+/* A panel skill running, or with an answer waiting (#98): a dot on the chip's corner. */
+.act-skill {
+  position: relative;
+}
+
+.act-run-mark {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+
+.act-skill[data-run='running'] .act-run-mark {
+  background: var(--live);
+  box-shadow: 0 0 8px var(--live);
+  animation: run-pulse 1.1s var(--ease) infinite alternate;
+}
+.act-skill[data-run='ready'] {
+  border-color: var(--signal);
+}
+.act-skill[data-run='ready'] .act-run-mark {
+  background: var(--signal);
+  box-shadow: 0 0 8px var(--signal);
+}
+.act-skill[data-run='failed'] .act-run-mark {
+  background: var(--attention);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .act-run-mark {
+    animation: none !important;
+  }
+}
+
 .act-skill[data-small] {
   min-height: 36px;
   padding: 4px 12px 4px 4px;

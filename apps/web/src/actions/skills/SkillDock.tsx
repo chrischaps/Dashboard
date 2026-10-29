@@ -4,7 +4,14 @@ import { skillCommand, skillLabel, type Skill } from '@signal/shared';
 import { useSignal } from '../../store/signal';
 import { Pane } from '../../ui/Pane';
 import { LAUNCH_LIVE, openLaunch } from '../launch';
-import { openSkillRun, runsAsPanel, skillAsksFirst } from '../runs/skillRun';
+import {
+  openSkillRun,
+  runsAsPanel,
+  skillAsksFirst,
+  skillRunMark,
+  useSkillRunStore,
+  type SkillRunMark,
+} from '../runs/skillRun';
 import { dockFor, skillGist, skillGlyph, skillOrigin } from './model';
 import '../actions.css';
 
@@ -112,8 +119,10 @@ function SkillButton({
 }) {
   const { glyph, monogram } = skillGlyph(skill);
   const gist = skillGist(skill);
+  const mark = useRunMark(skill);
   const title = [
     `${skillCommand(skill)} · ${skillOrigin(skill)}`,
+    mark && MARK_SAYS[mark],
     gist,
     skill.problem && `note: ${skill.problem}`,
     !LAUNCH_LIVE && SOON,
@@ -128,6 +137,7 @@ function SkillButton({
       data-source={skill.source}
       data-dashboard={skill.dashboard ? true : undefined}
       data-problem={skill.problem ? true : undefined}
+      data-run={mark ?? undefined}
       title={title}
       onClick={onClick}
     >
@@ -141,8 +151,22 @@ function SkillButton({
         {skillAsksFirst(skill) && '…'}
       </span>
       {skill.source === 'repo' && <span className="act-skill-tag">repo</span>}
+      {mark && <span className="act-run-mark" aria-label={MARK_SAYS[mark]} />}
     </button>
   );
+}
+
+const MARK_SAYS: Record<SkillRunMark, string> = {
+  running: 'running now: a click shows it, it won’t start another',
+  ready: 'finished while you were away: a click shows the answer',
+  failed: 'failed while you were away: a click shows why',
+};
+
+/** Whether a panel skill is running, or has an answer waiting (#98). */
+function useRunMark(skill: Skill): SkillRunMark | null {
+  const runs = useSignal((s) => s.state.runs);
+  const seen = useSkillRunStore((s) => s.seen);
+  return runsAsPanel(skill) ? (skillRunMark(runs, skill.id, seen)?.mark ?? null) : null;
 }
 
 /** Plugin skills under their plugin's name, plugins in the order their skills came. */

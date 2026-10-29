@@ -24,6 +24,8 @@ export interface SkillRunRequest {
 /** Response of `POST /api/skills/run`: 202 and the run, `running`. Its end comes as `run.updated`. */
 export interface SkillRunStarted {
   run: Run;
+  /** True, with a 200, when the skill was already running in that project: this is that run (#98). */
+  resumed?: boolean;
 }
 
 /**

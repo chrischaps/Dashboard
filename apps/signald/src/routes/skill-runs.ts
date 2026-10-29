@@ -1,11 +1,12 @@
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import type {
-  Skill,
-  SkillRunDenied,
-  SkillRunInvalid,
-  SkillRunRequest,
-  SkillRunStarted,
+import {
+  isRunLive,
+  type Skill,
+  type SkillRunDenied,
+  type SkillRunInvalid,
+  type SkillRunRequest,
+  type SkillRunStarted,
 } from '@signal/shared';
 import { parseClaudeJson, permissionDenials, slashPrompt, type Claude } from '../actions/claude.js';
 import type { Runs } from '../actions/runs.js';
@@ -16,7 +17,8 @@ import type { RouteModule } from './index.js';
  * Skill runs with a structured result (#26, DESIGN.md §8).
  *
  *   POST /api/skills/run   `SkillRunRequest` → 202 `SkillRunStarted`. Token required (it's a
- *                          POST). Only a skill whose `dashboard.result` is `json`, with a
+ *                          POST). 200 and the run already going, `resumed`, when this skill
+ *                          is still running in this project (#98). Only a skill whose `dashboard.result` is `json`, with a
  *                          schema; anything else runs as a session (#22's launch).
  *
  * The run is `claude -p "/<skill> <inputs>" --output-format json --json-schema <schema>`,
@@ -57,6 +59,14 @@ export const skillRunRoutes: RouteModule = (api, { store, actions }) => {
     const projectId = skill.source === 'repo' ? skill.projectId : (body.projectId ?? null);
     const project = projectId ? state.projects[projectId] : null;
     if (projectId && !project) return c.json({ error: 'no such project' }, 404);
+
+    // One run of a skill at a time per project (#98): a sweep takes minutes, and a second
+    // click, a second tab or a reopened overlay should find the one going, not start another.
+    const going = Object.values(state.runs).find(
+      (r) =>
+        r.kind === 'skill' && r.skillId === skill.id && r.projectId === projectId && isRunLive(r),
+    );
+    if (going) return c.json<SkillRunStarted>({ run: going, resumed: true }, 200);
 
     if (body.model !== undefined && !/^[\w.[\]-]{1,64}$/.test(String(body.model)))
       return c.json({ error: 'not a model name' }, 400);
