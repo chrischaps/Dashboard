@@ -140,3 +140,8 @@ a.board-card-body:focus-visible {
 .board-unclaimed {
   white-space: nowrap;
 }
+
+/* Landed, but a session on it is still open: its RAM is the one thing left to free. */
+.board-lingering {
+  color: var(--ice);
+}
