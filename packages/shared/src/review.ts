@@ -49,6 +49,20 @@ export function reviewBody(summary: string, comments: number): string {
   return `${CHANGES_PREFIX} see the ${comments === 1 ? 'line comment' : `${comments} line comments`}.`;
 }
 
+/**
+ * Request resolution's summary: a request for changes like any other (the collector finds it,
+ * and the PR reads "agent working" until a push), whose one change is to clear the conflicts.
+ * A note from Chris (which side wins, what to keep) follows it.
+ */
+export function conflictsSummary(baseRef: string, note = ''): string {
+  const said = note.trim();
+  return `Resolve the merge conflicts with ${baseRef}.${said ? ` ${said}` : ''}`;
+}
+
+/** Whether a review is Request resolution's, so the brief says how to resolve them. */
+export const isConflictsRequest = (body: string | null | undefined): boolean =>
+  !!body && body.trimStart().startsWith(`${CHANGES_PREFIX} Resolve the merge conflicts with `);
+
 const SIDE = { old: 'LEFT', new: 'RIGHT' } as const;
 
 /**
@@ -312,7 +326,7 @@ const lineSpan = (c: { line: number | null; startLine?: number | null }): string
 
 /** What the agent is told: the review word for word, every comment with its link, and how. */
 export function handoffBrief(
-  pr: Pick<PullRequest, 'projectId' | 'n' | 'url' | 'headRef' | 'title'>,
+  pr: Pick<PullRequest, 'projectId' | 'n' | 'url' | 'headRef' | 'baseRef' | 'title'>,
   review: Pick<SentReview, 'url' | 'body' | 'commitId' | 'comments'>,
   how: HandoffRoute['how'],
 ): string {
@@ -335,6 +349,21 @@ export function handoffBrief(
           .map((l) => `   ${l}`),
       );
     });
+  }
+  if (isConflictsRequest(review.body)) {
+    lines.push(
+      '',
+      how === 'launch'
+        ? `You're new to this PR. Its branch is ${pr.headRef}: work on that branch (if this worktree isn't on it, \`git fetch origin ${pr.headRef}\` and switch to it), and read the PR with gh.`
+        : `Work on ${pr.headRef}, the PR's branch.`,
+      `\`git fetch origin ${pr.baseRef}\`, then \`git merge origin/${pr.baseRef}\`. Merge, don't rebase: the branch is pushed and under review, so no force-push.`,
+      `Resolve each conflict so both sides' intent survives: ${pr.baseRef}'s changes landed for a reason, and so did this PR's. Where they truly can't both stand, keep ${pr.baseRef}'s and redo this PR's change on top of it.`,
+      'Run the tests and the typecheck, then commit the merge.',
+      `Push to the same branch, ${pr.headRef}, so it lands on PR #${pr.n}. Don't open a new pull request.`,
+      "If a conflict needs a decision the code can't make for you, stop and say which. If the claim hook refuses a commit, stop and say so; don't steal the claim.",
+      "When you've pushed, say which files conflicted and how each was resolved, in a line or two.",
+    );
+    return lines.join('\n');
   }
   lines.push(
     '',

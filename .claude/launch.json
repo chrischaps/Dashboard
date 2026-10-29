@@ -21,6 +21,20 @@
       "runtimeArgs": ["--filter", "@signal/signald", "start", "--fake", "--port", "4318"],
       "port": 4318,
       "url": "http://127.0.0.1:4318"
+    },
+    {
+      "name": "web-vite",
+      "runtimeExecutable": "pnpm",
+      "runtimeArgs": ["--filter", "@signal/web", "dev"],
+      "port": 5173,
+      "url": "http://127.0.0.1:5173"
+    },
+    {
+      "name": "signald-dev-4318",
+      "runtimeExecutable": "pnpm",
+      "runtimeArgs": ["--filter", "@signal/signald", "exec", "node", "--import", "tsx", "src/main.ts", "--dev", "--port", "4318", "--db", "../../.signal-4318.db"],
+      "port": 4318,
+      "url": "http://127.0.0.1:4318"
     }
   ]
 }

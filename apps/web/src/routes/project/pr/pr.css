@@ -802,10 +802,16 @@
 }
 
 /* Request changes: the drafts at a glance, where the review goes, what came back. */
-.prchanges {
+.prchanges,
+.prresolve {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+/* Request resolution: the way past a conflict, so it carries the conflict's colour. */
+.prresolve-go:not([aria-disabled='true']) {
+  color: var(--attention-ink);
+  border-color: var(--attention);
 }
 .prchanges-list {
   display: flex;
