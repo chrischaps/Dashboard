@@ -1,0 +1,192 @@
+/* Working (#89): the sessions at work across every project, in the Field's side column. */
+
+.working-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.working-resting {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--edge-faint);
+}
+
+.working-row {
+  --tone: var(--live);
+  position: relative;
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr) auto auto;
+  align-items: baseline;
+  column-gap: 8px;
+  padding: 6px 4px;
+  border-radius: 2px;
+}
+.working-row[data-tone='attention'] {
+  --tone: var(--attention);
+}
+.working-row[data-tone='muted'] {
+  --tone: var(--muted);
+}
+
+.working-glyph {
+  color: var(--tone);
+  font-size: var(--fs-small);
+  line-height: 1;
+}
+
+/* Working breathes, quietly: the glyph's glow rises and falls on the trace's beat. */
+.working-row[data-status='working'] .working-glyph {
+  animation: working-breathe var(--t-trace) ease-in-out infinite;
+}
+@keyframes working-breathe {
+  50% {
+    text-shadow: 0 0 8px var(--live);
+    opacity: 0.55;
+  }
+}
+
+.working-main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  padding: 0;
+  font: inherit;
+  text-align: left;
+  color: var(--text-soft);
+  background: none;
+  border: 0;
+}
+button.working-main {
+  cursor: pointer;
+}
+button.working-main:hover,
+button.working-main:focus-visible {
+  color: var(--bright);
+}
+button.working-main:focus-visible,
+.working-menu:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.working-where {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  white-space: nowrap;
+}
+.working-project {
+  color: var(--signal);
+}
+.working-n {
+  color: var(--tone);
+  font-variant-numeric: tabular-nums;
+}
+.working-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.working-who {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: var(--fs-small);
+  color: var(--muted);
+}
+.working-row[data-status='waiting'] .working-who {
+  color: var(--attention-ink);
+}
+
+.working-age {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.working-row[data-tone='muted'] .working-age,
+.working-row[data-tone='muted'] .working-main {
+  color: var(--muted);
+}
+
+/* The row's verbs (#23) wait behind ⋯: shown on hover or focus, always in the tab order. */
+.working-menu {
+  padding: 0 4px;
+  font: inherit;
+  color: var(--muted);
+  background: none;
+  border: 0;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity var(--t-hover) var(--ease);
+}
+.working-row:hover .working-menu,
+.working-row:focus-within .working-menu,
+.working-row[data-open] .working-menu {
+  opacity: 1;
+}
+.working-menu:hover,
+.working-row[data-open] .working-menu {
+  color: var(--signal);
+}
+@media (hover: none) {
+  .working-menu {
+    opacity: 1;
+  }
+}
+
+.working-acts {
+  grid-column: 2 / -1;
+  padding: 6px 0 2px;
+}
+
+/* A session that starts or moves pulses once, the panes' pulse (pulse.ts) in miniature. */
+.working-row[data-pulse='0'] {
+  animation: working-pulse-0 1100ms var(--ease) 1;
+}
+.working-row[data-pulse='1'] {
+  animation: working-pulse-1 1100ms var(--ease) 1;
+}
+@keyframes working-pulse-0 {
+  from {
+    background: color-mix(in srgb, var(--tone) 16%, transparent);
+    box-shadow: inset 2px 0 0 var(--tone);
+  }
+}
+@keyframes working-pulse-1 {
+  from {
+    background: color-mix(in srgb, var(--tone) 16%, transparent);
+    box-shadow: inset 2px 0 0 var(--tone);
+  }
+}
+
+.working-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  color: var(--muted);
+}
+
+/* Reduced motion: no breathing and no beat; a pulsing row only holds its edge. */
+@media (prefers-reduced-motion: reduce) {
+  .working-row .working-glyph,
+  .working-row[data-pulse] {
+    animation: none;
+  }
+  .working-row[data-pulse] {
+    box-shadow: inset 2px 0 0 var(--tone);
+  }
+}
+[data-motion='reduce'] .working-row .working-glyph,
+[data-motion='reduce'] .working-row[data-pulse] {
+  animation: none;
+}
+[data-motion='reduce'] .working-row[data-pulse] {
+  box-shadow: inset 2px 0 0 var(--tone);
+}

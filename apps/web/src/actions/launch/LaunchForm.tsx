@@ -40,6 +40,7 @@ const FROM: Record<LaunchRequest['from'], string> = {
   focus: 'Issue focus',
   dock: 'the skills dock',
   command: 'the command bar',
+  field: 'the Working pane',
 };
 
 /** claude --cloud takes neither --model nor --permission-mode (#21 §6): the cloud picks. */

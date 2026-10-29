@@ -3,6 +3,7 @@ import { SkillDock } from '../../actions/skills/SkillDock';
 import { NeedsYou } from './NeedsYou';
 import { StreamPane } from './StreamPane';
 import { Traces } from './Traces';
+import { WorkingPane } from './WorkingPane';
 
 // The places later work plugs into the Field without touching its layout.
 
@@ -16,11 +17,14 @@ export function PaneTraces(props: { projectId: string }) {
 }
 
 /**
- * The column beside the Field, top to bottom: decisions waiting on you (#12), then the
- * Stream of recent activity (#11). Each renders a full-width `<Pane>` (no `size`). While the
- * list is empty the column isn't drawn and the Field takes the full width.
+ * The column beside the Field, top to bottom: the sessions at work (#89), decisions waiting
+ * on you (#12), the skills dock (#24), then the Stream of recent activity (#11). Each renders
+ * a full-width `<Pane>` (no `size`). While the list is empty the column isn't drawn and the
+ * Field takes the full width.
  */
 export const FIELD_SIDE: { key: string; Pane: ComponentType }[] = [
+  /** #89: the sessions at work across every project, the longest-running first. */
+  { key: 'working', Pane: WorkingPane },
   { key: 'needs-you', Pane: NeedsYou },
   /** #24: the global skills dock; a click opens the launch slot (actions/seams.tsx). */
   { key: 'skills', Pane: FieldSkills },
