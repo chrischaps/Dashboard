@@ -1,6 +1,8 @@
 // The entities of DESIGN.md §7, as the daemon stores them and the UI holds them.
 // Timestamps are ISO-8601 strings; sizes are bytes.
 
+import type { FoundPresentation, Presentation } from './presentations.ts';
+
 export interface Project {
   id: string;
   name: string;
@@ -139,6 +141,11 @@ export interface IssueDetail {
   updatedAt: string;
   /** When signald asked GitHub; a cached answer keeps its first time. */
   fetchedAt: string;
+  /**
+   * The pages that show this issue's change, linked from its comments, or the PRs that closed
+   * it and their comments, oldest first. Vault notes add theirs in `IssueThread`.
+   */
+  presentations: Presentation[];
 }
 
 /** Where the UI asks for an `IssueDetail`. */
@@ -160,6 +167,8 @@ export interface IssueThread {
   via?: 'title' | 'body';
   /** A keyword thread: the words it shares with the issue's title. */
   terms?: string[];
+  /** A direct thread: the presentations its body links to. */
+  presentations?: FoundPresentation[];
 }
 
 /** An issue's Vault threads: direct ones first, then keyword ones by rank (at most 5). */

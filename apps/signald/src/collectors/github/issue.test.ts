@@ -3,7 +3,7 @@ import { emptySnapshot, type IssueDetail, type Snapshot } from '@signal/shared';
 import { createApp } from '../../app.js';
 import { loadConfig } from '../../config.js';
 import type { RunResult } from '../../run.js';
-import { issueDetails } from './issue.js';
+import { issueDetails, issuePresentations } from './issue.js';
 
 const T0 = new Date('2026-10-28T12:00:00Z');
 const ID = 'chrischaps/TheCapitol';
@@ -65,6 +65,48 @@ function fakeGh(...replies: RunResult[]) {
   };
 }
 
+describe('issuePresentations', () => {
+  it('gathers pages from comments and closing PRs, once each, oldest first, not the body', () => {
+    const page = (id: string) => `https://claude.ai/artifact/${id}`;
+    const got = issuePresentations({
+      ...node(),
+      state: 'OPEN',
+      body: `Mock-up: ${page('Mock')}`,
+      comments: {
+        totalCount: 1,
+        nodes: [
+          { body: `Landed. ${page('Page74')}`, url: 'c1', createdAt: '2026-10-29T02:00:00Z' },
+        ],
+      },
+      closedByPullRequestsReferences: {
+        nodes: [
+          {
+            number: 74,
+            title: 'Buttons end in an ellipsis',
+            body: `Closes #557
+
+**Presentation (before/after):** ${page('Page74')}`,
+            url: 'pr74',
+            createdAt: '2026-10-29T01:00:00Z',
+            comments: {
+              nodes: [
+                {
+                  body: `For #12 only: ${page('Other')}`,
+                  url: 'c2',
+                  createdAt: '2026-10-29T03:00:00Z',
+                },
+              ],
+            },
+          },
+        ],
+      },
+    });
+    expect(got.map((p) => [p.url, p.label, p.sources.map((s) => s.name)])).toEqual([
+      [page('Page74'), 'Presentation (before/after)', ['PR #74', 'a comment']],
+    ]);
+  });
+});
+
 describe('issueDetails', () => {
   it('fetches the body, comment count and author of one issue', async () => {
     const { gh, calls } = fakeGh(reply({ data: { repository: { issue: node() } } }));
@@ -84,6 +126,7 @@ describe('issueDetails', () => {
         createdAt: '2026-10-28T11:55:22Z',
         updatedAt: '2026-10-28T11:55:22Z',
         fetchedAt: T0.toISOString(),
+        presentations: [],
       },
     });
     expect(calls[0]).toContain('-F');

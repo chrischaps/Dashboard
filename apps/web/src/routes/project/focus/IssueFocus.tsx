@@ -8,6 +8,7 @@ import { age, webUrl } from '../../field/model';
 import { NEEDS_DECISION } from '../../field/needs';
 import { ISSUE_ACTIONS } from './actions';
 import { Markdown } from './Markdown';
+import { Presentations } from './Presentations';
 import { noteHref, useIssueThreads, type ThreadsState } from './threads';
 import { useIssueDetail } from './useIssueDetail';
 import './focus.css';
@@ -17,8 +18,8 @@ const DAY = 86_400_000;
 /**
  * Issue focus (#17, DESIGN.md §4): one issue over the project shell, with what deciding needs
  * in one place. The title, state and labels come from the snapshot and paint at once; the body
- * and comment count are fetched from signald as it opens. Beside the body: the Vault's threads
- * on this issue (#19 fills them) and the actions (Open in GitHub now, the rest with M4).
+ * and comment count are fetched from signald as it opens. Beside the body: the presentations
+ * that show the issue's change, the Vault's threads on it (#19) and the actions.
  */
 export function IssueFocus({
   projectId,
@@ -119,6 +120,7 @@ export function IssueFocus({
           </article>
 
           <aside className="ifocus-side">
+            <Presentations projectId={projectId} issue={issue} detail={loaded} threads={threads} />
             <Threads state={threads} issue={issue} projectId={projectId} />
             <section className="ifocus-actions" aria-labelledby="ifocus-actions">
               <h3 id="ifocus-actions" className="label">

@@ -237,3 +237,117 @@
     animation: none;
   }
 }
+
+/*
+ * Presentations: the pages that show each change, as a short run of slides. Each is a small
+ * lit frame, numbered in the order the work was done, that opens the page on claude.ai.
+ */
+.ifocus-decks ol {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ifocus-decks li {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ifocus-deck {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr);
+  gap: 10px;
+  align-items: center;
+  padding: 7px;
+  border: 1px solid var(--edge-faint);
+  background: var(--glass);
+  color: var(--text);
+  text-decoration: none;
+  transition:
+    border-color var(--t-hover) var(--ease),
+    box-shadow var(--t-hover) var(--ease);
+}
+.ifocus-deck:hover,
+.ifocus-deck:focus-visible {
+  border-color: var(--edge-lit);
+  box-shadow: var(--glow);
+}
+.ifocus-slide {
+  position: relative;
+  aspect-ratio: 16 / 10;
+  border: 1px solid var(--edge);
+  background:
+    radial-gradient(circle at 78% 22%, rgb(92 225 255 / 0.35), transparent 45%),
+    linear-gradient(160deg, var(--ground-glow), var(--ground));
+  overflow: hidden;
+}
+.ifocus-slide-n {
+  position: absolute;
+  top: 4px;
+  left: 5px;
+  font-family: var(--face-display);
+  font-size: 10px;
+  letter-spacing: var(--track-label);
+  color: var(--ice);
+}
+/* Two lines of "text" on the slide, the second shorter. */
+.ifocus-slide-lines,
+.ifocus-slide-lines::after {
+  position: absolute;
+  left: 5px;
+  height: 2px;
+  background: var(--signal);
+  opacity: 0.55;
+}
+.ifocus-slide-lines {
+  bottom: 9px;
+  width: 60%;
+}
+.ifocus-slide-lines::after {
+  content: '';
+  left: 0;
+  top: 5px;
+  width: 60%;
+  opacity: 0.7;
+}
+.ifocus-deck:hover .ifocus-slide,
+.ifocus-deck:focus-visible .ifocus-slide {
+  border-color: var(--edge-lit);
+}
+.ifocus-deck-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.ifocus-deck-label {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  line-height: 1.35;
+}
+.ifocus-deck:hover .ifocus-deck-label,
+.ifocus-deck:focus-visible .ifocus-deck-label {
+  color: var(--bright);
+}
+.ifocus-deck-id {
+  font-size: var(--fs-label);
+  letter-spacing: 0.04em;
+  color: var(--signal);
+}
+.ifocus-deck-from {
+  padding-left: 2px;
+  font-size: var(--fs-label);
+  color: var(--muted);
+}
+.ifocus-deck-from a {
+  color: var(--text-soft);
+  text-underline-offset: 3px;
+}
+.ifocus-deck-from a:hover,
+.ifocus-deck-from a:focus-visible {
+  color: var(--signal);
+}
