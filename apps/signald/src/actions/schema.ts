@@ -6,7 +6,8 @@
  * Not a full JSON Schema implementation, and no dependency: the keywords skill schemas use
  * (`sweep`'s among them). `type`, `const`, `enum`, `properties`, `required`,
  * `additionalProperties`, `items`, `minItems`/`maxItems`, `minLength`/`maxLength`, `pattern`,
- * `minimum`/`maximum`, `allOf`/`anyOf`/`oneOf`, and local `$ref`s (`#/$defs/…`). Anything
+ * `minimum`/`maximum`, `allOf`/`anyOf`/`oneOf`, `if`/`then`/`else`, `not`, and local `$ref`s
+ * (`#/$defs/…`). Anything
  * else (`format`, `$schema`, descriptions) is ignored, so an unknown keyword never fails a
  * result. Returns one line per problem, each starting with where it is (`$.items[2].verdict`).
  */
@@ -73,8 +74,14 @@ export function checkSchema(value: unknown, schema: unknown, max = 20): string[]
     }
 
     if (Array.isArray(s.allOf)) for (const sub of s.allOf) walk(v, sub, at, depth + 1);
-    const passing = (subs: unknown[]) =>
-      subs.filter((sub) => checkSchema(v, withDefs(root, sub), 1).length === 0).length;
+    const holds = (sub: unknown) => checkSchema(v, withDefs(root, sub), 1).length === 0;
+    const passing = (subs: unknown[]) => subs.filter(holds).length;
+    // Sweep's invariants are conditional: if it's a worktree marked safe, then nothing is in it.
+    if (s.if !== undefined) {
+      const branch = holds(s.if) ? s.then : s.else;
+      if (branch !== undefined) walk(v, branch, at, depth + 1);
+    }
+    if (s.not !== undefined && holds(s.not)) problems.push(`${at}: matches what its not forbids`);
     if (Array.isArray(s.anyOf) && passing(s.anyOf) === 0)
       problems.push(`${at}: matches none of its anyOf choices`);
     if (Array.isArray(s.oneOf)) {

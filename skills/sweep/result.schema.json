@@ -212,17 +212,19 @@
             "description": "The invariant: a safe worktree has no uncommitted or unmerged work, no claim and nothing in it.",
             "properties": {
               "evidence": {
+                "properties": {
+                  "claim": { "const": null },
+                  "claimsKnown": { "const": true },
+                  "locked": { "const": false },
+                  "usedBy": { "maxItems": 0 },
+                  "liveSessions": { "maxItems": 0 }
+                },
                 "anyOf": [
                   { "properties": { "exists": { "const": false } } },
                   {
                     "properties": {
                       "dirtyCount": { "const": 0 },
-                      "unmergedCount": { "const": 0 },
-                      "claim": { "const": null },
-                      "claimsKnown": { "const": true },
-                      "locked": { "const": false },
-                      "usedBy": { "maxItems": 0 },
-                      "liveSessions": { "maxItems": 0 }
+                      "unmergedCount": { "const": 0 }
                     }
                   }
                 ]
