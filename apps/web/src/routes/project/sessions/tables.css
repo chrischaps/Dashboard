@@ -49,6 +49,17 @@
   color: var(--text-soft);
 }
 
+/* The j / k cursor (#30) is the focused row: a lit edge and a brighter rule, as on Issues. */
+.ptable tbody tr:focus {
+  outline: none;
+}
+.ptable tbody tr:focus td {
+  border-bottom-color: var(--edge);
+}
+.ptable tbody tr:focus td:first-child {
+  box-shadow: inset 2px 0 0 var(--edge-lit);
+}
+
 .ptable-main {
   color: var(--ice);
   min-width: 14ch;

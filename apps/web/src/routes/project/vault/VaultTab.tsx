@@ -18,6 +18,7 @@ import {
   type Day,
   type RangeKey,
 } from './timeline';
+import { isTyping } from '../../../keys/typing';
 import './vault.css';
 
 type Scope = 'all' | 'project';
@@ -290,7 +291,3 @@ function NoteButton({
     </button>
   );
 }
-
-const isTyping = (t: EventTarget | null) =>
-  t instanceof HTMLElement &&
-  (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName));

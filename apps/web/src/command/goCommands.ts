@@ -1,5 +1,6 @@
 import type { Issue, Note, Project, PullRequest, Snapshot } from '@signal/shared';
 import type { Command, CommandContext, CommandSource } from '../actions/seams';
+import { openKeysHelp } from '../keys/help';
 import { NEEDS_DECISION } from '../routes/field/needs';
 import { webUrl } from '../routes/field/model';
 import { ISSUE_ACTIONS } from '../routes/project/focus/actions';
@@ -58,6 +59,14 @@ export const goCommands: CommandSource = (ctx) => {
       hint: 'every Glass part on one page',
       keywords: ['kitchen', 'parts', 'design'],
       run: ({ navigate }) => navigate('/kitchen'),
+    },
+    {
+      id: 'go:keys',
+      label: 'Show the keys',
+      group: 'go',
+      hint: 'every keyboard binding · ?',
+      keywords: ['keyboard', 'shortcuts', 'bindings', 'help', 'keymap', 'hotkeys'],
+      run: () => openKeysHelp(),
     },
   ];
 

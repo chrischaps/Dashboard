@@ -25,6 +25,7 @@ import { fileAt, layoutFiles, pickRow, pickSpot, type FileLayout, type Pick } fr
 import { usePullDetail } from './usePullDetail';
 import { useSince } from './useSince';
 import '../focus/focus.css';
+import { isTyping } from '../../../keys/typing';
 import './pr.css';
 
 const DAY = 86_400_000;
@@ -806,7 +807,3 @@ function useMark(pr: number, detail: PullDetail | null) {
     );
   }, [detail, pr]);
 }
-
-const isTyping = (t: EventTarget | null) =>
-  t instanceof HTMLElement &&
-  (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName));
