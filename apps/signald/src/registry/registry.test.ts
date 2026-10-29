@@ -14,6 +14,8 @@ import {
   describeSources,
   loadRegistryConfig,
   mergeConfig,
+  mergePolicyFor,
+  projectConfigFor,
   validateConfigLayer,
   type RegistryConfig,
 } from './config.js';
@@ -254,6 +256,51 @@ describe('signal.config.json and config.local.json', () => {
         'projects["Modular"]: unknown key "color"',
         'projects["Modular"].name must be a non-empty string',
       ]);
+  });
+
+  it("checks a project's merge method and branch deletion (#80)", () => {
+    expect(
+      validateConfigLayer({
+        projects: {
+          a: { mergeMethod: 'rebase', deleteBranch: true },
+          b: { mergeMethod: 'squash' },
+        },
+      }),
+    ).toEqual({
+      ok: true,
+      layer: {
+        projects: {
+          a: { mergeMethod: 'rebase', deleteBranch: true },
+          b: { mergeMethod: 'squash' },
+        },
+      },
+    });
+    const bad = validateConfigLayer({
+      projects: { a: { mergeMethod: 'squash --admin', deleteBranch: 'yes' } },
+    });
+    expect(bad.ok).toBe(false);
+    if (!bad.ok)
+      expect(bad.errors).toEqual([
+        'projects["a"].mergeMethod must be one of squash, merge, rebase',
+        'projects["a"].deleteBranch must be true or false',
+      ]);
+  });
+
+  it('defaults a merge to squash, keeping the branch, and finds a project by id or folder', () => {
+    const config = {
+      projects: {
+        'chrischaps/soba': { mergeMethod: 'merge' as const },
+        Modular: { deleteBranch: true },
+      },
+    };
+    expect(mergePolicyFor(projectConfigFor(config, 'chrischaps/dashboard'))).toEqual({
+      method: 'squash',
+      deleteBranch: false,
+    });
+    expect(mergePolicyFor(projectConfigFor(config, 'chrischaps/Soba', 'Modular'))).toEqual({
+      method: 'merge',
+      deleteBranch: true,
+    });
   });
 
   it('lets a local value override the shared one, field by field', () => {

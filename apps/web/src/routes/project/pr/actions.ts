@@ -22,19 +22,13 @@ export interface PrAction {
 }
 
 /**
- * The seams M7 fills. Open on GitHub isn't here: it's a plain link (and `o`) and works now.
- *   merge     #80 sets `run`: squash by default, pinned to the head commit shown.
+ * The seams M7 still has to fill. Open on GitHub isn't here: it's a plain link (and `o`).
+ * Approve & merge, Update branch, Mark ready and Close are #80's (`PrActions.tsx`), over
+ * `POST /api/pull/…/:verb`; `postPrAction(…, 'comment', { body })` posts one comment.
  *   comments  #81 sets `run`: the line comments written in the diff, sent back to the agent.
  *             Diff lines carry `data-path`, `data-side` and `data-line` (`DiffLineRef`).
  */
 export const PR_ACTIONS: PrAction[] = [
-  {
-    key: 'merge',
-    label: 'Approve & merge',
-    asks: true,
-    run: null,
-    pending: 'Approve & merge arrives with #80',
-  },
   {
     key: 'comments',
     label: 'Send line comments to the agent',

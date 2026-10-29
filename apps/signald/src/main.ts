@@ -16,7 +16,7 @@ import { vaultCollector } from './collectors/vault.js';
 import { worktreesCollector } from './collectors/worktrees.js';
 import { startCollectors, type Collector } from './collectors/collector.js';
 import { loadConfig } from './config.js';
-import { loadRegistryConfig } from './registry/config.js';
+import { loadRegistryConfig, mergePolicyFor, projectConfigFor } from './registry/config.js';
 import { VaultIndex } from './vault/index.js';
 import { vaultQuery } from './vault/query.js';
 import { Store } from './store/store.js';
@@ -34,7 +34,12 @@ const vaultIndex = new VaultIndex(store.db);
 const registryConfig = loadRegistryConfig(config.home, config.sharedConfigPath).config;
 const { hydrateVault } = registryConfig;
 const vault = vaultQuery(store.db, { hydrate: hydrateVault });
-const app = createApp(config, { store, sizes: worktrees, vault });
+const app = createApp(config, {
+  store,
+  sizes: worktrees,
+  vault,
+  mergePolicy: (projectId) => mergePolicyFor(projectSettings(projectId)),
+});
 
 const collectors: Collector[] = config.fake
   ? [fakeCollector()]
@@ -59,15 +64,13 @@ const collectors: Collector[] = config.fake
         runs: runsOf(store),
       }),
     ];
-/** A project's `retireAfterMinutes`, keyed in the config by its id or folder as `scan` does. */
-function retireAfter(projectId: string): number | null {
+/** A project's settings, keyed in the config by its id or folder as `scan` does. */
+function projectSettings(projectId: string) {
   const project = store.snapshot().projects[projectId];
-  const labels = [projectId, project && basename(project.path)].map((l) => l?.toLowerCase());
-  let minutes: number | null = null;
-  for (const [repo, value] of Object.entries(registryConfig.projects))
-    if (labels.includes(repo.toLowerCase()) && value.retireAfterMinutes != null)
-      minutes = value.retireAfterMinutes;
-  return minutes;
+  return projectConfigFor(registryConfig, projectId, project && basename(project.path));
+}
+function retireAfter(projectId: string): number | null {
+  return projectSettings(projectId).retireAfterMinutes ?? null;
 }
 
 const stopCollectors = await startCollectors(store, collectors);

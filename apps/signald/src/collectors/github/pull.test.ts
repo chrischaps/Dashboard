@@ -319,6 +319,7 @@ describe('GET /api/pull/:owner/:repo/:n', () => {
   const at = (path: string) => `http://127.0.0.1:${config.port}${path}`;
   const app = createApp(config, {
     pulls: {
+      forget: () => undefined,
       get: async (projectId, n) =>
         projectId === ID && n === 82
           ? { ok: true, detail }

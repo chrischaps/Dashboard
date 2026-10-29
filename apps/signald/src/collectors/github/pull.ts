@@ -1,13 +1,15 @@
 import type {
   CheckOutcome,
   FileChange,
+  Mergeable,
+  MergePolicy,
   PullCheck,
   PullComment,
   PullDetail,
   PullFile,
   Snapshot,
 } from '@signal/shared';
-import { collapseReason, pullKey, splitDiff } from '@signal/shared';
+import { DEFAULT_MERGE_POLICY, collapseReason, pullKey, splitDiff } from '@signal/shared';
 import { run, type RunResult } from '../../run.js';
 import { githubProjects } from '../github.js';
 import { parseGhOutput, rateLimitWait } from './response.js';
@@ -23,7 +25,7 @@ query ($owner: String!, $name: String!, $n: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $n) {
       number title state body url isDraft createdAt updatedAt mergedAt
-      headRefName headRefOid baseRefName additions deletions
+      headRefName headRefOid baseRefName additions deletions mergeable mergeStateStatus
       author { login }
       closingIssuesReferences(first: 10) { nodes { number repository { nameWithOwner } } }
       files(first: 100) { totalCount nodes { path additions deletions changeType } }
@@ -74,6 +76,8 @@ interface PullNode {
   headRefName: string;
   headRefOid: string;
   baseRefName: string;
+  mergeable?: string;
+  mergeStateStatus?: string;
   additions: number;
   deletions: number;
   author: Login;
@@ -235,6 +239,7 @@ export function toPullDetail(
   node: PullNode,
   diff: Diff,
   fetchedAt: Date,
+  policy: MergePolicy = DEFAULT_MERGE_POLICY,
 ): PullDetail {
   const rollup = node.commits.nodes[0]?.commit.statusCheckRollup;
   return {
@@ -249,6 +254,9 @@ export function toPullDetail(
     headRef: node.headRefName,
     headSha: node.headRefOid,
     baseRef: node.baseRefName,
+    mergeable: (node.mergeable?.toLowerCase() ?? 'unknown') as Mergeable,
+    mergeState: node.mergeStateStatus?.toLowerCase() ?? 'unknown',
+    policy,
     closes: (node.closingIssuesReferences?.nodes ?? [])
       .filter((i) => i.repository.nameWithOwner.toLowerCase() === projectId.toLowerCase())
       .map((i) => i.number),
@@ -271,6 +279,8 @@ export type PullDetailResult =
 
 export interface PullDetails {
   get(projectId: string, n: number): Promise<PullDetailResult>;
+  /** Drops what's cached for a PR, so the next `get` asks GitHub: after Signal acted on it (#80). */
+  forget(projectId: string, n: number): void;
 }
 
 export interface PullDetailOptions {
@@ -283,6 +293,8 @@ export interface PullDetailOptions {
   reserve?: number;
   /** How many diffs to keep. Each is one head commit's, so a push makes the old one useless. */
   diffs?: number;
+  /** A project's merge method and branch deletion (#80); squash and keep when not given. */
+  policy?: (projectId: string) => MergePolicy;
 }
 
 const DIFF_ACCEPT = 'Accept: application/vnd.github.diff';
@@ -361,7 +373,8 @@ export function pullDetails(options: PullDetailOptions): PullDetails {
         early && known?.headSha === node.headRefOid
           ? await early
           : await diffOf(projectId, n, node.headRefOid, open ? node.baseRefName : null);
-      const detail = toPullDetail(projectId, node, diff, now());
+      const policy = options.policy?.(projectId) ?? DEFAULT_MERGE_POLICY;
+      const detail = toPullDetail(projectId, node, diff, now(), policy);
       cache.set(pullKey(projectId, n), {
         detail,
         at: now().getTime(),
@@ -385,6 +398,9 @@ export function pullDetails(options: PullDetailOptions): PullDetails {
   };
 
   return {
+    forget(projectId, n) {
+      cache.delete(pullKey(projectId, n));
+    },
     async get(projectId, n) {
       if (!githubProjects(options.snapshot()).includes(projectId))
         return {

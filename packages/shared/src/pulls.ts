@@ -2,6 +2,9 @@
 // PR's headline (`PullRequest`, #77); the body, the checks one by one, the diff and the
 // conversation are fetched when the pane opens, from `GET /api/pull/<owner>/<repo>/<n>`.
 
+import type { Mergeable } from './model.ts';
+import type { MergePolicy } from './pr-actions.ts';
+
 /** One check as PR focus lists it. Failing ones go first (`checkRank`). */
 export type CheckOutcome = 'failure' | 'pending' | 'success' | 'neutral' | 'skipped' | 'cancelled';
 
@@ -65,6 +68,12 @@ export interface PullDetail {
    */
   headSha: string;
   baseRef: string;
+  /** Whether it merges cleanly, as GitHub said when this was read (#80 disables merge on it). */
+  mergeable: Mergeable;
+  /** `mergeStateStatus` lower-cased: clean, behind, blocked, dirty, draft, unstable, unknown. */
+  mergeState: string;
+  /** How Approve & merge merges this project's PRs: `signal.config.json`, else squash. */
+  policy: MergePolicy;
   /** The issues in this repo it closes (`closingIssuesReferences`), for a PR the snapshot lacks. */
   closes: number[];
   additions: number;

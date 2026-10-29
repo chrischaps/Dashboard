@@ -14,9 +14,10 @@ const LOADING: PullState = { status: 'loading', detail: null };
  * The PR in focus, in full, fetched from signald when the pane opens (the snapshot keeps only
  * each PR's headline). It asks again when the snapshot says the PR changed: a comment, a push
  * (a new head, so a new diff), or its checks finishing. The old answer stays on screen until
- * the new one lands, so a check turning green doesn't blank the diff.
+ * the new one lands, so a check turning green doesn't blank the diff. A new `reload` asks again
+ * at once: after PR focus acted on the PR (#80), whose cached detail signald has dropped.
  */
-export function usePullDetail(projectId: string, pr: number): PullState {
+export function usePullDetail(projectId: string, pr: number, reload = 0): PullState {
   const key = pullKey(projectId, pr);
   const stamp = useSignal((s) => {
     const p = s.state.pulls[key];
@@ -46,7 +47,7 @@ export function usePullDetail(projectId: string, pr: number): PullState {
           settle({ status: 'error', detail: null, error: err.message || 'signald unreachable' });
       });
     return () => abort.abort();
-  }, [key, projectId, pr, stamp]);
+  }, [key, projectId, pr, stamp, reload]);
 
   return answer?.key === key ? answer.state : LOADING;
 }
