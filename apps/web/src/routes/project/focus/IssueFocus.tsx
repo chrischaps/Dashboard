@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type MouseEvent } from 'react';
+import { Link } from 'react-router';
 import { issueKey } from '@signal/shared';
 import { useSignal } from '../../../store/signal';
 import { Pane } from '../../../ui/Pane';
@@ -7,7 +8,7 @@ import { age, webUrl } from '../../field/model';
 import { NEEDS_DECISION } from '../../field/needs';
 import { ISSUE_ACTIONS } from './actions';
 import { Markdown } from './Markdown';
-import { useIssueNotes, VAULT_THREADS_LIVE, type IssueThread } from './threads';
+import { noteHref, useIssueThreads, type ThreadsState } from './threads';
 import { useIssueDetail } from './useIssueDetail';
 import './focus.css';
 
@@ -31,7 +32,7 @@ export function IssueFocus({
   const known = useSignal((s) => s.state.issues[issueKey(projectId, issue)]);
   const project = useSignal((s) => s.state.projects[projectId]);
   const loaded = useIssueDetail(projectId, issue);
-  const threads = useIssueNotes(projectId, issue);
+  const threads = useIssueThreads(projectId, issue);
   const detail = loaded.detail;
   const [now] = useState(() => Date.now());
   const dialog = useRef<HTMLDivElement>(null);
@@ -118,7 +119,7 @@ export function IssueFocus({
           </article>
 
           <aside className="ifocus-side">
-            <Threads threads={threads} issue={issue} />
+            <Threads state={threads} issue={issue} projectId={projectId} />
             <section className="ifocus-actions" aria-labelledby="ifocus-actions">
               <h3 id="ifocus-actions" className="label">
                 act
@@ -155,39 +156,79 @@ export function IssueFocus({
   );
 }
 
-/** What the Vault knows: direct threads, then keyword ones, each marked as which it is. */
-function Threads({ threads, issue }: { threads: IssueThread[]; issue: number }) {
+/**
+ * What the Vault knows (#19): direct threads, then keyword ones, each marked as which it is.
+ * A keyword thread says which words it shares; a cloud-only note says it was matched by its
+ * title alone, since its body was never read.
+ */
+function Threads({
+  state,
+  issue,
+  projectId,
+}: {
+  state: ThreadsState;
+  issue: number;
+  projectId: string;
+}) {
+  const answer = state.status === 'ok' ? state.threads : null;
+  const threads = answer?.threads ?? [];
   const ordered = [
     ...threads.filter((t) => t.kind === 'direct'),
     ...threads.filter((t) => t.kind === 'keyword'),
   ];
+  const direct = ordered.filter((t) => t.kind === 'direct').length;
   return (
     <section className="ifocus-threads" aria-labelledby="ifocus-threads">
       <h3 id="ifocus-threads" className="label">
         vault · threads touching #{issue}
       </h3>
-      {ordered.length > 0 ? (
+      {ordered.length > 0 && (
         <ul>
           {ordered.map((t) => (
             <li key={t.note.path} data-kind={t.kind}>
-              <span className="ifocus-kind">{t.kind === 'direct' ? '● direct' : '○ keyword'}</span>
-              <span className="ifocus-note">
+              <span className="ifocus-kind">
+                {t.kind === 'direct' ? '● direct' : '○ keyword'}
+                {t.kind === 'direct' && t.via === 'title' && ' · named in title'}
+              </span>
+              <Link
+                className="ifocus-note"
+                to={noteHref(projectId, t.note)}
+                title="Open in the Vault tab"
+              >
                 {t.note.cloudOnly && <span aria-label="cloud only">░ </span>}
                 {t.note.title}
-              </span>
+              </Link>
               {t.terms && t.terms.length > 0 && (
-                <span className="ifocus-terms">{t.terms.join(', ')}</span>
+                <span className="ifocus-terms">shares “{t.terms.join('”, “')}”</span>
+              )}
+              {t.note.cloudOnly && (
+                <span className="ifocus-terms">cloud-only: matched by its title alone</span>
               )}
             </li>
           ))}
         </ul>
-      ) : (
-        <p className="ifocus-quiet">
-          {VAULT_THREADS_LIVE
-            ? 'No notes mention this issue yet.'
-            : 'Vault links arrive with M3 (#19).'}
-        </p>
       )}
+      <p className="ifocus-quiet">
+        {state.status === 'loading'
+          ? 'Reading the Vault…'
+          : state.status === 'error'
+            ? `Couldn't read the Vault: ${state.error}`
+            : threadsFootnote(direct, ordered.length - direct, answer!.terms, answer!.cloudOnly)}
+      </p>
     </section>
   );
+}
+
+/** One quiet line under the threads: what was searched for, and what couldn't be seen. */
+function threadsFootnote(direct: number, keyword: number, terms: string[], cloudOnly: number) {
+  const parts = [
+    direct + keyword === 0 ? 'No notes mention this issue yet.' : null,
+    terms.length > 0
+      ? `Keywords: ${terms.join(', ')}${keyword === 0 ? ' (no other notes use them)' : ''}.`
+      : 'No word in the title is rare enough to search for.',
+    cloudOnly > 0
+      ? `${cloudOnly} of this project's notes are cloud-only, so only their titles were searched.`
+      : null,
+  ];
+  return parts.filter(Boolean).join(' ');
 }
