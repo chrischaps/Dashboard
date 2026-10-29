@@ -5,3 +5,6 @@ dist/
 *.db-*
 .env*
 .claude/worktrees/
+# The desktop shell's Rust build (#32), and the schemas tauri-build writes on each build.
+target/
+apps/desktop/src-tauri/gen/

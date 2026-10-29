@@ -1,0 +1,106 @@
+/* The splash, in the Glass tokens of apps/web/src/styles/tokens.css. */
+:root {
+  --ground: #03060b;
+  --ground-mid: #050a11;
+  --ground-glow: #0b1a26;
+  --signal: #5ce1ff;
+  --live: #b6ff5c;
+  --attention: #ff9f43;
+  --muted: #7f96ab;
+  color-scheme: dark;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: radial-gradient(
+    ellipse at 45% 30%,
+    var(--ground-glow) 0%,
+    var(--ground-mid) 55%,
+    var(--ground) 100%
+  );
+  color: var(--muted);
+  font-family: 'Segoe UI', sans-serif;
+  display: grid;
+  place-items: center;
+}
+
+.splash {
+  display: grid;
+  justify-items: center;
+  gap: 14px;
+}
+
+.beacon {
+  width: 120px;
+  height: 120px;
+}
+
+.arc {
+  fill: none;
+  stroke: var(--signal);
+  stroke-width: 7.5;
+  stroke-linecap: round;
+  animation: pulse 2.4s ease-in-out infinite;
+}
+
+.arc.outer {
+  opacity: 0.6;
+  animation-delay: 0.4s;
+}
+
+.dot {
+  fill: var(--live);
+  filter: drop-shadow(0 0 10px rgb(182 255 92 / 0.6));
+}
+
+h1 {
+  margin: 0;
+  color: var(--signal);
+  font-weight: 400;
+  font-size: 15px;
+  letter-spacing: 0.32em;
+}
+
+#status {
+  margin: 0;
+  font-family: 'Cascadia Code', Consolas, monospace;
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  max-width: 60ch;
+  text-align: center;
+}
+
+.failed .arc {
+  animation: none;
+  stroke: var(--muted);
+}
+
+.failed .dot {
+  fill: var(--attention);
+  filter: none;
+}
+
+.failed #status {
+  color: var(--attention);
+}
+
+@keyframes pulse {
+  0%,
+  100% {
+    stroke-opacity: 0.35;
+  }
+  50% {
+    stroke-opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .arc {
+    animation: none;
+  }
+}

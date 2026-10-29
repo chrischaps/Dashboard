@@ -18,6 +18,20 @@ pnpm start   # builds the UI, then signald serves it from apps/web/dist
 
 `pnpm lint`, `pnpm format:check`, `pnpm typecheck` and `pnpm test` are what CI runs.
 
+### The desktop shell
+
+`apps/desktop` (#32) is a Tauri shell: Signal in its own window, and a tray icon that shows how many agents are working (the dot turns lime) and how many things need you (an amber badge). Hover over the icon for both numbers. Closing the window hides it to the tray. The tray menu has **Launch at login**, which starts Signal hidden in the tray, and **Quit Signal**.
+
+The shell runs from this checkout. It attaches to a signald already answering on 4317, or starts one itself (`node --import tsx src/main.ts`, with no console window, logging to `~/.signal/desktop.log`) and stops that one again on Quit. It looks for the checkout in `$SIGNAL_REPO`, then `~/dev/Dashboard`. `SIGNAL_PORT` points it at another port. Needs Rust and the Windows SDK (for `signtool`).
+
+```bash
+pnpm install
+pnpm --filter @signal/desktop shell    # run it in dev
+pnpm --filter @signal/desktop bundle   # signed NSIS installer, in <target>/release/bundle/nsis
+```
+
+The build signs the exe, the installer and the uninstaller with `apps/desktop/scripts/sign.ps1`. With `SIGNAL_SIGN_THUMBPRINT` set to a code-signing certificate in `CurrentUser\My`, it uses that certificate. Without it, the script makes and uses a self-signed `CN=Signal (self-signed)` certificate: the files are signed and timestamped, but SmartScreen will still warn on other machines. `pnpm --filter @signal/desktop icons` redraws the app icons from the tray mark (`src-tauri/src/glyph.rs`).
+
 ### Claude usage on the Field
 
 The usage meter (#88) reads the `rate_limits` block Claude Code passes to its status line. On each machine, add one line to your status line script, after it reads its input:

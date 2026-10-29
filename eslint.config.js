@@ -43,6 +43,11 @@ export default tseslint.config(
     rules: reactHooks.configs.recommended.rules,
   },
   {
+    // The desktop shell's splash (#32), shown before the window goes to signald.
+    files: ['apps/desktop/ui/*.js'],
+    languageOptions: { globals: globals.browser },
+  },
+  {
     files: ['docs/spikes/*.mjs'],
     languageOptions: { globals: globals.node },
   },
