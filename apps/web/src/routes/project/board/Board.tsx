@@ -177,7 +177,7 @@ export function Board({ projectId }: { projectId: string }) {
             n={issue?.n ?? pr!.n}
             to={issue ? focus(issue.n) : prFocus(pr!.n)}
             title={issue?.title ?? pr!.title}
-            note={`✓ ${clock(closedAt)}${pr ? ` · ⤵ PR #${pr.n} merged` : ''}`}
+            note={`✓ ${clock(closedAt)}${!pr ? '' : issue ? ` · ⤵ PR #${pr.n} merged` : ' · ⤵ PR merged'}`}
           />
         ))}
       </Lane>

@@ -10,6 +10,8 @@ import './NeedsYou.css';
 
 /** Rows shown before "+N more", the lead included. */
 const SHOWN = 6;
+/** PR rows shown per list (ready, needs a fix) before "+N more". */
+const PULLS_SHOWN = 4;
 
 /**
  * Needs you (#12): every `needs-decision` issue across the repos, oldest first. The oldest gets
@@ -36,6 +38,15 @@ export function NeedsYou() {
     ...pulls.ready.map((p) => p.pr.projectId),
   ]).size;
   const shown = all ? rest : rest.slice(0, SHOWN - 1);
+  const ready = all ? pulls.ready : pulls.ready.slice(0, PULLS_SHOWN);
+  const fix = all ? pulls.fix : pulls.fix.slice(0, PULLS_SHOWN);
+  const hidden =
+    rest.length -
+    shown.length +
+    (pulls.ready.length - ready.length) +
+    (pulls.fix.length - fix.length);
+  const overflows =
+    rest.length > SHOWN - 1 || pulls.ready.length > PULLS_SHOWN || pulls.fix.length > PULLS_SHOWN;
   const waiting = decisions.length + pulls.ready.length;
 
   return (
@@ -49,9 +60,9 @@ export function NeedsYou() {
       tone={waiting ? 'attention' : 'signal'}
       className="needs"
       footer={
-        rest.length > SHOWN - 1 ? (
+        overflows ? (
           <Chip onClick={() => setAll((a) => !a)} pressed={all}>
-            {all ? 'show fewer' : `+${rest.length - shown.length} more`}
+            {all ? 'show fewer' : `+${hidden} more`}
           </Chip>
         ) : undefined
       }
@@ -80,8 +91,8 @@ export function NeedsYou() {
           )}
         </>
       )}
-      <PullList label="ready for review" pulls={pulls.ready} kind="ready" />
-      <PullList label="needs a fix" pulls={pulls.fix} kind="fix" />
+      <PullList label="ready for review" total={pulls.ready.length} pulls={ready} kind="ready" />
+      <PullList label="needs a fix" total={pulls.fix.length} pulls={fix} kind="fix" />
     </Pane>
   );
 }
@@ -89,10 +100,13 @@ export function NeedsYou() {
 /** Ready PRs, or the ones that need a fix: one line each, opening PR focus. */
 function PullList({
   label,
+  total,
   pulls,
   kind,
 }: {
   label: string;
+  /** How many there are; `pulls` may be the first few. */
+  total: number;
   pulls: ReviewPull[];
   kind: 'ready' | 'fix';
 }) {
@@ -101,7 +115,7 @@ function PullList({
   return (
     <section className="needs-pulls" data-kind={kind} aria-label={label}>
       <h3 className="label needs-pulls-head">
-        {kind === 'ready' ? '◆' : '✗'} {pulls.length} {label}
+        {kind === 'ready' ? '◆' : '✗'} {total} {label}
       </h3>
       <ol className="needs-list">
         {pulls.map(({ key, pr, projectName, days }) => (
