@@ -15,7 +15,10 @@ import { loadFiler, template } from '../requests/filer.js';
 import { Store } from '../store/store.js';
 import { Uploads } from '../uploads/uploads.js';
 
+/** The repo as `gh` spells it, which is how the skill writes `request.project`. */
 const ID = 'chrischaps/Dashboard';
+/** The project as Signal knows it: `repoId` lowercases. */
+const PROJECT = ID.toLowerCase();
 const filer = await loadFiler();
 const skill = (path: string) => new URL(`../../../../skills/request-work/${path}`, import.meta.url);
 
@@ -56,7 +59,7 @@ function setup(options: FakeOptions = {}, db = ':memory:') {
   store.publish({
     kind: 'project.upserted',
     project: {
-      id: ID,
+      id: PROJECT,
       name: 'Signal',
       path: 'C:/dev/Dashboard',
       remote: `https://github.com/${ID}.git`,
@@ -142,9 +145,9 @@ describe('POST /api/requests/file', () => {
     ]);
     expect(epic!.labels).toEqual(['epic', 'requested']);
 
-    // On the bus at once, without waiting for the GitHub collector.
+    // On the bus at once, without waiting for the GitHub collector, under Signal's own id.
     const issues = store.snapshot().issues;
-    expect([1, 2, 3, 4].map((n) => issues[`${ID}#${n}`]?.title)).toEqual(
+    expect([1, 2, 3, 4].map((n) => issues[`${PROJECT}#${n}`]?.title)).toEqual(
       [epic, a, b, c].map((i) => i!.title),
     );
     expect(store.snapshot().stream.some((s) => s.summary.startsWith('#4 Pinned projects'))).toBe(
