@@ -206,8 +206,9 @@ export const bundledWithoutGitHub = (log: string): boolean =>
 
 export const noGitHubWarning = (projectId: string): string =>
   `The Claude GitHub App isn't installed on ${projectId}, so the cloud got a copy of the ` +
-  "checkout with no remote: it can't push a branch or open a pull request. The prompt carries " +
-  'the issue text, but install the app (github.com/apps/claude) for the session to finish the job.';
+  "checkout with no remote: it can't claim the issue (a claim is a pushed branch), push its " +
+  'work or open a pull request. The prompt carries the issue text, but install the app ' +
+  '(github.com/apps/claude) for the session to finish the job.';
 
 export function bgArgs(
   p: Pick<Planned, 'name' | 'prompt' | 'worktree'>,
@@ -508,16 +509,33 @@ export function launcher(deps: LauncherDeps): Launcher {
   });
 
   /**
-   * Before a cloud launch: push the checkout's branch if it is ahead of its upstream, so the
-   * cloud starts from what's here. Never a force push and never a new remote branch.
+   * Before a cloud launch: level the checkout with its upstream, so the cloud starts from what
+   * GitHub has. Without the Claude GitHub App the cloud gets a bundle of this checkout, so one
+   * that's behind sends old code: Terrarium #29 went out without the claim rule merged two
+   * minutes earlier (2026-10-29). Ahead: push. Behind: fast-forward. Both: refuse. Never a
+   * force push, a new remote branch or a merge commit; offline or no upstream, launch as is.
    */
-  const pushFirst = async (project: Project): Promise<string | null> => {
-    const ahead = await spawn('git', ['rev-list', '--count', '@{upstream}..HEAD'], {
-      cwd: project.path,
-    });
-    if (ahead.exitCode !== 0 || Number(ahead.stdout.trim()) === 0) return null;
-    const push = await spawn('git', ['push'], { cwd: project.path });
-    return push.exitCode === 0 ? null : `git push failed: ${push.stderr.trim() || push.stdout}`;
+  const syncFirst = async (project: Project): Promise<string | null> => {
+    const git = (args: string[]) => spawn('git', args, { cwd: project.path });
+    const words = (r: RunResult) => r.stderr.trim() || r.stdout.trim();
+    if ((await git(['fetch', '--quiet'])).exitCode !== 0) return null;
+    const counts = await git(['rev-list', '--left-right', '--count', '@{upstream}...HEAD']);
+    if (counts.exitCode !== 0) return null;
+    const [behind = 0, ahead = 0] = counts.stdout.trim().split(/\s+/).map(Number);
+    if (behind > 0 && ahead > 0)
+      return (
+        `${project.path} has diverged from its upstream (${ahead} ahead, ${behind} behind), ` +
+        'so the cloud would start from neither. Pull or rebase, then launch again.'
+      );
+    if (behind > 0) {
+      const ff = await git(['merge', '--ff-only', '--quiet', '@{upstream}']);
+      return ff.exitCode === 0 ? null : `git merge --ff-only failed: ${words(ff)}`;
+    }
+    if (ahead > 0) {
+      const push = await git(['push']);
+      return push.exitCode === 0 ? null : `git push failed: ${words(push)}`;
+    }
+    return null;
   };
 
   /** Each issue's text, read here because the cloud may have no way to read it (#21 §6). */
@@ -551,7 +569,7 @@ export function launcher(deps: LauncherDeps): Launcher {
       const planned = plan(body, project, titles, skill, undefined, texts);
       const host = body.target === 'laptop' ? deps.laptop() : null;
       const tmp = deps.tmp ?? tmpdir();
-      const pushError = body.target === 'cloud' ? await pushFirst(project) : null;
+      const pushError = body.target === 'cloud' ? await syncFirst(project) : null;
 
       const one = async (p: Planned): Promise<LaunchOutcome> => {
         const run = runs.create({
