@@ -77,5 +77,16 @@ export function describe(e: SignalEvent): Description {
       if (e.removed.length > 0) parts.push(`${e.removed.length} removed`);
       return { projectId: null, ref: 'vault', summary: `Vault: ${parts.join(', ')}` };
     }
+    // Skills and runs (#24)
+    case 'skills.synced': {
+      const parts = [`${e.upserted.length} updated`];
+      if (e.removed.length > 0) parts.push(`${e.removed.length} removed`);
+      return { projectId: null, ref: 'skills', summary: `skills: ${parts.join(', ')}` };
+    }
+    case 'run.updated': {
+      const r = e.run;
+      const what = r.skillId ?? (r.issueN !== null ? `#${r.issueN}` : r.kind);
+      return { projectId: r.projectId, ref: r.id, summary: `${r.kind} ${what} · ${r.status}` };
+    }
   }
 }

@@ -1,9 +1,10 @@
 import type { ComponentType } from 'react';
+import { SkillDock } from '../../actions/skills/SkillDock';
 import { NeedsYou } from './NeedsYou';
 import { StreamPane } from './StreamPane';
 import { Traces } from './Traces';
 
-// The two places later M1 work plugs into the Field without touching its layout.
+// The places later work plugs into the Field without touching its layout.
 
 /**
  * Inside each project pane, between its heading and its last commit: a lime trace per
@@ -21,5 +22,11 @@ export function PaneTraces(props: { projectId: string }) {
  */
 export const FIELD_SIDE: { key: string; Pane: ComponentType }[] = [
   { key: 'needs-you', Pane: NeedsYou },
+  /** #24: the global skills dock; a click opens the launch slot (actions/seams.tsx). */
+  { key: 'skills', Pane: FieldSkills },
   { key: 'stream', Pane: StreamPane },
 ];
+
+function FieldSkills() {
+  return <SkillDock projectId={null} />;
+}

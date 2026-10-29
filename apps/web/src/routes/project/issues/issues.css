@@ -288,6 +288,9 @@ tr[data-status='closed'] .iss-status {
   border-color: var(--attention);
 }
 .iss-foot-next {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
   margin-left: auto;
 }
 .iss-foot kbd {

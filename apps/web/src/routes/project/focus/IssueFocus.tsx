@@ -134,7 +134,7 @@ export function IssueFocus({
                   onClick={() => a.run?.(target)}
                 >
                   <span>{a.label}</span>
-                  {!a.run && <span className="ifocus-soon">{a.pending}</span>}
+                  {a.pending && <span className="ifocus-soon">{a.pending}</span>}
                 </Button>
               ))}
               {href && (

@@ -6,7 +6,7 @@ import { Pane } from '../../ui/Pane';
 import { age, ciLabel } from '../field/model';
 import { projectHeader, tabCounts } from './model';
 import { ISSUE_PARAM, parseIssueParam, projectPath, type ProjectTabKey } from './route';
-import { IssueFocusSlot, PROJECT_TABS } from './seams';
+import { IssueFocusSlot, PROJECT_TABS, ProjectDockSlot } from './seams';
 
 /**
  * One project, pulled forward (DESIGN.md §4, mock-up `D-Project`): the header (name, branch,
@@ -131,33 +131,36 @@ export function ProjectShell({
         </button>
       </header>
 
-      <div
-        ref={tabs}
-        className="pshell-tabs"
-        role="tablist"
-        aria-label={`${head?.name ?? projectId} views`}
-        onKeyDown={onTabKey}
-      >
-        {PROJECT_TABS.map((t) => {
-          const selected = t.key === tab;
-          const count = counts[t.key];
-          return (
-            <button
-              key={t.key}
-              id={`pshell-tab-${t.key}`}
-              type="button"
-              role="tab"
-              className="pshell-tab"
-              aria-selected={selected}
-              aria-controls="pshell-panel"
-              tabIndex={selected ? 0 : -1}
-              onClick={() => go(t.key)}
-            >
-              {t.label}
-              {count !== undefined && <span className="pshell-tab-count">{count}</span>}
-            </button>
-          );
-        })}
+      <div className="pshell-tabbar">
+        <div
+          ref={tabs}
+          className="pshell-tabs"
+          role="tablist"
+          aria-label={`${head?.name ?? projectId} views`}
+          onKeyDown={onTabKey}
+        >
+          {PROJECT_TABS.map((t) => {
+            const selected = t.key === tab;
+            const count = counts[t.key];
+            return (
+              <button
+                key={t.key}
+                id={`pshell-tab-${t.key}`}
+                type="button"
+                role="tab"
+                className="pshell-tab"
+                aria-selected={selected}
+                aria-controls="pshell-panel"
+                tabIndex={selected ? 0 : -1}
+                onClick={() => go(t.key)}
+              >
+                {t.label}
+                {count !== undefined && <span className="pshell-tab-count">{count}</span>}
+              </button>
+            );
+          })}
+        </div>
+        {head && <ProjectDockSlot projectId={projectId} />}
       </div>
 
       <section

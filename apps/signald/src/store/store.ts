@@ -2,6 +2,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import Database from 'better-sqlite3';
 import {
+  RUN_WINDOW,
   STREAM_WINDOW,
   issueKey,
   type GitState,
@@ -10,7 +11,9 @@ import {
   type Note,
   type Patch,
   type Project,
+  type Run,
   type Session,
+  type Skill,
   type SignalEvent,
   type Snapshot,
   type StreamEntry,
@@ -95,6 +98,13 @@ export class Store {
         this.all('SELECT * FROM ci_run ORDER BY created_at DESC, id DESC').map(toCiRun),
         (r) => r.projectId,
       ),
+      skills: keyBy(this.all('SELECT * FROM skill').map(toSkill), (s) => s.id),
+      runs: keyBy(
+        this.stmt('SELECT * FROM run ORDER BY started_at DESC, id DESC LIMIT ?')
+          .all(RUN_WINDOW)
+          .map((row) => toRun(row as Row)),
+        (r) => r.id,
+      ),
       stream: this.stmt(
         'SELECT id, at, kind, project_id, ref, summary FROM event ORDER BY id DESC LIMIT ?',
       )
@@ -121,6 +131,12 @@ export class Store {
         entry: toStreamEntry(row as Row),
         event: JSON.parse((row as Row).payload as string) as SignalEvent,
       }));
+  }
+
+  /** One run row, for `actions/runs.ts` to update; null when there's no such run. */
+  run(id: string): Run | null {
+    const row = this.stmt('SELECT * FROM run WHERE id = ?').get(id) as Row | undefined;
+    return row ? toRun(row) : null;
   }
 
   close(): void {
@@ -265,6 +281,50 @@ export class Store {
           upsert.run(n.path, n.title, n.date, n.projectId, +n.cloudOnly, n.mtime);
         return;
       }
+      // Skills and runs (#24)
+      case 'skills.synced': {
+        const remove = this.stmt('DELETE FROM skill WHERE id = ?');
+        for (const id of e.removed) remove.run(id);
+        const upsert = this.stmt(
+          `INSERT OR REPLACE INTO skill (id, name, scope, project_id, path, description,
+             dashboard_json, problem) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        );
+        for (const k of e.upserted)
+          upsert.run(
+            k.id,
+            k.name,
+            k.source,
+            k.projectId,
+            k.path,
+            k.description,
+            k.dashboard ? json(k.dashboard) : null,
+            k.problem ?? null,
+          );
+        return;
+      }
+      case 'run.updated': {
+        const r = e.run;
+        this.stmt(
+          `INSERT OR REPLACE INTO run (id, kind, args_json, status, started_at, ended_at,
+             session_id, result_json, target, url, project_id, issue_n, skill_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).run(
+          r.id,
+          r.kind,
+          json(r.args),
+          r.status,
+          r.startedAt,
+          r.endedAt,
+          r.sessionId,
+          r.result === null || r.result === undefined ? null : json(r.result),
+          r.target,
+          r.url,
+          r.projectId,
+          r.issueN,
+          r.skillId,
+        );
+        return;
+      }
       // GitHub (#7)
       case 'ci.runs': {
         this.stmt('DELETE FROM ci_run WHERE project_id = ?').run(e.projectId);
@@ -407,6 +467,34 @@ const toGitState = (r: Row): GitState => ({
   dirtyCount: r.dirty_count as number,
   weekly: JSON.parse(str(r.weekly)) as number[],
   weeksFrom: str(r.weeks_from),
+});
+
+const toSkill = (r: Row): Skill => ({
+  id: str(r.id),
+  name: str(r.name),
+  source: r.scope as Skill['source'],
+  projectId: strOrNull(r.project_id),
+  path: str(r.path),
+  description: strOrNull(r.description),
+  dashboard: r.dashboard_json ? (JSON.parse(str(r.dashboard_json)) as Skill['dashboard']) : null,
+  // Absent when clean, as the registry sends it.
+  ...(r.problem ? { problem: str(r.problem) } : {}),
+});
+
+const toRun = (r: Row): Run => ({
+  id: str(r.id),
+  kind: r.kind as Run['kind'],
+  args: JSON.parse(str(r.args_json)) as string[],
+  status: r.status as Run['status'],
+  startedAt: str(r.started_at),
+  endedAt: strOrNull(r.ended_at),
+  sessionId: strOrNull(r.session_id),
+  result: r.result_json ? (JSON.parse(str(r.result_json)) as unknown) : null,
+  target: strOrNull(r.target) as Run['target'],
+  url: strOrNull(r.url),
+  projectId: strOrNull(r.project_id),
+  issueN: numOrNull(r.issue_n),
+  skillId: strOrNull(r.skill_id),
 });
 
 const toStreamEntry = (r: Row): StreamEntry => ({

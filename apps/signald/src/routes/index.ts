@@ -1,9 +1,15 @@
 import type { Hono, MiddlewareHandler } from 'hono';
+import type { Claude } from '../actions/claude.js';
+import type { Runs } from '../actions/runs.js';
 import type { Config } from '../config.js';
 import type { IssueDetails } from '../collectors/github/issue.js';
 import type { Store } from '../store/store.js';
 import type { VaultQuery } from '../vault/query.js';
 import { issueRoutes } from './issue.js';
+import { launchRoutes } from './launch.js';
+import { sessionRoutes } from './sessions.js';
+import { skillRunRoutes } from './skill-runs.js';
+import { skillRoutes } from './skills.js';
 import { threadRoutes } from './threads.js';
 import { vaultRoutes } from './vault.js';
 import { worktreeRoutes } from './worktrees.js';
@@ -29,6 +35,12 @@ export interface RouteDeps {
   sizes?: { requestSizes(projectId: string): number };
   /** The Vault index (#18), read-only. Always present; empty until the collector fills it. */
   vault: VaultQuery;
+  /**
+   * M4's actions (#24's seam): `claude` without a shell (`actions/claude.ts`) and the `run`
+   * rows (`actions/runs.ts`). Launch (#22), session control (#23) and skill runs (#26) use
+   * these rather than spawning or writing `run` themselves; tests swap `claude` for a fake.
+   */
+  actions: { claude: Claude; runs: Runs };
 }
 
 export type RouteModule = (api: Hono, deps: RouteDeps) => void;
@@ -42,4 +54,13 @@ export const ROUTES: RouteModule[] = [
   threadRoutes,
   /** #20 fills: GET /api/vault/note (one note's body, for the preview) and /api/vault/search. */
   vaultRoutes,
+  // --- M4 · Actions ---
+  /** #24: GET /api/skills/doc?id=, one skill's SKILL.md for the dock's peek. */
+  skillRoutes,
+  /** #22 fills: POST /api/launch, agents via `claude --bg`, one run per issue. */
+  launchRoutes,
+  /** #23 fills: POST /api/sessions/:id/{attach,stop,remove}. */
+  sessionRoutes,
+  /** #26 fills: POST /api/skills/run, a skill's JSON result into `run.result`. */
+  skillRunRoutes,
 ];

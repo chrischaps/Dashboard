@@ -8,6 +8,7 @@ import type {
   StreamEntry,
   Worktree,
 } from './model.ts';
+import type { Run, Skill } from './actions.ts';
 
 /**
  * Everything a collector can tell the store (DESIGN.md §10). Each one is applied to SQLite,
@@ -35,7 +36,11 @@ export type SignalEvent =
   // gone cloud-only) and notes that are gone, in one batch. A first index of the whole Vault
   // lands as one of these too, so the Stream isn't flooded; `note.added` is for notes that
   // appear while signald is watching.
-  | { kind: 'notes.synced'; upserted: Note[]; removed: string[] };
+  | { kind: 'notes.synced'; upserted: Note[]; removed: string[] }
+  // Skills (#24): the registry's changes in one batch, like notes.synced (not in the Stream).
+  | { kind: 'skills.synced'; upserted: Skill[]; removed: string[] }
+  // Runs (#24's seam, apps/signald/src/actions/runs.ts): a run row, whole, each time it moves.
+  | { kind: 'run.updated'; run: Run };
 
 export type SignalEventKind = SignalEvent['kind'];
 
@@ -57,6 +62,10 @@ export interface Snapshot {
   git: Record<string, GitState>;
   /** Each project's latest CI runs, newest first, keyed by project id (#7). */
   ci: Record<string, CiRun[]>;
+  /** Every skill the registry found, keyed by `Skill.id` (#24). */
+  skills: Record<string, Skill>;
+  /** The newest `RUN_WINDOW` runs, keyed by `Run.id` (#24). */
+  runs: Record<string, Run>;
   /** The most recent Stream rows, newest first. */
   stream: StreamEntry[];
 }

@@ -1,0 +1,139 @@
+// --- M4: skills and runs (#24) ------------------------------------------------------------
+//
+// What the skills registry knows (DESIGN.md §8) and the `run` rows every M4 action writes.
+// Skills ride the snapshot (`state.skills`), kept fresh by `skills.synced`; runs ride it too
+// (`state.runs`, the newest RUN_WINDOW), kept fresh by `run.updated`.
+
+/** Where a SKILL.md was found. */
+export type SkillSource =
+  /** `~/.claude/skills/<name>/SKILL.md`: everywhere. */
+  | 'global'
+  /** `<project>/.claude/skills/<name>/SKILL.md`: that project only. */
+  | 'repo'
+  /** `skills/<name>/SKILL.md` inside an enabled plugin: everywhere, named `plugin:name`. */
+  | 'plugin';
+
+/** Where a skill with a `dashboard:` block asks to be offered. */
+export type SkillScope = 'global' | 'project' | 'issue';
+
+/** One typed input, rendered as a field of the launch form (#22). */
+export interface SkillInput {
+  name: string;
+  label: string;
+  type: 'string' | 'number' | 'boolean' | 'issue' | 'choice';
+  required: boolean;
+  default?: string | number | boolean;
+  /** For `choice`. */
+  options?: string[];
+}
+
+/**
+ * A skill's `dashboard:` frontmatter block (DESIGN.md §8), checked and filled with defaults.
+ * Skills without one still appear in the docks and the command bar, and run as plain sessions.
+ */
+export interface SkillDashboard {
+  label: string;
+  scope: SkillScope;
+  /** A short generic word (`broom`); the dock maps it to a glyph. */
+  icon: string | null;
+  inputs: SkillInput[];
+  /** `json`: the skill prints one JSON object matching `schema`, and #26 renders it. */
+  result: 'json' | 'session';
+  /** The schema file, resolved to an absolute path; null when none is given or found. */
+  schema: string | null;
+}
+
+export interface Skill {
+  /** `global:sweep`, `repo:<projectId>:next-issue`, `plugin:<plugin>:<skill>`. */
+  id: string;
+  /** What follows the slash: `sweep`, `next-issue`, `engineering:debug`. */
+  name: string;
+  source: SkillSource;
+  /** A repo skill's project; null otherwise. */
+  projectId: string | null;
+  /** The SKILL.md, absolute, with `/`. */
+  path: string;
+  description: string | null;
+  /** Null when the skill has no `dashboard:` block. */
+  dashboard: SkillDashboard | null;
+  /** What was wrong with its frontmatter, if anything; the skill is still listed. */
+  problem?: string;
+}
+
+/** What the slash command looks like: `/sweep`, `/engineering:debug`. */
+export const skillCommand = (skill: Pick<Skill, 'name'>): string => `/${skill.name}`;
+
+/** The label a button shows: the dashboard label, else the name. */
+export const skillLabel = (skill: Skill): string => skill.dashboard?.label ?? skill.name;
+
+/**
+ * The skills a dock offers, buttons with a `dashboard:` block first, then by label.
+ *   Field (`projectId` null): global and plugin skills, except those scoped to a project or
+ *     an issue, which need one to act on.
+ *   A project: global and plugin skills, plus that project's own repo skills.
+ * A repo skill never leaves its project.
+ */
+export function dockedSkills(skills: Record<string, Skill>, projectId: string | null): Skill[] {
+  return Object.values(skills)
+    .filter((s) => {
+      if (s.source === 'repo') return projectId !== null && s.projectId === projectId;
+      if (projectId === null) return !s.dashboard || s.dashboard.scope === 'global';
+      return true;
+    })
+    .sort(
+      (a, b) =>
+        Number(!a.dashboard) - Number(!b.dashboard) ||
+        Number(a.source === 'plugin') - Number(b.source === 'plugin') ||
+        skillLabel(a).localeCompare(skillLabel(b)),
+    );
+}
+
+// --- Runs --------------------------------------------------------------------------------
+
+/** DESIGN.md §7: an agent launch, a skill run, or a one-shot action (attach, stop, rm). */
+export type RunKind = 'agent' | 'skill' | 'action';
+
+export type RunStatus = 'queued' | 'running' | 'done' | 'failed' | 'stopped';
+
+/** Where a run's session works (#21 measures each; #22 offers them). */
+export type RunTarget = 'worktree' | 'checkout' | 'laptop' | 'cloud';
+
+export interface Run {
+  id: string;
+  kind: RunKind;
+  /** The argv it was started with, minus the binary, as stored in `args_json`. */
+  args: string[];
+  status: RunStatus;
+  startedAt: string;
+  endedAt: string | null;
+  /** The Claude session it started, once known. */
+  sessionId: string | null;
+  /** A skill run's parsed JSON result (#26 renders it); a failed run's `{ error }`. */
+  result: unknown;
+  // Migration 6 (#24)
+  target: RunTarget | null;
+  /** A cloud session's page, a PR: something to open. */
+  url: string | null;
+  projectId: string | null;
+  issueN: number | null;
+  /** `Skill.id`, for a skill run or an agent launched with a skill. */
+  skillId: string | null;
+}
+
+/** How many runs the snapshot carries and the UI keeps, newest first. */
+export const RUN_WINDOW = 100;
+
+export const isRunLive = (run: Pick<Run, 'status'>): boolean =>
+  run.status === 'queued' || run.status === 'running';
+
+// --- The dock's peek ---------------------------------------------------------------------
+
+/** One skill and its SKILL.md after the frontmatter, from `GET /api/skills/doc?id=`. */
+export interface SkillDoc {
+  skill: Skill;
+  /** Markdown, exactly as written; render it, never inject it. */
+  body: string;
+}
+
+/** Where the UI asks for a `SkillDoc` (token required). */
+export const skillDocPath = (id: string): string => `/api/skills/doc?id=${encodeURIComponent(id)}`;

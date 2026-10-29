@@ -6,6 +6,7 @@ import { gitCollector } from './collectors/git.js';
 import { githubCollector } from './collectors/github.js';
 import { registryCollector } from './collectors/registry.js';
 import { sessionsCollector } from './collectors/sessions.js';
+import { skillsCollector } from './collectors/skills.js';
 import { vaultCollector } from './collectors/vault.js';
 import { worktreesCollector } from './collectors/worktrees.js';
 import { startCollectors, type Collector } from './collectors/collector.js';
@@ -43,6 +44,7 @@ const collectors: Collector[] = config.fake
         sharedConfigPath: config.sharedConfigPath,
         index: vaultIndex,
       }),
+      skillsCollector(),
     ];
 const stopCollectors = await startCollectors(store, collectors);
 

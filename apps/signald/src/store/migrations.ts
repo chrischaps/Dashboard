@@ -181,6 +181,26 @@ export const MIGRATIONS: readonly string[] = [
   CREATE INDEX note_project ON note (project_id);
   CREATE INDEX note_link_ref ON note_link (target, ref);
   `,
+
+  // Migration 6 (#24, M4's seams). What a run needs beyond §7: where its session works, a page
+  // to open, and what it acts on, so the UI can hang a run on its project, its issue and its
+  // skill. `actions/runs.ts` writes these; #22 (launch) and #26 (skill runs) fill them.
+  //   target   worktree | checkout | laptop | cloud (#21 measured each)
+  //   url      a cloud session's page, a PR
+  //   skill_id Skill.id, for a skill run or an agent launched with a skill
+  // And the skill registry's one extra: what was wrong with a SKILL.md's frontmatter.
+  /* 6 */ `
+  ALTER TABLE run ADD COLUMN target TEXT
+    CHECK (target IS NULL OR target IN ('worktree', 'checkout', 'laptop', 'cloud'));
+  ALTER TABLE run ADD COLUMN url TEXT;
+  ALTER TABLE run ADD COLUMN project_id TEXT;
+  ALTER TABLE run ADD COLUMN issue_n INTEGER;
+  ALTER TABLE run ADD COLUMN skill_id TEXT;
+  CREATE INDEX run_started ON run (started_at);
+  CREATE INDEX run_project ON run (project_id, issue_n);
+
+  ALTER TABLE skill ADD COLUMN problem TEXT;
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

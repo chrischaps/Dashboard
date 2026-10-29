@@ -148,12 +148,19 @@
 }
 
 /* Tabs: Oxanium caps, the open one underlined in signal. 44 px tall for touch. */
+.pshell-tabbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 22px;
+  margin-bottom: 14px;
+  border-bottom: 1px solid var(--edge-faint);
+}
+
 .pshell-tabs {
   display: flex;
   flex-wrap: wrap;
   gap: 22px;
-  margin-bottom: 14px;
-  border-bottom: 1px solid var(--edge-faint);
 }
 
 .pshell-tab {

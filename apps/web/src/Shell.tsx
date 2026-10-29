@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { Link, Outlet } from 'react-router';
+import { LaunchSlot } from './actions/seams';
 import { connectEvents } from './store/connect';
 
 export function Shell() {
@@ -16,6 +17,8 @@ export function Shell() {
       <main className="shell-main">
         <Outlet />
       </main>
+      {/* M4 (#24): the launch form over everything, while a request is open (#22 fills it). */}
+      <LaunchSlot />
     </div>
   );
 }
