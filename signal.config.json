@@ -18,7 +18,8 @@
     "chrischaps/windowsill": { "vaultPrefixes": ["Windowsill "] },
     "chrischaps/dashboard": {
       "name": "Signal",
-      "vaultPrefixes": ["Signal ", "Dashboard ", "Sweep "]
+      "vaultPrefixes": ["Signal ", "Dashboard ", "Sweep "],
+      "retireAfterMinutes": 60
     },
     "chrischaps/chaps-dev": { "name": "chaps.dev", "vaultPrefixes": ["chaps.dev"] }
   }

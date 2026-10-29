@@ -30,6 +30,7 @@ export function Board({ projectId }: { projectId: string }) {
   const focus = (n: number) => projectPath(projectId, 'board', { issue: n });
   const waiting = lanes.working.filter((c) => c.session.status === 'waiting').length;
   const stale = lanes.claimed.filter((c) => c.stale).length;
+  const lingering = lanes.landed.reduce((sum, c) => sum + c.lingering.length, 0);
 
   const sessionCard = ({ session, issue, unclaimed }: WorkingCard) => (
     <Card
@@ -168,17 +169,34 @@ export function Board({ projectId }: { projectId: string }) {
         title="landed today"
         tone="landed"
         count={lanes.landed.length}
-        meta="closed or merged since midnight"
+        meta={lingering ? `${lingering} still open` : 'closed or merged since midnight'}
         empty="nothing landed yet today"
       >
-        {lanes.landed.map(({ issue, pr, closedAt }) => (
+        {lanes.landed.map(({ issue, pr, closedAt, earlier, lingering }) => (
           <Card
             key={issue ? `i${issue.n}` : `p${pr!.n}`}
             tone="landed"
             n={issue?.n ?? pr!.n}
             to={issue ? focus(issue.n) : prFocus(pr!.n)}
             title={issue?.title ?? pr!.title}
-            note={`✓ ${clock(closedAt)}${!pr ? '' : issue ? ` · ⤵ PR #${pr.n} merged` : ' · ⤵ PR merged'}`}
+            note={
+              <>
+                ✓ {earlier ? day(closedAt) : clock(closedAt)}
+                {pr && (issue ? ` · ⤵ PR #${pr.n} merged` : ' · ⤵ PR merged')}
+                {lingering.length > 0 && (
+                  <span className="board-lingering">
+                    {' '}
+                    · ○ {lingering.length === 1 ? 'session' : `${lingering.length} sessions`} still
+                    open · {gb(lingering.reduce((sum, s) => sum + s.rssBytes, 0))}
+                  </span>
+                )}
+              </>
+            }
+            hint={
+              lingering.length > 0
+                ? `Done, but still open: ${lingering.map((s) => s.name).join(', ')}`
+                : undefined
+            }
           />
         ))}
       </Lane>
@@ -309,6 +327,16 @@ function ago(ms: number): string {
   const h = Math.floor(m / 60);
   return h < 24 ? `${h}h` : `${Math.floor(h / 24)}d`;
 }
+
+/** "Oct 28": the day an earlier landing closed. */
+const day = (iso: string) =>
+  new Date(iso).toLocaleDateString([], { month: 'short', day: 'numeric' });
+
+/** "1.2 GB", "640 MB": what a lingering session holds. */
+const gb = (bytes: number) =>
+  bytes >= 1024 ** 3
+    ? `${(bytes / 1024 ** 3).toFixed(1)} GB`
+    : `${Math.round(bytes / 1024 ** 2)} MB`;
 
 /** Local time of day, 24-hour: "14:05". */
 const clock = (iso: string) =>

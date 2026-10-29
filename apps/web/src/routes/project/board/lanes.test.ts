@@ -62,6 +62,9 @@ function fixture() {
   run(session('other', { projectId: 'a/soba', issueN: 302 }));
   run(session('rogue', { issueN: 580, startedAt: at(0.5) })); // working with no claim
   run(session('lost', { issueN: 999, startedAt: at(0.25) })); // an issue the snapshot doesn't know
+  run(session('finished', { status: 'idle', issueN: 545 })); // its issue landed today
+  run(session('lingers', { status: 'idle', issueN: 400 })); // its issue landed yesterday
+  run(session('wrapping', { issueN: 436 })); // still working on a closed issue
 
   put(
     issue('a/capitol', 467, { title: 'station packing', claimedBy: 'MSI-0-0', claimedAt: at(1) }),
@@ -89,12 +92,18 @@ describe('board', () => {
   const b = board(fixture(), 'a/capitol', NOW);
 
   it('works: sessions in flight here, working before waiting', () => {
-    expect(b.working.map((c) => c.session.sessionId)).toEqual(['busy', 'rogue', 'lost', 'asks']);
+    expect(b.working.map((c) => c.session.sessionId)).toEqual([
+      'busy',
+      'wrapping',
+      'rogue',
+      'lost',
+      'asks',
+    ]);
     expect(b.working[0]!.issue?.title).toBe('station packing');
-    expect(b.working[3]!.issue).toBeNull();
+    expect(b.working[4]!.issue).toBeNull();
   });
 
-  it('idles apart from the working', () => {
+  it('idles apart from the working, except on an issue that has closed', () => {
     expect(b.idle.map((c) => c.session.sessionId)).toEqual(['idle']);
   });
 
@@ -111,7 +120,15 @@ describe('board', () => {
   });
 
   it('lands: closed since local midnight, newest first', () => {
-    expect(b.landed.map((c) => c.issue?.n)).toEqual([436, 545]);
+    expect(b.landed.map((c) => c.issue?.n)).toEqual([436, 545, 400]);
+    expect(b.landed.map((c) => c.earlier)).toEqual([false, false, true]);
+  });
+
+  it('puts an idle session on a closed issue on its Landed card, and keeps a busy one working', () => {
+    const on = (n: number) => b.landed.find((c) => c.issue?.n === n)!.lingering;
+    expect(on(545).map((s) => s.sessionId)).toEqual(['finished']);
+    expect(on(400).map((s) => s.sessionId)).toEqual(['lingers']); // yesterday's, while it lingers
+    expect(on(436)).toEqual([]);
   });
 
   it('decides with the Needs you selector, narrowed to this project', () => {
@@ -202,6 +219,7 @@ describe('board: Review and merged PRs (#78)', () => {
       [436, 610, at(13.5)],
       [467, 611, at(11)],
       [545, null, at(9)],
+      [400, null, at(-0.5)], // yesterday's, here while a session on it lingers
     ]);
   });
 });

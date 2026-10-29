@@ -8,11 +8,12 @@ import { pullStatus, STATUS_ORDER as PULL_ORDER, type PullStatus } from '../../f
  * in six lanes. Pure, so the lanes can be checked against the CLI and GitHub at one moment.
  *
  * - Working: this project's sessions working or waiting on you (#9), busiest first.
- * - Idle: its idle sessions.
+ * - Idle: live sessions sitting still, except those whose issue has closed: their work landed.
  * - Claimed: `claim/*` branches (#8) no live session here is on, stale past 24 hours.
  * - Review: open PRs (#77, #78), ready first, then needs a fix, running, drafts; oldest first.
- * - Landed today: issues closed and PRs merged since local midnight, newest first. A merged PR
- *   rides on its issue's card when the issue closed today too.
+ * - Landed today: issues closed and PRs merged since local midnight, newest first, with any
+ *   idle session still open on one; an earlier landing shows too while such a session lingers.
+ *   A merged PR rides on its issue's card when the issue landed too.
  * - Decide: Needs you (#12) narrowed to this project, oldest first.
  */
 export interface Board {
@@ -56,6 +57,10 @@ export interface LandedCard {
   pr: PullRequest | null;
   /** When it closed or merged, whichever is later. */
   closedAt: string;
+  /** Closed before local midnight: here only because a session on it is still open. */
+  earlier: boolean;
+  /** Idle sessions still open on it. Its work is done; they hold RAM until they're closed. */
+  lingering: Session[];
 }
 
 /** Sessions that still count: a finished or failed one has left the Board. */
@@ -98,7 +103,12 @@ export function board(state: Snapshot, projectId: string, now = Date.now()): Boa
         a.session.sessionId.localeCompare(b.session.sessionId),
     );
   const working = cards.filter((c) => c.session.status !== 'idle');
-  const idle = cards.filter((c) => c.session.status === 'idle');
+  // An idle session on a closed issue has nothing left to do: it shows on its Landed card.
+  const landedOn = (c: WorkingCard) => c.session.status === 'idle' && c.issue?.state === 'closed';
+  const idle = cards.filter((c) => c.session.status === 'idle' && !landedOn(c));
+  const lingering = new Map<number, Session[]>();
+  for (const c of cards.filter(landedOn))
+    lingering.set(c.issue!.n, [...(lingering.get(c.issue!.n) ?? []), c.session]);
 
   // A claim a live session here is on already shows on that session's card.
   const onHand = new Set(sessions.map((s) => s.issueN));
@@ -136,15 +146,32 @@ export function board(state: Snapshot, projectId: string, now = Date.now()): Boa
   const today = (iso: string | null | undefined): iso is string =>
     !!iso && Date.parse(iso) >= midnight;
   const landed: LandedCard[] = issues
-    .filter((i) => i.state === 'closed' && today(i.closedAt))
-    .map((issue) => ({ issue, pr: null, closedAt: issue.closedAt! }));
+    .filter(
+      (i): i is Issue & { closedAt: string } =>
+        i.state === 'closed' && !!i.closedAt && (today(i.closedAt) || lingering.has(i.n)),
+    )
+    .map((issue) => ({
+      issue,
+      pr: null,
+      closedAt: issue.closedAt,
+      earlier: !today(issue.closedAt),
+      lingering: lingering.get(issue.n) ?? [],
+    }));
   for (const pr of pulls) {
     if (pr.state !== 'merged' || !today(pr.mergedAt)) continue;
     const card = landed.find((c) => c.issue && !c.pr && c.issue.n === pr.issueN);
     if (card) {
       card.pr = pr;
       if (pr.mergedAt > card.closedAt) card.closedAt = pr.mergedAt;
-    } else landed.push({ issue: issueOf(pr.issueN), pr, closedAt: pr.mergedAt });
+      card.earlier = false;
+    } else
+      landed.push({
+        issue: issueOf(pr.issueN),
+        pr,
+        closedAt: pr.mergedAt,
+        earlier: false,
+        lingering: [],
+      });
   }
   landed.sort(
     (a, b) =>

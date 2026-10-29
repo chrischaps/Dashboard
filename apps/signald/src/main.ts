@@ -1,4 +1,8 @@
 import { serve } from '@hono/node-server';
+import { basename } from 'node:path';
+import { claudeCli } from './actions/claude.js';
+import { retirer } from './actions/retire.js';
+import { runsOf } from './actions/runs.js';
 import { createApp } from './app.js';
 import { claimsCollector } from './collectors/claims.js';
 import { fakeCollector } from './collectors/fake.js';
@@ -26,7 +30,8 @@ const worktrees = worktreesCollector();
 // The Vault (#18): the collector writes the index, the routes read it.
 const vaultIndex = new VaultIndex(store.db);
 // #19's threads are worked out per request (vault/threads.ts says why), so no deriver.
-const { hydrateVault } = loadRegistryConfig(config.home, config.sharedConfigPath).config;
+const registryConfig = loadRegistryConfig(config.home, config.sharedConfigPath).config;
+const { hydrateVault } = registryConfig;
 const vault = vaultQuery(store.db, { hydrate: hydrateVault });
 const app = createApp(config, { store, sizes: worktrees, vault });
 
@@ -45,7 +50,24 @@ const collectors: Collector[] = config.fake
         index: vaultIndex,
       }),
       skillsCollector(),
+      // Opt-in per project, read at startup like hydrateVault.
+      retirer({
+        after: (projectId) => retireAfter(projectId),
+        claude: claudeCli(),
+        runs: runsOf(store),
+      }),
     ];
+/** A project's `retireAfterMinutes`, keyed in the config by its id or folder as `scan` does. */
+function retireAfter(projectId: string): number | null {
+  const project = store.snapshot().projects[projectId];
+  const labels = [projectId, project && basename(project.path)].map((l) => l?.toLowerCase());
+  let minutes: number | null = null;
+  for (const [repo, value] of Object.entries(registryConfig.projects))
+    if (labels.includes(repo.toLowerCase()) && value.retireAfterMinutes != null)
+      minutes = value.retireAfterMinutes;
+  return minutes;
+}
+
 const stopCollectors = await startCollectors(store, collectors);
 
 const server = serve(
