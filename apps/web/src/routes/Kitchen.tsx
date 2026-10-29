@@ -5,6 +5,7 @@ import { Pane } from '../ui/Pane';
 import { Button, Chip, Sparkline, Trace } from '../ui/primitives';
 import { fitActivity } from './field/fit';
 import { TracesView } from './field/Traces';
+import { ProjectMeta } from './field/ProjectPane';
 import './Kitchen.css';
 import './Field.css';
 
@@ -62,6 +63,10 @@ const BUSY_CLAIMS = [27, 28, 68, 102, 103, 104, 120, 130].map((n): Issue => ({
 }));
 const BUSY = { traces: BUSY_TRACES, idle: 11, claims: BUSY_CLAIMS };
 const BUSY_SUBJECT = 'Filing finds images named by bare hash, and the panel sees its filing run';
+
+// #141: everything the meta line can hold at once, as on WINDOWSILL: a long branch, CI, a
+// PR waiting for review and sources forty minutes behind.
+const CROWD_STALE = { kind: 'stale', ageMs: 40 * 60_000, source: 'github' } as const;
 
 const SKILLS = ['next-issue', 'code-review', 'simplify', 'security-review', 'standup'];
 
@@ -324,6 +329,41 @@ export function Kitchen() {
                   />
                 )}
               </Pane>
+              <figcaption className="label">{size}</figcaption>
+            </figure>
+          ))}
+        </div>
+      </section>
+
+      <section className="kitchen-section" aria-labelledby="k-crowd">
+        <h2 id="k-crowd" className="kitchen-h2">
+          Crowded meta{' '}
+          <span className="label">
+            branch · ci · age · ⤴ review · stale — the line gives way, never under the count
+          </span>
+        </h2>
+        <div className="kitchen-row">
+          {PANE_SIZES.map((size) => (
+            <figure key={size} className="kitchen-figure" data-crowd={size}>
+              <Pane
+                onClick={press(`Crowded ${size}`)}
+                title="Windowsill"
+                meta={
+                  <ProjectMeta
+                    branch={size === 'xs' || size === 's' ? null : 'issue-141-meta-line'}
+                    ci={size === 'xs' ? null : { text: 'ci ✓', tone: 'live' }}
+                    when="10 days"
+                    review={1}
+                    view={CROWD_STALE}
+                    size={size}
+                    open={size === 'xs' ? undefined : 10}
+                  />
+                }
+                count={size === 'xs' ? undefined : 10}
+                size={size}
+                className="field-pane"
+                footer={size === 'xs' ? undefined : <Sparkline values={WEEKS.steady} />}
+              />
               <figcaption className="label">{size}</figcaption>
             </figure>
           ))}
