@@ -60,6 +60,8 @@ export interface PrActionResult {
   headMoved: boolean;
   /** What to show: gh's stdout when it worked, else its stderr. */
   message: string;
+  /** gh's own words (stderr, else stdout), clipped: kept on the run for the record. */
+  output: string;
   exitCode: number;
   /** Each gh call, as run (the binary left out). */
   argv: string[][];

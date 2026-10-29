@@ -77,6 +77,9 @@ export function PrActions({
   const [outcome, setOutcome] = useState<Outcome>(null);
   const [note, setNote] = useState('');
   const [why, setWhy] = useState('');
+  // The head the confirmation opened on. PR focus follows pushes, so the diff can change under an
+  // open confirmation; the merge stays pinned to this, and a newer head closes the step.
+  const [pinned, setPinned] = useState<string | null>(null);
   const box = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -112,6 +115,14 @@ export function PrActions({
   };
 
   const mergeOff = !detail || block !== null || busy !== null;
+  const moved = step === 'merge' && detail !== null && pinned !== null && detail.headSha !== pinned;
+  const shown: Outcome = moved
+    ? {
+        tone: 'refused',
+        text: 'A commit was pushed while this was open, so the step closed. Read the new head, then approve it.',
+        was: pinned,
+      }
+    : outcome;
   const mergeTitle = !detail ? 'Reading the PR…' : (block?.why ?? undefined);
 
   return (
@@ -124,9 +135,12 @@ export function PrActions({
             aria-disabled={mergeOff || undefined}
             aria-expanded={step === 'merge'}
             title={mergeTitle}
-            onClick={() =>
-              !mergeOff && (setOutcome(null), setStep(step === 'merge' ? null : 'merge'))
-            }
+            onClick={() => {
+              if (mergeOff) return;
+              setOutcome(null);
+              setPinned(detail.headSha);
+              setStep(step === 'merge' && !moved ? null : 'merge');
+            }}
           >
             <span>{busy === 'merge' ? 'merging…' : asksFirst('Approve & merge')}</span>
             {detail && !block && policy && (
@@ -169,7 +183,7 @@ export function PrActions({
         </Button>
       )}
 
-      {step === 'merge' && detail && policy && (
+      {step === 'merge' && !moved && pinned && detail && policy && (
         <div
           className="prconfirm"
           role="alertdialog"
@@ -186,8 +200,8 @@ export function PrActions({
             <dt>into</dt>
             <dd className="prfocus-mono">{detail.baseRef}</dd>
             <dt>commit</dt>
-            <dd className="prfocus-mono" title={detail.headSha}>
-              {detail.headSha.slice(0, 12)}, as shown. A later push is refused.
+            <dd className="prfocus-mono" title={pinned}>
+              {pinned.slice(0, 12)}, as shown. A later push is refused.
             </dd>
             <dt>closes</dt>
             <dd>
@@ -222,7 +236,7 @@ export function PrActions({
             <Button
               data-go
               variant="primary"
-              onClick={() => void go('merge', { headSha: detail.headSha, body: note })}
+              onClick={() => void go('merge', { headSha: pinned, body: note })}
             >
               {METHOD_LABEL[policy.method]}
             </Button>
@@ -233,8 +247,8 @@ export function PrActions({
         </div>
       )}
 
-      {outcome && !step && <OutcomeLine outcome={outcome} now={detail?.headSha ?? null} />}
-      {!outcome && held && (
+      {shown && (!step || moved) && <OutcomeLine outcome={shown} now={detail?.headSha ?? null} />}
+      {!shown && held && (
         <p className="prmerge-held" role="status">
           <span className="label">merged, claim still held</span>
           <span>

@@ -15,7 +15,7 @@ import { createApp } from '../app.js';
 import { loadConfig } from '../config.js';
 import { run, type RunResult } from '../run.js';
 import { Store } from '../store/store.js';
-import { ghArgs, headMovedIn } from './pr-actions.js';
+import { ghArgs, headArgs, headMovedIn } from './pr-actions.js';
 
 const ID = 'chrischaps/Dashboard';
 const SHA = '1d51c4e8ce2f0518b6d84587ed3aa57ff8017e91';
@@ -249,14 +249,14 @@ describe('POST /api/pull/:owner/:repo/:n/:verb', () => {
     expect(forgotten).toEqual([90]);
   });
 
-  it('posts the approval note first, through stdin, then merges', async () => {
-    const { post, calls } = setup();
+  it('checks the head, posts the approval note through stdin, then merges', async () => {
+    const { post, calls } = setup((args) => (args[1] === 'view' ? ok(`${SHA}\n`) : ok()));
     const note = 'Approved in Signal: read the diff and the page.\n--admin';
-    const body = (await (
-      await post('merge', { headSha: SHA, body: note })
-    ).json()) as PrActionResponse;
+    const res = await post('merge', { headSha: SHA, body: note });
+    const body = (await res.json()) as PrActionResponse;
     expect(body.noted).toBe(true);
     expect(calls).toEqual([
+      { args: headArgs(ID, 90), input: undefined },
       { args: ['pr', 'comment', '90', '--repo', ID, '--body-file', '-'], input: note },
       {
         args: ['pr', 'merge', '90', '--repo', ID, '--squash', '--match-head-commit', SHA],
@@ -265,13 +265,26 @@ describe('POST /api/pull/:owner/:repo/:n/:verb', () => {
     ]);
   });
 
+  it('posts no approval for a head that has moved since the pane read it', async () => {
+    const moved = 'b'.repeat(40);
+    const { post, calls } = setup((args) => (args[1] === 'view' ? ok(moved) : ok()));
+    const res = await post('merge', { headSha: SHA, body: 'lgtm' });
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as PrActionResponse).noted).toBe(false);
+    expect(calls.map((c) => c.args[1])).toEqual(['view']);
+  });
+
   it("doesn't merge when the note couldn't be posted", async () => {
     const { post, calls } = setup((args) =>
-      args[1] === 'comment' ? { stdout: '', stderr: 'HTTP 502', exitCode: 1 } : ok(),
+      args[1] === 'comment'
+        ? { stdout: '', stderr: 'HTTP 502', exitCode: 1 }
+        : args[1] === 'view'
+          ? ok(SHA)
+          : ok(),
     );
     const res = await post('merge', { headSha: SHA, body: 'lgtm' });
     expect(res.status).toBe(502);
-    expect(calls.map((c) => c.args[1])).toEqual(['comment']);
+    expect(calls.map((c) => c.args[1])).toEqual(['view', 'comment']);
   });
 
   it('answers 409 when GitHub refuses because the head moved, and drops the cache', async () => {

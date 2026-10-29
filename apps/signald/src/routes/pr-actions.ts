@@ -84,8 +84,15 @@ async function act(c: Context, verb: PrVerb, deps: RouteDeps) {
   let out: RunResult;
   if (verb === 'merge' && note) {
     // The approval goes on the record first; a failed note stops the merge rather than lose it.
-    out = await gh(ghArgs('comment', projectId, n, { policy }), note);
-    noted = out.exitCode === 0;
+    // An approval of a head that has since moved mustn't post, so the head is checked first.
+    out = await gh(headArgs(projectId, n));
+    const head = out.exitCode === 0 ? out.stdout.trim() : null;
+    if (head && head !== body.headSha)
+      out = { stdout: '', stderr: `Head branch was modified: now ${head}`, exitCode: 1 };
+    else {
+      out = await gh(ghArgs('comment', projectId, n, { policy }), note);
+      noted = out.exitCode === 0;
+    }
   } else out = { stdout: '', stderr: '', exitCode: 0 };
   if (out.exitCode === 0)
     out = await gh(
@@ -102,6 +109,7 @@ async function act(c: Context, verb: PrVerb, deps: RouteDeps) {
     ok,
     headMoved,
     message: describe(verb, out, headMoved, policy),
+    output: (out.stderr.trim() || out.stdout.trim()).slice(0, 4000),
     exitCode: out.exitCode,
     argv,
     noted,
@@ -148,6 +156,19 @@ export function ghArgs(
   }
 }
 
+/** The PR's head commit right now, one line: checked before an approval note goes up. */
+export const headArgs = (projectId: string, n: number): string[] => [
+  'pr',
+  'view',
+  String(n),
+  '--repo',
+  projectId,
+  '--json',
+  'headRefOid',
+  '--jq',
+  '.headRefOid',
+];
+
 /**
  * GitHub's words when `--match-head-commit` no longer matches: "Head branch was modified.
  * Review and try the merge again." (mergePullRequest), or, from the REST API, "Head branch
@@ -160,7 +181,7 @@ export const headMovedIn = (text: string): boolean =>
 
 function describe(verb: PrVerb, out: RunResult, headMoved: boolean, policy: MergePolicy) {
   if (headMoved)
-    return 'GitHub refused: a commit was pushed after this pane read the PR. Nothing merged; it has reloaded with the new head.';
+    return 'Refused: a commit was pushed after this pane read the PR. Nothing was merged or posted; the pane has reloaded with the new head.';
   const said = (out.exitCode === 0 ? out.stdout || out.stderr : out.stderr || out.stdout).trim();
   if (out.exitCode !== 0) return said || `gh exited ${out.exitCode}`;
   const done: Record<PrVerb, string> = {
