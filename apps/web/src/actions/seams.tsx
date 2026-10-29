@@ -10,6 +10,7 @@ import { skillCommands } from './skills/commands';
 import { goCommands } from '../command/goCommands';
 import { skillRunCommands } from './runs/commands';
 import { HaikuPanel } from './runs/HaikuPanel';
+import { SweepPanel } from './runs/sweep/SweepPanel';
 
 // Where M4 (Actions) plugs into the UI without tickets touching each other's files (#24).
 // Each wave-2 ticket changes its own lines here and adds its own files:
@@ -112,14 +113,12 @@ export interface SkillPanelProps {
   result: unknown;
 }
 
-/**
- * Panels by skill name (`Skill.name`: `sweep`, `engineering:debug`). #26 adds
- * `sweep: SweepPanel` (the treemap, the RAM bar, the rows with evidence chips, DESIGN.md §9)
- * and the panel host that shows a run's result.
- */
+/** Panels by skill name (`Skill.name`: `sweep`, `engineering:debug`). */
 export const SKILL_PANELS: Record<string, ComponentType<SkillPanelProps>> = {
-  /** #26's test skill, `.claude/skills/status-haiku` in this repo. `sweep` waits for #28. */
+  /** #26's test skill, `.claude/skills/status-haiku` in this repo. */
   'status-haiku': HaikuPanel,
+  /** #28: the drive, the strips by kind, RAM per session, and the plan's rows (DESIGN.md §9). */
+  sweep: SweepPanel,
 };
 
 /** The panel for a skill's result: its own, else the generic JSON view. */

@@ -4,6 +4,7 @@ import { emptySnapshot, type Run, type Skill } from '@signal/shared';
 import { commandsFor, skillPanelFor, type CommandContext } from '../seams';
 import { JsonPanel } from '../JsonPanel';
 import { HaikuPanel } from './HaikuPanel';
+import { SweepPanel } from './sweep/SweepPanel';
 import { skillRunCommands } from './commands';
 import { runTime, runsAsPanel, runsOf, skillAsksFirst, useSkillRunStore } from './skillRun';
 
@@ -106,7 +107,8 @@ describe('skill runs (#26)', () => {
 
   it('draws status-haiku in its own panel, and anything else as JSON', () => {
     expect(skillPanelFor('status-haiku')).toBe(HaikuPanel);
-    expect(skillPanelFor('sweep')).toBe(JsonPanel);
+    expect(skillPanelFor('sweep')).toBe(SweepPanel);
+    expect(skillPanelFor('engineering:debug')).toBe(JsonPanel);
     const result = {
       title: 'Night build',
       lines: [

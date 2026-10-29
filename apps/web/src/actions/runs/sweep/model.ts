@@ -1,0 +1,274 @@
+// What the Sweep panel (#28) draws, worked out from a `SweepPlan` (skills/sweep/result.schema.json)
+// without React: the drive bar, the strips by kind, the RAM bars, each row's evidence chips,
+// and what a set of ticked items would free. The daemon has already checked the plan against
+// the schema; `asPlan` only makes sure it is one before the panel trusts its shape.
+
+export type Verdict = 'safe' | 'review' | 'keep';
+export type Kind = 'session' | 'worktree' | 'cargo-cache' | 'repo-target' | 'claude-data';
+
+export interface SweepItem {
+  id: string;
+  kind: Kind;
+  verdict: Verdict;
+  reason: string;
+  label: string;
+  path: string;
+  repo?: string | null;
+  issue?: { number: number; state: string; closed: boolean; title?: string } | null;
+  sizeBytes?: number | null;
+  ramBytes?: number | null;
+  evidence: Record<string, unknown>;
+  action: { type: string; manual: boolean; command: string[]; note: string };
+}
+
+export interface SweepPlan {
+  schema: 'signal.sweep.plan/1';
+  generatedAt: string;
+  host: string;
+  root: string;
+  durationMs?: number;
+  planHash: string;
+  disk: { drive: string; freeBytes: number; usedBytes: number; totalBytes: number };
+  totals: { sessionRamBytes: number; executable: { count: number; bytes: number } };
+  items: SweepItem[];
+  warnings: string[];
+}
+
+export function asPlan(v: unknown): SweepPlan | null {
+  const p = v as SweepPlan | null;
+  return p && p.schema === 'signal.sweep.plan/1' && Array.isArray(p.items) && p.disk ? p : null;
+}
+
+/**
+ * An item Sweep itself can run: safe, and not one the user does by hand (a desktop session).
+ * A review item holds work, so Sweep never offers it (skills/sweep/SKILL.md, step 3); its row
+ * shows the evidence and the command for the user to run themselves.
+ */
+export const tickable = (i: SweepItem): boolean => i.verdict === 'safe' && !i.action.manual;
+
+/** Every item Sweep can run is ticked to begin with. */
+export function defaultTicks(plan: SweepPlan): Set<string> {
+  return new Set(plan.items.filter(tickable).map((i) => i.id));
+}
+
+export interface Selection {
+  count: number;
+  bytes: number;
+  ramBytes: number;
+}
+
+export function selectionOf(plan: SweepPlan, ticked: ReadonlySet<string>): Selection {
+  const out = { count: 0, bytes: 0, ramBytes: 0 };
+  for (const i of plan.items) {
+    if (!ticked.has(i.id) || !tickable(i)) continue;
+    out.count++;
+    out.bytes += i.sizeBytes ?? 0;
+    out.ramBytes += i.ramBytes ?? 0;
+  }
+  return out;
+}
+
+const bytesOf = (items: SweepItem[]) => items.reduce((n, i) => n + (i.sizeBytes ?? 0), 0);
+
+/**
+ * The drive as one bar, left to right: what stays used, what the ticked items free, what the
+ * review items hold, and the free space now. Widths are bytes; they add to the drive's total.
+ */
+export interface DriveBar {
+  used: number;
+  ticked: number;
+  review: number;
+  free: number;
+  freeAfter: number;
+}
+
+export function driveBar(plan: SweepPlan, ticked: ReadonlySet<string>): DriveBar {
+  const sel = selectionOf(plan, ticked).bytes;
+  const review = bytesOf(plan.items.filter((i) => i.verdict === 'review'));
+  const { usedBytes, freeBytes } = plan.disk;
+  const tick = Math.min(sel, usedBytes);
+  const rev = Math.min(review, usedBytes - tick);
+  return {
+    used: usedBytes - tick - rev,
+    ticked: tick,
+    review: rev,
+    free: freeBytes,
+    freeAfter: freeBytes + tick,
+  };
+}
+
+export const KIND_LABEL: Record<Kind, string> = {
+  worktree: 'Worktrees',
+  'cargo-cache': 'Cargo caches',
+  session: 'Sessions',
+  'repo-target': 'Repo target/ dirs',
+  'claude-data': 'Claude data, deleted paths',
+};
+
+export interface Strip {
+  id: string;
+  label: string;
+  bytes: number;
+  verdict: Verdict;
+}
+
+export interface KindStrips {
+  kind: Kind;
+  label: string;
+  count: number;
+  bytes: number;
+  strips: Strip[];
+}
+
+/**
+ * Reclaimable bytes by kind: one group per kind that has any, each item a strip as wide as its
+ * size, biggest first. Kept items aren't reclaimable, so they aren't drawn.
+ */
+export function stripsByKind(plan: SweepPlan): KindStrips[] {
+  const groups = new Map<Kind, Strip[]>();
+  for (const i of plan.items) {
+    if (i.verdict === 'keep' || !(i.sizeBytes && i.sizeBytes > 0)) continue;
+    const list = groups.get(i.kind) ?? [];
+    list.push({ id: i.id, label: i.label, bytes: i.sizeBytes, verdict: i.verdict });
+    groups.set(i.kind, list);
+  }
+  return [...groups]
+    .map(([kind, strips]) => {
+      strips.sort((a, b) => b.bytes - a.bytes);
+      return {
+        kind,
+        label: KIND_LABEL[kind],
+        count: strips.length,
+        bytes: strips.reduce((n, s) => n + s.bytes, 0),
+        strips,
+      };
+    })
+    .sort((a, b) => b.bytes - a.bytes);
+}
+
+/** A session's bar: working, idle on a closed issue (what Sweep can free), or idle otherwise. */
+export type RamState = 'working' | 'closed' | 'idle';
+
+export interface RamBar {
+  id: string;
+  label: string;
+  ramBytes: number;
+  state: RamState;
+  /** Closed in the Claude app by hand, not by Sweep. */
+  manual: boolean;
+}
+
+export function ramBars(plan: SweepPlan): RamBar[] {
+  return plan.items
+    .filter((i) => i.kind === 'session')
+    .map((i) => ({
+      id: i.id,
+      label: i.label,
+      ramBytes: i.ramBytes ?? 0,
+      state: (i.evidence.status !== 'idle'
+        ? 'working'
+        : i.verdict === 'safe'
+          ? 'closed'
+          : 'idle') as RamState,
+      manual: i.action.manual,
+    }))
+    .sort((a, b) => ORDER[a.state] - ORDER[b.state] || b.ramBytes - a.ramBytes);
+}
+const ORDER: Record<RamState, number> = { working: 0, closed: 1, idle: 2 };
+
+export type ChipTone = 'ok' | 'warn' | 'plain';
+export interface EvidenceChip {
+  text: string;
+  tone: ChipTone;
+}
+
+const num = (v: unknown): number | null => (typeof v === 'number' ? v : null);
+const many = (n: number, one: string, more = `${one}s`) => `${n} ${n === 1 ? one : more}`;
+
+function ageText(hours: number): string {
+  if (hours < 1) return 'written this hour';
+  if (hours < 48) return `written ${Math.round(hours)} h ago`;
+  return `${Math.round(hours / 24)} days old`;
+}
+
+/**
+ * The facts behind a verdict as short chips, the ones that decided it first. Lime says the
+ * fact is in favour of removing, amber that it holds work, plain that it's only context.
+ */
+export function chipsFor(item: SweepItem): EvidenceChip[] {
+  const e = item.evidence;
+  const out: EvidenceChip[] = [];
+  const issue = item.issue;
+  if (issue)
+    out.push({
+      text: `#${issue.number} ${issue.closed ? 'closed' : 'open'}`,
+      tone: issue.closed ? 'ok' : 'plain',
+    });
+
+  if (item.kind === 'worktree') {
+    if (e.exists === false) out.push({ text: 'folder gone', tone: 'ok' });
+    if (e.locked === true) out.push({ text: 'locked', tone: 'plain' });
+    const dirty = num(e.dirtyCount);
+    if (dirty === null && e.exists !== false) out.push({ text: 'git status unread', tone: 'warn' });
+    else if (dirty === 0) out.push({ text: 'clean', tone: 'ok' });
+    else if (dirty) out.push({ text: many(dirty, 'uncommitted file'), tone: 'warn' });
+    const unmerged = num(e.unmergedCount);
+    if (unmerged === 0) out.push({ text: '0 unmerged', tone: 'ok' });
+    else if (unmerged) out.push({ text: many(unmerged, 'unmerged commit'), tone: 'warn' });
+    if (typeof e.claim === 'string') out.push({ text: 'claim held', tone: 'plain' });
+    else if (e.claimsKnown === false) out.push({ text: 'claims unread', tone: 'warn' });
+    const live = Array.isArray(e.liveSessions) ? e.liveSessions.length : 0;
+    if (live) out.push({ text: many(live, 'session') + ' in it', tone: 'plain' });
+    const used = Array.isArray(e.usedBy) ? e.usedBy.length : 0;
+    if (used) out.push({ text: many(used, 'process', 'processes') + ' in it', tone: 'plain' });
+    if (!issue && e.issueNumber == null) out.push({ text: 'no issue', tone: 'plain' });
+  } else if (item.kind === 'cargo-cache') {
+    out.push({ text: 'cargo cache', tone: 'ok' });
+    const h = num(e.hoursSinceWrite);
+    if (h !== null) out.push({ text: ageText(h), tone: h < 24 ? 'warn' : 'plain' });
+    const used = Array.isArray(e.usedBy) ? e.usedBy.length : 0;
+    if (used) out.push({ text: many(used, 'process', 'processes') + ' using it', tone: 'plain' });
+    else out.push({ text: 'rebuildable', tone: 'plain' });
+  } else if (item.kind === 'session') {
+    const status = typeof e.status === 'string' ? e.status : 'unknown';
+    const idle = num(e.idleHours);
+    out.push({
+      text:
+        status === 'idle' && idle !== null
+          ? `idle ${idle < 1 ? '<1' : Math.round(idle)} h`
+          : status,
+      tone: status === 'idle' ? 'ok' : 'plain',
+    });
+    out.push({ text: sessionWhere(e), tone: 'plain' });
+    const dirty = num(e.cwdDirtyCount);
+    if (dirty) out.push({ text: many(dirty, 'uncommitted file'), tone: 'warn' });
+    if (!issue) out.push({ text: 'no #N', tone: 'plain' });
+  } else if (item.kind === 'repo-target') {
+    out.push({ text: 'main checkout build', tone: 'plain' });
+  } else if (item.kind === 'claude-data') {
+    out.push({ text: 'path gone', tone: item.verdict === 'review' ? 'warn' : 'plain' });
+  }
+  return out;
+}
+
+/** Where a session runs: the Claude app, a terminal, or in the background (`claude --bg`). */
+function sessionWhere(e: Record<string, unknown>): string {
+  if (e.kind === 'background') return '--bg';
+  return e.entrypoint === 'claude-desktop' ? 'desktop' : 'terminal';
+}
+
+const VERDICT_ORDER: Record<Verdict, number> = { safe: 0, review: 1, keep: 2 };
+const weight = (i: SweepItem) => i.sizeBytes ?? i.ramBytes ?? 0;
+
+/** The rows: safe, then review, then keep; the biggest first in each. */
+export function rowsOf(plan: SweepPlan): SweepItem[] {
+  return [...plan.items].sort(
+    (a, b) => VERDICT_ORDER[a.verdict] - VERDICT_ORDER[b.verdict] || weight(b) - weight(a),
+  );
+}
+
+export function countsOf(plan: SweepPlan): Record<Verdict, number> {
+  const out = { safe: 0, review: 0, keep: 0 };
+  for (const i of plan.items) out[i.verdict]++;
+  return out;
+}
