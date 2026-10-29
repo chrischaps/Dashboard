@@ -90,6 +90,7 @@ A pane has corner brackets at top-left and bottom-right, a tracked-caps title, a
 ### Accessibility and layout
 
 - Every pane is a real `<a>` or `<button>`. The Field has a list view (toggled with `L`) that shows the same panes as a ranked, keyboard-navigable list.
+- `?` opens the keys overlay: every binding, from one list (`apps/web/src/keys/keymap.ts`), with the groups that work where you are lit. The bindings are the same everywhere: `Esc` steps back one layer, `j` / `k` move a cursor in every table, `x` picks, `/` searches, `Ctrl K` opens the command bar.
 - Text contrast is at least 4.5:1. Amber and lime differ in lightness, not only in hue.
 - Below 760 px the Field turns into a stacked list of panes with no 3D.
 
