@@ -8,6 +8,8 @@ export * from './reduce.ts';
 export * from './vault.ts';
 // M4 (#24): skills and runs.
 export * from './actions.ts';
+// M4 (#23): attach, open in desktop, stop and remove a session.
+export * from './sessions.ts';
 
 /** signald listens here, on 127.0.0.1 only (DESIGN.md §5). */
 export const SIGNAL_HOST = '127.0.0.1';

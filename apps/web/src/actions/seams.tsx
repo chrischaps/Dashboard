@@ -1,8 +1,10 @@
 import type { ComponentType } from 'react';
 import type { Run, Session, Skill, Snapshot } from '@signal/shared';
-import { LaunchPlaceholder, SessionActionsPlaceholder } from './placeholders';
+import { LaunchPlaceholder } from './placeholders';
 import { JsonPanel } from './JsonPanel';
 import { useLaunchStore } from './launch';
+import { sessionCommands } from './sessions/commands';
+import { SessionActions } from './sessions/SessionActions';
 import { skillCommands } from './skills/commands';
 
 // Where M4 (Actions) plugs into the UI without tickets touching each other's files (#24).
@@ -51,7 +53,8 @@ export const COMMAND_SOURCES: CommandSource[] = [
   /** #24: one command per docked skill; it opens the launch slot with that skill. */
   skillCommands,
   // #22 adds: launchCommands (launch an agent on an issue, on the selection)
-  // #23 adds: sessionCommands (attach, stop, remove a session)
+  /** #23: Attach, Open in desktop, Stop and Remove for each background session here. */
+  sessionCommands,
   // #26 adds: skillRunCommands (run a skill with a JSON result, open its last result)
 ];
 
@@ -82,12 +85,12 @@ export function LaunchSlot() {
 // --- Session actions: the end of each Sessions tab row (#23) ------------------------------
 
 /**
- * The last cell of a row on the Sessions tab. #23 replaces the placeholder with Attach (Windows
- * Terminal on `claude attach <id>`), Stop and Remove, through `POST /api/sessions/:id/*`.
- * It gets the row's session; `background` sessions (`kind`) are the ones claude can manage.
+ * The last cell of a row on the Sessions tab (#23): Attach (Windows Terminal on `claude attach
+ * <id>`), Open in desktop, Stop and Remove, through `POST /api/sessions/:id/*`. Interactive
+ * sessions get "close in the Claude app" instead.
  */
 export function SessionActionsSlot(props: { session: Session; projectId: string }) {
-  return <SessionActionsPlaceholder {...props} />;
+  return <SessionActions {...props} />;
 }
 
 // --- Skill result panels (#26) -------------------------------------------------------------
