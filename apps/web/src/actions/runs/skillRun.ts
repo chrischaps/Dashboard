@@ -66,6 +66,14 @@ export const openSkillRun = (open: SkillRunOpen): void => useSkillRunStore.getSt
 export const runsAsPanel = (skill: Skill | null | undefined): boolean =>
   skill?.dashboard?.result === 'json' && !!skill.dashboard.schema;
 
+/**
+ * True when a click on the skill opens a further step: the launch form, or this overlay's
+ * inputs form. False only for a panel skill with no inputs, which a click runs at once. The
+ * dock ends the chip's label in `…` when it's true (#73).
+ */
+export const skillAsksFirst = (skill: Skill): boolean =>
+  !runsAsPanel(skill) || (skill.dashboard?.inputs?.length ?? 0) > 0;
+
 /** A skill's runs from `state.runs`, newest first. */
 export function runsOf(runs: Record<string, Run>, skillId: string): Run[] {
   return Object.values(runs)

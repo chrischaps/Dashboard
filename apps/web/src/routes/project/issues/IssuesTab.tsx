@@ -308,7 +308,7 @@ export function IssuesTab({ projectId }: { projectId: string }) {
                   })
                 }
               >
-                Launch {selection.selected.length}
+                Launch {selection.selected.length}…
               </Button>
             </span>
           </>

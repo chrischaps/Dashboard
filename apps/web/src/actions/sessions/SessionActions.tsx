@@ -4,6 +4,7 @@ import type { Session, SessionActionResponse, SessionVerb } from '@signal/shared
 import { useSignal } from '../../store/signal';
 import { Button } from '../../ui/primitives';
 import {
+  BUSY_LABEL,
   CONFIRMS,
   type ConfirmVerb,
   STOP_LINES,
@@ -12,6 +13,7 @@ import {
   postSessionAction,
   removePlan,
   useSessionConfirm,
+  verbButtonLabel,
 } from './model';
 import './sessions.css';
 
@@ -89,7 +91,7 @@ export function SessionActions({ session }: { session: Session; projectId: strin
             title={TITLES[verb]}
             onClick={() => ask(verb)}
           >
-            {busy === verb ? '…' : VERB_LABEL[verb]}
+            {busy === verb ? BUSY_LABEL[verb] : verbButtonLabel(verb)}
           </button>
         ))}
       </div>

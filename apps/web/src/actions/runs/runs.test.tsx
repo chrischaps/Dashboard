@@ -5,7 +5,7 @@ import { commandsFor, skillPanelFor, type CommandContext } from '../seams';
 import { JsonPanel } from '../JsonPanel';
 import { HaikuPanel } from './HaikuPanel';
 import { skillRunCommands } from './commands';
-import { runTime, runsAsPanel, runsOf, useSkillRunStore } from './skillRun';
+import { runTime, runsAsPanel, runsOf, skillAsksFirst, useSkillRunStore } from './skillRun';
 
 const haiku: Skill = {
   id: 'repo:chrischaps/dashboard:status-haiku',
@@ -66,6 +66,14 @@ describe('skill runs (#26)', () => {
     expect(runsAsPanel(haiku)).toBe(true);
     expect(runsAsPanel(plain)).toBe(false);
     expect(runsAsPanel({ ...haiku, dashboard: { ...haiku.dashboard!, schema: null } })).toBe(false);
+  });
+
+  it('says a skill asks first unless a click runs it at once (#73)', () => {
+    expect(skillAsksFirst(haiku)).toBe(true); // its inputs form
+    expect(skillAsksFirst(plain)).toBe(true); // the launch form
+    expect(skillAsksFirst({ ...haiku, dashboard: { ...haiku.dashboard!, inputs: [] } })).toBe(
+      false,
+    );
   });
 
   it('offers "run <skill>", and its last result once it has one', () => {

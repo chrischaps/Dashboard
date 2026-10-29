@@ -57,7 +57,7 @@ export function NeedsYou() {
               className="needs-decide"
               onClick={() => openIssueFocus(lead)}
             >
-              Decide
+              Decide…
             </Button>
           </div>
           {shown.length > 0 && (

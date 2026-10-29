@@ -3,7 +3,7 @@ import { Link } from 'react-router';
 import { issueKey } from '@signal/shared';
 import { useSignal } from '../../../store/signal';
 import { Pane } from '../../../ui/Pane';
-import { Button, Chip } from '../../../ui/primitives';
+import { Button, Chip, asksFirst } from '../../../ui/primitives';
 import { age, webUrl } from '../../field/model';
 import { NEEDS_DECISION } from '../../field/needs';
 import { ISSUE_ACTIONS } from './actions';
@@ -133,7 +133,7 @@ export function IssueFocus({
                   title={a.run ? undefined : a.pending}
                   onClick={() => a.run?.(target)}
                 >
-                  <span>{a.label}</span>
+                  <span>{asksFirst(a.label, a.asks)}</span>
                   {a.pending && <span className="ifocus-soon">{a.pending}</span>}
                 </Button>
               ))}
