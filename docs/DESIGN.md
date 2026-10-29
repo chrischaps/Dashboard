@@ -382,9 +382,24 @@ The schema says the shape. `checkProposal` says the rest, which a schema can't: 
 
 Three levels each, on purpose: a level is a judgement with a one-line reason, not an estimate. If three proves too coarse, widen the labels; they are the only stored form.
 
+### The skill
+
+`skills/request-work/SKILL.md` (#105) is the agent. Its inputs are `request` (`text`) and `images` (`images`), from #104, and its answer is the proposal. It runs on Sonnet unless the run picks a model. The skill folder runs on its own, outside the workspace, so it carries what it needs: `scripts/proposal.ts` and `scripts/schema.ts` are exact copies of `request-work.ts` and the daemon's `checkSchema`, and a test keeps them identical. Node runs them as TypeScript directly (type stripping, Node 22.18 or later).
+
+1. **Read.** `scripts/context.mjs` gathers, in one read-only call, the repo's `owner/name`, which of CLAUDE.md, README and DESIGN/TICKETS exist, the labels and milestone labels, open epics, every open issue and those closed in the last 30 days, and excerpts of the newest Vault notes whose titles name the project. Then the agent reads the docs, Greps for the code the request touches (at most 12 files), and opens nearby issues with `gh issue view`.
+2. **Decide.** One ticket or several (split where pieces land or are reviewed apart, or one blocks another; never for ceremony); a new epic for a several-ticket feature unless an open epic is already about it; dependencies by key or by an `#n` it has seen; risks a reviewer would raise; impact and complexity, each with a reason that cites something read; duplicates; for a bug, expected, seen, and where in the code it probably lives. SKILL.md carries worked examples from #67, #90 and #101.
+3. **Check.** It writes its draft to `~/.signal/requests/` and runs `scripts/check.mjs`: the schema, `checkProposal`, and every `#n` and path it names against the repo. A `#n` in `dependsOn`, `duplicateOf` or `bodyOfWork` that names no issue or PR is **dropped**; one in prose, or a path two folders deep into nothing, is a problem to fix. A proposal never carries a number the agent made up.
+4. **Answer.** In a Signal run (a schema given), only the JSON. In a conversation, a table and "File these N issues?"; on a yes, `scripts/file.mjs` files.
+
+Its `allowed-tools` grants exactly that: Read, Grep, Glob, `node` on its own two read scripts, `gh issue view|list` and `gh label list` (each as a `Bash(…)` rule and a `PowerShell(…)` twin: on Windows the model sometimes picks the PowerShell tool, and a `PowerShell(node …)` rule does grant a script), and Write/Edit under `~/.signal/requests/`. `claude -p` refuses a heredoc ("brace with quote character") and a pipe of JSON, so the draft goes through a file. `file.mjs` is deliberately not granted: in a conversation its permission prompt is the second yes, and a Signal run can't file.
+
+**Filing** (`scripts/file.mjs <proposal.json> [--dry-run]`) is described under Filing (#106) below.
+
+**The eval** (`node skills/request-work/eval/run.mjs`) runs five saved requests against this repo the way signald runs a skill (same prompt line, `--json-schema`, images as sha-named uploads, no extra grants): a one-line bug (one ticket), a vague idea (at most three), a screenshot-only bug (a bug carrying the image), a cross-cutting feature (an epic with a dependency) and a duplicate of #30. A denied tool call fails the case.
+
 ### Filing (#106)
 
-`skills/request-work/scripts/file.mjs` files an approved proposal. Signal calls it from `POST /api/requests/file` (`{ proposal, hash }`, token required); a plain session runs `node file.mjs file <proposal.json> --hash <h>`. It has no dependencies beyond Node, which loads its copy of `request-work.ts` as TypeScript itself; a test fails when that copy and the shared one differ.
+`skills/request-work/scripts/file.mjs` files an approved proposal. Signal calls it from `POST /api/requests/file` (`{ proposal, hash }`, token required); a plain session runs `node file.mjs <proposal.json> [--hash <h>] [--dry-run]`, with the record beside it (`<proposal>.filed.json`); without `--hash` it pins the file as it is when run, which is the copy the user just said yes to. It has no dependencies beyond Node, and takes the template from the skill's `proposal.ts`.
 
 - **Only what Chris saw.** The hash is `sha256:` over `proposalBasis`, the proposal's JSON with sorted keys. A proposal that hashes to anything else was edited after it was shown, and is refused before GitHub is touched.
 - **The order.** Labels first: Request Work's own, plus `enhancement` and `bug`, are created; an area or milestone label the repo lacks stops the filing, because labels aren't invented. Then the images, as one commit on the orphan branch `signal/request-assets` made through git data, embedded as `blob/<sha>/…?raw=true` with a blob-page link under each (spike #102). Then the new epic, then each ticket after what it depends on, so `Depends on #n` and `Part of #n` use real numbers. Then each body once more, when every number is known (`Blocks #n`, the epic's table).

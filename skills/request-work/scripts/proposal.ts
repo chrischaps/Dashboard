@@ -5,9 +5,8 @@
 // `ticketLabels` and `ticketBody`. The JSON Schema is skills/request-work/result.schema.json;
 // `checkProposal` adds what a schema can't say (keys that exist, no cycles).
 //
-// No imports: filing runs this from the skill's own folder, outside the workspace. That copy is
-// skills/request-work/scripts/request-work.ts, which Node loads as TypeScript by itself; a test
-// in signald fails when the two differ, so edit this one and copy it there.
+// No imports: the skill runs this from its own folder, outside the workspace, so
+// skills/request-work/scripts/proposal.ts is a copy of this file, kept identical by a test.
 
 export const PROPOSAL_SCHEMA = 'signal.request-work.proposal/1';
 

@@ -306,15 +306,8 @@ describe('POST /api/requests/file', () => {
   });
 });
 
+// That file.mjs's template, scripts/proposal.ts, matches request-work.ts is #105's test.
 describe('file.mjs', () => {
-  it('runs the same template as signald: its copy of request-work.ts is unchanged', () => {
-    const shared = new URL('../../../../packages/shared/src/request-work.ts', import.meta.url);
-    const copy = skill('scripts/request-work.ts');
-    expect(readFileSync(copy, 'utf8').replace(/\r\n/g, '\n')).toBe(
-      readFileSync(shared, 'utf8').replace(/\r\n/g, '\n'),
-    );
-  });
-
   it('hashes a proposal the same however its keys were ordered', () => {
     const p = chain();
     const shuffled = Object.fromEntries(Object.entries(p).reverse()) as unknown as RequestProposal;

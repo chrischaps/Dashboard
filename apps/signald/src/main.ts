@@ -2,7 +2,7 @@ import { serve } from '@hono/node-server';
 import { basename, join } from 'node:path';
 import { claudeCli } from './actions/claude.js';
 import { retirer } from './actions/retire.js';
-import { runsOf } from './actions/runs.js';
+import { endOrphanedSkillRuns, runsOf } from './actions/runs.js';
 import { createApp } from './app.js';
 import { claimsCollector } from './collectors/claims.js';
 import { fakeCollector } from './collectors/fake.js';
@@ -27,6 +27,10 @@ const config = loadConfig();
 const opening = performance.now();
 const store = Store.open({ path: config.dbPath });
 const openMs = performance.now() - opening;
+// A skill run is a child of the signald that started it; one still live died with it (#113).
+const orphans = endOrphanedSkillRuns(store, runsOf(store));
+if (orphans.length > 0)
+  console.log(`runs: ended ${orphans.length} skill run(s) the last signald left running`);
 // Worktrees (#16): one collector, shared with the API so the Worktrees tab can ask for sizes.
 const worktrees = worktreesCollector();
 // The Vault (#18): the collector writes the index, the routes read it.

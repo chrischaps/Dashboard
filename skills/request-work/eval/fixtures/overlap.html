@@ -1,0 +1,109 @@
+<!doctype html>
+<!-- The screenshot-only bug's picture (eval case "screenshot-bug"): drawn, not captured. A row of
+     Signal's Issues tab whose long title runs under its labels at a narrow width, circled the
+     way someone would mark up a real one. Rendered to overlap.png with headless Chrome. -->
+<meta charset="utf-8" />
+<style>
+  body {
+    margin: 0;
+    background: #0b1016;
+    font:
+      14px/1.4 system-ui,
+      sans-serif;
+    color: #d8e6ee;
+  }
+  .pane {
+    width: 560px;
+    margin: 24px;
+    padding: 14px 16px;
+    border-radius: 14px;
+    background: linear-gradient(160deg, rgb(92 225 255 / 0.1), rgb(92 225 255 / 0.03));
+    border: 1px solid rgb(92 225 255 / 0.18);
+  }
+  h2 {
+    margin: 0 0 10px;
+    font-size: 13px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: #7fb3c4;
+  }
+  .tabs {
+    display: flex;
+    gap: 14px;
+    margin-bottom: 12px;
+    font-size: 13px;
+    color: #7fb3c4;
+  }
+  .tabs b {
+    color: #e8f6fb;
+    border-bottom: 2px solid #5ce1ff;
+    padding-bottom: 3px;
+  }
+  .row {
+    position: relative;
+    display: grid;
+    grid-template-columns: 44px 1fr;
+    height: 34px;
+    align-items: center;
+    border-top: 1px solid rgb(255 255 255 / 0.06);
+  }
+  .n {
+    color: #6f8a96;
+    font-variant-numeric: tabular-nums;
+  }
+  .t {
+    white-space: nowrap;
+  }
+  .labels {
+    position: absolute;
+    right: 0;
+    top: 7px;
+    display: flex;
+    gap: 6px;
+  }
+  .l {
+    font-size: 11px;
+    padding: 2px 8px;
+    border-radius: 9px;
+    background: #1d3a48;
+    color: #a9e7f7;
+  }
+  .l.ui {
+    background: #2b2350;
+    color: #c8b8ff;
+  }
+  .ring {
+    position: absolute;
+    left: 330px;
+    top: 98px;
+    width: 250px;
+    height: 44px;
+    border: 3px solid #ff4d6d;
+    border-radius: 50%;
+    transform: rotate(-3deg);
+  }
+</style>
+<div class="pane">
+  <h2>Signal</h2>
+  <div class="tabs"><span>Board</span><b>Issues</b><span>Sessions</span><span>Vault</span></div>
+  <div class="row">
+    <span class="n">#31</span
+    ><span class="t"
+      >Empty, error and stale states for every collector, with a retry on each one</span
+    ><span class="labels"><span class="l ui">ui</span><span class="l">m6-polish</span></span>
+  </div>
+  <div class="row">
+    <span class="n">#30</span><span class="t">Keyboard map and help overlay</span
+    ><span class="labels"><span class="l ui">ui</span><span class="l">m6-polish</span></span>
+  </div>
+  <div class="row">
+    <span class="n">#68</span
+    ><span class="t">Draft a decision memo from Issue focus when the PR is long</span
+    ><span class="labels"><span class="l">actions</span><span class="l">m4-actions</span></span>
+  </div>
+  <div class="row">
+    <span class="n">#32</span><span class="t">Stretch: Tauri wrapper with a tray icon</span
+    ><span class="labels"><span class="l">infra</span></span>
+  </div>
+  <div class="ring"></div>
+</div>

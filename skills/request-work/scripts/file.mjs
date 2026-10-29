@@ -5,11 +5,12 @@
 // a JSON file. Either way the record is saved after every step, so a retry continues from where
 // the last one stopped and never files a ticket twice.
 //
-//   node file.mjs hash <proposal.json>                 the hash to show with the proposal
-//   node file.mjs plan <proposal.json>                 what would be filed, touching nothing
-//   node file.mjs file <proposal.json> --hash <h>      file it; prints a RequestFiling as JSON
-//        [--state <record.json>]  default ~/.signal/requests/<hash>.json
-//        [--images <dir>]         where image ids are files, default ~/.signal/uploads
+//   node file.mjs <proposal.json>              file it; prints a RequestFiling as JSON
+//        [--hash <h>]           the hash that was shown; default: the file as it is now
+//        [--dry-run]            what would be filed, touching nothing
+//        [--record <file>]      default <proposal>.filed.json, beside it
+//        [--images <dir>]       where image ids are files, default ~/.signal/uploads
+//   node file.mjs hash <proposal.json>         the hash to show with the proposal
 //
 // The order (DESIGN.md §13): labels first, creating Request Work's own and refusing an area or
 // milestone label the repo lacks; then the images, as one commit on `signal/request-assets`
@@ -414,46 +415,59 @@ export function spawnGh(args, options = {}) {
 }
 
 async function main(argv) {
-  const [verb, proposalPath] = argv;
   const flag = (name) => {
     const i = argv.indexOf(name);
     return i >= 0 ? argv[i + 1] : undefined;
   };
-  if (!['hash', 'plan', 'file'].includes(verb) || !proposalPath) {
+  const valued = new Set(['--hash', '--record', '--images', '--pause']);
+  const words = argv.filter((a, i) => !a.startsWith('--') && !valued.has(argv[i - 1]));
+  const hashOnly = words[0] === 'hash';
+  const proposalPath = hashOnly ? words[1] : words[0];
+  if (!proposalPath) {
     console.error(
-      'usage: file.mjs hash|plan|file <proposal.json> [--hash <h>] [--state <file>] [--images <dir>]',
+      'usage: file.mjs <proposal.json> [--dry-run] [--hash <h>] [--record <file>] [--images <dir>]\n' +
+        '       file.mjs hash <proposal.json>',
     );
     return 2;
   }
-  const template = await import('./request-work.ts');
+  const template = await import('./proposal.ts');
   const proposal = JSON.parse(readFileSync(proposalPath, 'utf8'));
   const hash = proposalHash(proposal, template);
-  if (verb === 'hash') {
+  if (hashOnly) {
     console.log(hash);
     return 0;
   }
-  if (verb === 'plan') {
+  if (argv.includes('--dry-run')) {
     console.log(JSON.stringify({ hash, ...planFiling(proposal, template) }, null, 2));
     return 0;
   }
-  const given = flag('--hash');
-  if (!given) {
-    console.error(`file needs --hash: the hash shown with the proposal (this one is ${hash})`);
-    return 2;
-  }
+  // In a conversation the yes is to this file as it stands now, so it pins itself; Signal and
+  // anyone who showed a hash earlier pass it, and an edit since then is refused.
+  const given = flag('--hash') ?? hash;
   const home = process.env.SIGNAL_HOME ?? join(homedir(), '.signal');
-  const statePath = resolve(flag('--state') ?? join(home, 'requests', `${hash.slice(7, 23)}.json`));
+  const recordPath = resolve(
+    flag('--record') ?? `${proposalPath.replace(/.json$/, '')}.filed.json`,
+  );
   const images = resolve(flag('--images') ?? join(home, 'uploads'));
-  const record = existsSync(statePath)
-    ? JSON.parse(readFileSync(statePath, 'utf8'))
-    : freshRecord();
+  const record = existsSync(recordPath)
+    ? JSON.parse(readFileSync(recordPath, 'utf8'))
+    : { ...freshRecord(), hash: given };
+  // A record from an earlier version of this proposal that filed something: filing this one
+  // would file those tickets again.
+  const filedAny = record.epic || Object.keys(record.tickets ?? {}).length;
+  if (record.hash !== given && filedAny) {
+    console.error(
+      `${recordPath} is the record of an earlier version of this proposal, which filed some of it. Retry that version, or close what it filed and delete the record.`,
+    );
+    return 1;
+  }
   const filing = await fileProposal(proposal, given, {
     template,
     gh: spawnGh,
     record,
     save: (r) => {
-      mkdirSync(dirname(statePath), { recursive: true });
-      writeFileSync(statePath, JSON.stringify(r, null, 2));
+      mkdirSync(dirname(recordPath), { recursive: true });
+      writeFileSync(recordPath, JSON.stringify(r, null, 2) + '\n');
     },
     imagePath: (id) => (isAbsolute(id) ? id : join(images, id)),
     pause: flag('--pause') === undefined ? PAUSE_MS : Number(flag('--pause')),

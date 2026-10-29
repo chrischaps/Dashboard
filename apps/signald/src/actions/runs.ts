@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { Run, RunKind, RunStatus, RunTarget } from '@signal/shared';
+import { isRunLive, type Run, type RunKind, type RunStatus, type RunTarget } from '@signal/shared';
 import type { Store } from '../store/store.js';
 
 /**
@@ -72,4 +72,21 @@ export function runsOf(store: Store, now: () => Date = () => new Date()): Runs {
       }),
     get: (id) => store.run(id),
   };
+}
+
+/**
+ * Ends the skill runs a previous signald left live (#113). A skill run is this daemon's own
+ * `claude -p` child, so it can't outlive a restart; left `running`, it would hold the skill
+ * forever, since a click reattaches to it and the route refuses a second run (#98). Launches
+ * and session actions aren't touched: a `--bg` session carries on without us. Returns the ids.
+ */
+export function endOrphanedSkillRuns(store: Store, runs: Runs): string[] {
+  const orphans = Object.values(store.snapshot().runs).filter(
+    (r) => r.kind === 'skill' && isRunLive(r),
+  );
+  for (const r of orphans)
+    runs.finish(r.id, 'failed', {
+      error: 'signald restarted while this ran, which ended it; run it again',
+    });
+  return orphans.map((r) => r.id);
 }

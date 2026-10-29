@@ -10,6 +10,9 @@
  * (`#/$defs/…`). Anything
  * else (`format`, `$schema`, descriptions) is ignored, so an unknown keyword never fails a
  * result. Returns one line per problem, each starting with where it is (`$.items[2].verdict`).
+ *
+ * skills/request-work/scripts/schema.ts is a copy, kept identical by a test, so the skill can
+ * check its own answer where no daemon runs (#105).
  */
 export function checkSchema(value: unknown, schema: unknown, max = 20): string[] {
   const problems: string[] = [];
