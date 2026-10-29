@@ -5,6 +5,7 @@ import {
   findPresentations,
   pullKey,
   pullSession,
+  reviewStanding,
   type PullCheck,
   type PullComment,
   type PullDetail,
@@ -17,9 +18,12 @@ import { age, webUrl } from '../../field/model';
 import { Markdown } from '../focus/Markdown';
 import { ISSUE_PARAM, projectPath } from '../route';
 import { PrActions } from './PrActions';
-import { Diff } from './Diff';
-import { fileAt, layoutFiles, type FileLayout } from './layout';
+import { RequestChanges } from './RequestChanges';
+import { Diff, type LineComments } from './Diff';
+import { useDrafts, type Drafts } from './drafts';
+import { fileAt, layoutFiles, pickRow, pickSpot, type FileLayout, type Pick } from './layout';
 import { usePullDetail } from './usePullDetail';
+import { useSince } from './useSince';
 import '../focus/focus.css';
 import './pr.css';
 
@@ -33,6 +37,11 @@ const DAY = 86_400_000;
  *
  * Keys: `j` / `k` step through the changed files, `o` opens the PR on GitHub; Esc (the shell's)
  * closes it.
+ *
+ * Request changes (#81): a click on a diff row's number writes a line comment there (drafts
+ * are kept in this browser by PR and head); Request changes sends them as one review and hands
+ * it to the agent. Once the agent pushes, the diff offers "since review": only what changed
+ * after the reviewed commit.
  */
 export function PrFocus({
   projectId,
@@ -56,15 +65,55 @@ export function PrFocus({
   const diffBox = useRef<HTMLDivElement>(null);
   const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(new Set());
   const [current, setCurrent] = useState(-1);
+  const [picked, setPicked] = useState<Pick | null>(null);
+  const [sinceReview, setSinceReview] = useState(false);
+  const drafts = useDrafts(projectId, pr, detail?.headSha ?? null);
+
+  // The change since the last request for changes, once a commit landed after it.
+  const review = known?.review ?? null;
+  const standing = known && detail ? reviewStanding({ ...known, headSha: detail.headSha }) : null;
+  const since = useSince(
+    projectId,
+    pr,
+    sinceReview && standing === 'since' ? review!.sha : null,
+    detail?.headSha ?? null,
+  );
+  const showingSince = sinceReview && standing === 'since';
 
   useMark(pr, detail);
 
   // The dialog takes focus as it opens, so Tab starts inside it and j/k work at once.
   useEffect(() => dialog.current?.querySelector<HTMLElement>('.ifocus-close')?.focus(), []);
 
-  const layout = useMemo(
-    () => (detail ? layoutFiles(detail.files, unfolded) : []),
-    [detail, unfolded],
+  const layout = useMemo(() => {
+    if (showingSince) return since.since ? layoutFiles(since.since.files, unfolded) : [];
+    return detail ? layoutFiles(detail.files, unfolded) : [];
+  }, [detail, unfolded, showingSince, since.since]);
+
+  // Comments go on the PR's own diff, open PRs only; the change since a review is for reading.
+  const commentable = detail?.state === 'open' && !showingSince;
+  const comments = useMemo<LineComments | null>(
+    () =>
+      commentable
+        ? {
+            drafts: drafts.drafts,
+            picked,
+            pick: (path, lines, index, extend) =>
+              setPicked((was) => pickRow(was, path, lines, index, extend)),
+            save: (body) => {
+              const file = layout.find((f) => f.file.path === picked?.path);
+              const spot = file && picked ? pickSpot(file.lines, picked) : null;
+              if (spot) drafts.add(spot, body.trim());
+              setPicked(null);
+            },
+            cancel: () => setPicked(null),
+            edit: drafts.edit,
+            remove: drafts.remove,
+          }
+        : null,
+    // `drafts` is a new object each render; its list is what changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [commentable, drafts.drafts, drafts.sha, picked, layout],
   );
   const fold = useCallback(
     (path: string) =>
@@ -199,6 +248,11 @@ export function PrFocus({
             session={session}
             href={href}
             now={now}
+            drafts={drafts}
+            onJump={(path) => {
+              const i = layout.findIndex((f) => f.file.path === path);
+              if (i >= 0) goToFile(i);
+            }}
             onActed={() => setReload((r) => r + 1)}
           />
           <PresentationCard detail={detail} known={known ?? null} loading={!detail} />
@@ -206,14 +260,37 @@ export function PrFocus({
           <section className="prfocus-section" aria-labelledby="prfocus-diff">
             <h3 id="prfocus-diff" className="prfocus-h">
               <span className="prfocus-num">04</span> the diff
-              {detail && (
+              {detail && !showingSince && (
                 <span className="prfocus-sub">
                   {detail.files.length} files · +{detail.additions} −{detail.deletions} · against{' '}
                   {detail.baseRef} · <kbd>j</kbd> <kbd>k</kbd> step through files
+                  {commentable && ' · click a line number to comment'}
+                </span>
+              )}
+              {showingSince && since.since && (
+                <span className="prfocus-sub">
+                  {since.since.files.length} files · {since.since.commits.length} commit
+                  {since.since.commits.length === 1 ? '' : 's'} · {since.since.from.slice(0, 7)} →{' '}
+                  {since.since.to.slice(0, 7)}
                 </span>
               )}
             </h3>
-            {detail ? (
+            {review && standing && (
+              <ReviewBar
+                review={review}
+                standing={standing}
+                showingSince={showingSince}
+                onShow={setSinceReview}
+              />
+            )}
+            {showingSince && <SinceCommits since={since} />}
+            {showingSince && !since.since ? (
+              <p className={since.status === 'error' ? 'ifocus-error' : 'label ifocus-loading'}>
+                {since.status === 'error'
+                  ? `couldn't read the change since the review: ${since.error}`
+                  : 'reading the change since the review…'}
+              </p>
+            ) : detail ? (
               <>
                 {detail.diffError && (
                   <p className="prfocus-warn">
@@ -233,6 +310,7 @@ export function PrFocus({
                   scroller={scroller}
                   current={current}
                   onFold={fold}
+                  comments={comments}
                 />
               </>
             ) : (
@@ -256,6 +334,68 @@ export function PrFocus({
 
 type Loaded = ReturnType<typeof usePullDetail>;
 
+/**
+ * Where the last request for changes stands (#81): with the agent while the review is on the
+ * head; once a commit lands after it, a switch between the whole diff and the change since.
+ */
+function ReviewBar({
+  review,
+  standing,
+  showingSince,
+  onShow,
+}: {
+  review: NonNullable<PullRequest['review']>;
+  standing: 'working' | 'since';
+  showingSince: boolean;
+  onShow: (since: boolean) => void;
+}) {
+  return (
+    <div className="prreview" data-standing={standing}>
+      <span className="label">
+        {standing === 'working'
+          ? 'changes requested · agent working'
+          : 'changes requested · pushed since'}
+      </span>
+      <a className="prfocus-mono" href={review.url} target="_blank" rel="noreferrer noopener">
+        review on {review.sha.slice(0, 7)} ↗
+      </a>
+      {standing === 'since' && (
+        <span className="prreview-switch" role="group" aria-label="Which diff">
+          <button type="button" aria-pressed={!showingSince} onClick={() => onShow(false)}>
+            whole PR
+          </button>
+          <button type="button" aria-pressed={showingSince} onClick={() => onShow(true)}>
+            since review
+          </button>
+        </span>
+      )}
+    </div>
+  );
+}
+
+/** The commits after the review, oldest first: what the agent did about it. */
+function SinceCommits({ since }: { since: ReturnType<typeof useSince> }) {
+  if (!since.since) return null;
+  const { commits, status } = since.since;
+  return (
+    <ol className="prsince">
+      {status === 'diverged' && (
+        <li className="prfocus-warn">
+          The branch was rewritten after the review (a force push), so this is from where the two
+          histories meet.
+        </li>
+      )}
+      {commits.map((c) => (
+        <li key={c.sha}>
+          <span className="prfocus-mono">{c.sha.slice(0, 7)}</span>
+          <span>{c.message.split('\n')[0]}</span>
+          {c.author && <span className="prfocus-quiet">{c.author}</span>}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
 function Loading({ loaded, what }: { loaded: Loaded; what: string }) {
   return loaded.status === 'error' ? (
     <p className="ifocus-error">
@@ -277,6 +417,8 @@ function Why({
   session,
   href,
   now,
+  drafts,
+  onJump,
   onActed,
 }: {
   projectId: string;
@@ -287,6 +429,8 @@ function Why({
   session: ReturnType<typeof pullSession>;
   href: string | null;
   now: number;
+  drafts: Drafts;
+  onJump: (path: string) => void;
   onActed: () => void;
 }) {
   const { pathname } = useLocation();
@@ -388,6 +532,15 @@ function Why({
             detail={detail}
             known={known}
             closes={closes}
+            onActed={onActed}
+          />
+          <RequestChanges
+            projectId={projectId}
+            pr={pr}
+            detail={detail}
+            known={known}
+            drafts={drafts}
+            onJump={onJump}
             onActed={onActed}
           />
           <div className="prfocus-actions">

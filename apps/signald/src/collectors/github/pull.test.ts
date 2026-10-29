@@ -320,6 +320,7 @@ describe('GET /api/pull/:owner/:repo/:n', () => {
   const app = createApp(config, {
     pulls: {
       forget: () => undefined,
+      since: async () => ({ ok: false, status: 404, error: 'unused' }),
       get: async (projectId, n) =>
         projectId === ID && n === 82
           ? { ok: true, detail }

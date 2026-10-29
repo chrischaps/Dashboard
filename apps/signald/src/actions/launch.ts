@@ -100,6 +100,11 @@ export interface Planned {
   prompt: string;
   /** `--worktree`'s name, for the worktree target. */
   worktree: string | null;
+  /**
+   * A folder to start in other than the project's checkout: #81's review fixer starts in the
+   * PR's own worktree, where its branch and its claim already are.
+   */
+  cwd?: string | null;
 }
 
 /**
@@ -393,6 +398,11 @@ export interface LauncherDeps {
 export interface Launcher {
   targets(): LaunchTargetInfo[];
   launch(body: LaunchBody): Promise<LaunchAnswer>;
+  /**
+   * One local `--bg` session the caller planned itself, its prompt and folder included (#81: a
+   * new session to fix a PR, with the review as its brief). Recorded and linked like `launch`.
+   */
+  launchPlanned(body: LaunchBody, p: Planned): Promise<LaunchOutcome>;
 }
 
 export function launcher(deps: LauncherDeps): Launcher {
@@ -449,13 +459,15 @@ export function launcher(deps: LauncherDeps): Launcher {
       r = await spawn('ssh', sshArgs(host, dir, args));
       list = () => spawn('ssh', [host, 'claude agents --json --all']);
     } else {
-      r = await claude(args, { cwd: project.path, handsOff: true });
+      r = await claude(args, { cwd: p.cwd ?? project.path, handsOff: true });
       list = () => claude(['agents', '--json', '--all'], { cwd: project.path });
     }
     const bg = r.exitCode === 0 ? parseBackgrounded(r.stdout) : null;
     if (!bg)
       return failed(run, p, r.exitCode === 0 ? `no session id in: ${plain(r.stdout)}` : refusal(r));
-    const worktree = p.worktree ? join(project.path, '.claude', 'worktrees', p.worktree) : null;
+    const worktree = p.worktree
+      ? join(project.path, '.claude', 'worktrees', p.worktree)
+      : (p.cwd ?? null);
     const started = runs.update(run.id, {
       status: 'running',
       result: { shortId: bg.shortId, ...(worktree ? { worktree } : {}) },
@@ -555,6 +567,19 @@ export function launcher(deps: LauncherDeps): Launcher {
 
   return {
     targets: () => targetsFor(deps.laptop()),
+
+    async launchPlanned(body, p) {
+      const project = deps.snapshot().projects[body.projectId]!;
+      const run = runs.create({
+        kind: 'agent',
+        args: bgArgs(p, body),
+        target: body.target,
+        projectId: project.id,
+        issueN: p.issues[0] ?? null,
+        skillId: null,
+      });
+      return launchBg(body, project, p, run, null);
+    },
 
     async launch(body) {
       const state = deps.snapshot();

@@ -115,6 +115,7 @@ function setup(
     mergePolicy: () => policy,
     pulls: {
       get: () => Promise.resolve({ ok: false, status: 404, error: 'unused' }),
+      since: () => Promise.resolve({ ok: false, status: 404, error: 'unused' }),
       forget: (_projectId, n) => void forgotten.push(n),
     },
   });

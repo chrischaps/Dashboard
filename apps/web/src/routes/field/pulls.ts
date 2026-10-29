@@ -1,5 +1,5 @@
 import type { PullRequest, Snapshot } from '@signal/shared';
-import { pullKey } from '@signal/shared';
+import { pullKey, reviewStanding } from '@signal/shared';
 
 /**
  * Where an open PR stands for review (#78). Every PR is opened by the GitHub user Chris
@@ -9,13 +9,16 @@ import { pullKey } from '@signal/shared';
  * - draft: its agent hasn't finished.
  * - fix: its checks failed, or it conflicts with its base. It needs an agent, not a review.
  * - running: its checks are still running, or GitHub hasn't worked out whether it merges.
+ * - changes: Chris asked for changes (#81) and the agent hasn't pushed since. Its agent's turn.
  * - ready: not a draft, checks green, mergeable. A decision for Chris, like `needs-decision`.
+ *   After a request for changes, a new commit makes it ready again.
  *
  * A head with no checks at all (every TheCapitol PR) has nothing failing, so it can be ready.
  */
-export type PullStatus = 'ready' | 'fix' | 'running' | 'draft';
+export type PullStatus = 'ready' | 'fix' | 'changes' | 'running' | 'draft';
 
 export function pullStatus(pr: PullRequest): PullStatus {
+  if (reviewStanding(pr) === 'working') return 'changes';
   if (pr.isDraft) return 'draft';
   if (pr.checks === 'failure' || pr.checks === 'error' || pr.mergeable === 'conflicting')
     return 'fix';
@@ -24,8 +27,14 @@ export function pullStatus(pr: PullRequest): PullStatus {
   return 'ready';
 }
 
-/** Ready first, then the ones that need a fix, then the ones still running, drafts last. */
-export const STATUS_ORDER: Record<PullStatus, number> = { ready: 0, fix: 1, running: 2, draft: 3 };
+/** Ready first, then the ones that need a fix, back with their agent, still running; drafts last. */
+export const STATUS_ORDER: Record<PullStatus, number> = {
+  ready: 0,
+  fix: 1,
+  changes: 2,
+  running: 3,
+  draft: 4,
+};
 
 /** A PR's checks in a few characters: "✓ checks", "✗ checks", "◌ checks", "no checks". */
 export function checksLabel(pr: PullRequest): {
@@ -62,6 +71,7 @@ export const sizeLabel = (pr: PullRequest): string =>
 
 /** Why a PR that isn't ready isn't, in a word or two. */
 export function blocker(pr: PullRequest): string | null {
+  if (reviewStanding(pr) === 'working') return 'changes requested · agent working';
   if (pr.isDraft) return 'draft';
   if (pr.checks === 'failure' || pr.checks === 'error') return 'checks failing';
   if (pr.mergeable === 'conflicting') return 'conflicts';

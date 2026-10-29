@@ -690,3 +690,239 @@
 .prclose {
   color: var(--text-soft);
 }
+
+/* --- Line comments (#81) ---------------------------------------------------------------------
+   A row's numbers are a button: click to comment, shift-click to stretch over the hunk. Picked
+   rows carry a signal bar; a drafted row a diamond. Notes hang under their last line, pinned to
+   the left edge while the code scrolls sideways. */
+
+.prdiff-body {
+  container-type: inline-size;
+}
+.prdiff-pick {
+  grid-column: 1 / 3;
+  display: grid;
+  grid-template-columns: 5ch 5ch;
+  height: 20px;
+  margin: 0;
+  padding: 0;
+  font: inherit;
+  line-height: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+.prdiff-pick:focus-visible > .prdiff-n {
+  outline: var(--focus-ring);
+  outline-offset: -2px;
+}
+.prdiff[data-commenting] .prdiff-row:hover .prdiff-n {
+  color: var(--signal);
+  background: rgb(92 225 255 / 0.08);
+}
+.prdiff-row[data-picked] {
+  box-shadow: inset 3px 0 0 var(--signal);
+}
+.prdiff-row[data-picked] .prdiff-n {
+  color: var(--ice);
+  background: rgb(92 225 255 / 0.14);
+}
+.prdiff-row[data-drafted] .prdiff-n:first-child::before {
+  content: '◆';
+  float: left;
+  padding-left: 4px;
+  color: var(--attention);
+  font-size: 9px;
+}
+
+.prnote {
+  position: sticky;
+  left: 0;
+  box-sizing: border-box;
+  width: min(720px, 100cqi);
+  margin: 6px 0 8px 10ch;
+  padding: 9px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: var(--fs-small);
+  white-space: normal;
+  background: rgb(8 18 28 / 0.96);
+  border: 1px solid var(--edge-faint);
+  border-left: 3px solid var(--attention);
+}
+.prnote-new {
+  border-left-color: var(--signal);
+  box-shadow: var(--glow);
+}
+.prnote-where {
+  color: var(--muted);
+}
+.prnote-mark {
+  color: var(--attention);
+}
+.prnote-hint {
+  text-transform: none;
+  letter-spacing: 0;
+}
+.prnote-body {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--text);
+  line-height: 1.5;
+}
+.prnote textarea {
+  resize: vertical;
+  min-height: 60px;
+  padding: 7px 9px;
+  font: inherit;
+  color: var(--text);
+  background: rgb(0 0 0 / 0.3);
+  border: 1px solid var(--edge);
+}
+.prnote textarea:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-offset);
+}
+.prnote-do {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.prnote-do .chip {
+  min-height: 32px;
+  padding: 4px 10px;
+  font-size: var(--fs-small);
+}
+.prnote-save:not(:disabled) {
+  color: var(--signal);
+  border-color: var(--edge);
+}
+
+/* Request changes: the drafts at a glance, where the review goes, what came back. */
+.prchanges {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.prchanges-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding-left: 18px;
+  font-size: var(--fs-small);
+}
+.prchanges-list li {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  min-width: 0;
+}
+.prchanges-list .prtalk-place {
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.prchanges-said {
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--text-soft);
+}
+.prchanges-how {
+  padding: 1px 6px;
+  font-size: var(--fs-label);
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
+  color: var(--on-accent);
+  background: var(--signal);
+}
+.prchanges-how[data-how='copy'] {
+  background: var(--attention);
+}
+.prchanges-interrupt {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  font-size: var(--fs-small);
+  color: var(--attention-ink);
+}
+.prsent-links {
+  margin: 0;
+  padding-left: 18px;
+}
+.prsent-handed[data-tone='error'] {
+  color: var(--attention-ink);
+}
+.prpaste {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.prpaste textarea {
+  resize: vertical;
+  padding: 7px 9px;
+  font: inherit;
+  font-size: var(--fs-small);
+  color: var(--text-soft);
+  background: rgb(0 0 0 / 0.3);
+  border: 1px solid var(--edge-faint);
+}
+
+/* Where the last request for changes stands, and the switch to the change since it. */
+.prreview {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  font-size: var(--fs-small);
+  border-left: 3px dotted var(--live);
+  background: rgb(182 255 92 / 0.05);
+}
+.prreview .label {
+  color: var(--live);
+}
+.prreview[data-standing='since'] {
+  border-left: 3px solid var(--attention);
+  background: rgb(255 159 67 / 0.06);
+}
+.prreview[data-standing='since'] .label {
+  color: var(--attention-ink);
+}
+.prreview-switch {
+  display: inline-flex;
+  margin-left: auto;
+  border: 1px solid var(--edge);
+}
+.prreview-switch button {
+  padding: 4px 10px;
+  font: inherit;
+  font-size: var(--fs-small);
+  color: var(--text-soft);
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+.prreview-switch button[aria-pressed='true'] {
+  color: var(--on-accent);
+  background: var(--signal);
+}
+.prsince {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0 0 12px;
+  padding: 0;
+  list-style: none;
+  font-size: var(--fs-small);
+}
+.prsince li {
+  display: flex;
+  gap: 10px;
+}

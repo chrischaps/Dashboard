@@ -59,6 +59,7 @@ export function Board({ projectId }: { projectId: string }) {
   const prFocus = (n: number) => prFocusPath(projectId, n);
   const ready = lanes.review.filter((c) => c.status === 'ready').length;
   const fix = lanes.review.filter((c) => c.status === 'fix').length;
+  const back = lanes.review.filter((c) => c.status === 'changes').length;
 
   return (
     <div className="board">
@@ -120,7 +121,13 @@ export function Board({ projectId }: { projectId: string }) {
         count={lanes.review.length}
         meta={
           lanes.review.length
-            ? [`${ready} ready`, fix ? `${fix} need a fix` : null].filter(Boolean).join(' · ')
+            ? [
+                `${ready} ready`,
+                fix ? `${fix} need a fix` : null,
+                back ? `${back} with the agent` : null,
+              ]
+                .filter(Boolean)
+                .join(' · ')
             : 'open PRs'
         }
         empty="no open PRs"
@@ -325,6 +332,7 @@ function Card({
 const STATUS_GLYPH: Record<PullStatus, string> = {
   ready: '◆',
   fix: '✗',
+  changes: '↺',
   running: '◌',
   draft: '○',
 };

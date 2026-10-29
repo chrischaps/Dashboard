@@ -22,18 +22,8 @@ export interface PrAction {
 }
 
 /**
- * The seams M7 still has to fill. Open on GitHub isn't here: it's a plain link (and `o`).
- * Approve & merge, Update branch, Mark ready and Close are #80's (`PrActions.tsx`), over
- * `POST /api/pull/…/:verb`; `postPrAction(…, 'comment', { body })` posts one comment.
- *   comments  #81 sets `run`: the line comments written in the diff, sent back to the agent.
- *             Diff lines carry `data-path`, `data-side` and `data-line` (`DiffLineRef`).
+ * Seams for actions still to come. M7 filled its own: Open on GitHub is a plain link (and `o`);
+ * Approve & merge, Update branch, Mark ready and Close are #80's (`PrActions.tsx`); Request
+ * changes is #81's (`RequestChanges.tsx`), all over `POST /api/pull/…/:verb`.
  */
-export const PR_ACTIONS: PrAction[] = [
-  {
-    key: 'comments',
-    label: 'Send line comments to the agent',
-    asks: true,
-    run: null,
-    pending: 'Line comments arrive with #81',
-  },
-];
+export const PR_ACTIONS: PrAction[] = [];

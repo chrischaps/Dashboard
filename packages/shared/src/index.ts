@@ -46,3 +46,5 @@ export * from './pulls.ts';
 export * from './usage.ts';
 // Approve & merge (#80) and the PR actions #81 reuses: merge, update, ready, close, comment.
 export * from './pr-actions.ts';
+// Request changes (#81): line comments as one review, handed back to the agent.
+export * from './review.ts';
