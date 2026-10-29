@@ -2,12 +2,11 @@ import type { CommandSource, Command } from '../actions/seams';
 import { prFocusPath } from '../routes/field/pr-focus';
 import { blocker, openPulls, sizeLabel } from '../routes/field/pulls';
 import { projectPath } from '../routes/project/route';
-import { openExternal } from './goCommands';
 
 /**
  * #78's verbs: "review #N" for every open PR (it opens PR focus, #79), "open PRs" for each
- * project with any (its Board, where the Review lane is), and each PR on GitHub. Ready PRs
- * come first, oldest first, the order Needs you lists them in.
+ * project with any (its Board, where the Review lane is). #79's `go:pr-github` covers each PR
+ * on GitHub. Ready PRs come first, oldest first, the order Needs you lists them in.
  */
 export const reviewCommands: CommandSource = ({ state }) => {
   const pulls = openPulls(state).sort(
@@ -37,26 +36,16 @@ export const reviewCommands: CommandSource = ({ state }) => {
     const why = blocker(pr);
     const keywords = ['review', 'pr', 'pull request', projectName, pr.projectId, pr.headRef];
     if (pr.issueN != null) keywords.push(`#${pr.issueN}`);
-    out.push(
-      {
-        id: `review:pr:${pr.projectId}#${pr.n}`,
-        label: `Review #${pr.n} ${pr.title}`,
-        group: 'go',
-        hint: [projectName, status === 'ready' ? 'ready' : why, sizeLabel(pr)]
-          .filter(Boolean)
-          .join(' · '),
-        keywords,
-        run: ({ navigate }) => navigate(prFocusPath(pr.projectId, pr.n)),
-      },
-      {
-        id: `review:pr-github:${pr.projectId}#${pr.n}`,
-        label: `Open PR #${pr.n} on GitHub`,
-        group: 'go',
-        hint: `${pr.title} · ${projectName} ↗`,
-        keywords: ['github', ...keywords],
-        run: () => openExternal(pr.url),
-      },
-    );
+    out.push({
+      id: `review:pr:${pr.projectId}#${pr.n}`,
+      label: `Review #${pr.n} ${pr.title}`,
+      group: 'go',
+      hint: [projectName, status === 'ready' ? 'ready' : why, sizeLabel(pr)]
+        .filter(Boolean)
+        .join(' · '),
+      keywords,
+      run: ({ navigate }) => navigate(prFocusPath(pr.projectId, pr.n)),
+    });
   }
   return out;
 };

@@ -195,20 +195,3 @@ a.board-card-body:focus-visible {
 .board-card-facts [data-tone='signal'] {
   color: var(--signal);
 }
-
-/* PR focus's stand-in (PrPending.tsx) until #79 fills `PrFocusSlot`. */
-.prpend-title {
-  margin: 4px 0 10px;
-  font-size: 15px;
-  line-height: 1.45;
-  color: var(--bright);
-}
-.prpend-facts [data-tone='live'] {
-  color: var(--live);
-}
-.prpend-facts [data-tone='attention'] {
-  color: var(--attention);
-}
-.prpend-facts [data-tone='signal'] {
-  color: var(--signal);
-}

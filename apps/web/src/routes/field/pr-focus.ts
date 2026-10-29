@@ -1,17 +1,11 @@
-import { useCallback } from 'react';
-import { useNavigate } from 'react-router';
 import { projectPath } from '../project/route';
 
 /**
- * Where a PR opens (#78): its project, pulled forward on the Board, with the PR in PR focus
- * (#79, `PrFocusSlot` in project/seams.tsx) over it. Like Decide, the Field stays mounted
- * underneath, so closing lands back where the PR was picked.
+ * Where a PR opens (#78): its project's Board with `?pr=N`, which PR focus (#79) reads.
+ *
+ * A shim until #87 lands: #79 owns the seam (`PR_PARAM`, `PrFocusSlot`) and exports the real
+ * `prFocusPath` / `useOpenPrFocus` from `routes/project/pr/open.ts`. Once it merges, import
+ * those instead and delete this file. It builds the same URL, so nothing else changes.
  */
 export const prFocusPath = (projectId: string, n: number): string =>
-  projectPath(projectId, 'board', { pr: n });
-
-/** A ready PR's click: opens it in PR focus. */
-export function useOpenPrFocus(): (projectId: string, n: number) => void {
-  const navigate = useNavigate();
-  return useCallback((projectId, n) => void navigate(prFocusPath(projectId, n)), [navigate]);
-}
+  `${projectPath(projectId, 'board')}?pr=${n}`;

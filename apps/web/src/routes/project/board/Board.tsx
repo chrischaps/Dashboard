@@ -3,6 +3,7 @@ import { Link } from 'react-router';
 import { useSignal } from '../../../store/signal';
 import { Pane } from '../../../ui/Pane';
 import { waited } from '../../field/needs';
+import { prFocusPath } from '../../field/pr-focus';
 import { blocker, checksLabel, mergeLabel, sizeLabel, type PullStatus } from '../../field/pulls';
 import { projectPath } from '../route';
 import { board, type WorkingCard } from './lanes';
@@ -54,7 +55,7 @@ export function Board({ projectId }: { projectId: string }) {
       flagged={unclaimed}
     />
   );
-  const prFocus = (n: number) => projectPath(projectId, 'board', { pr: n });
+  const prFocus = (n: number) => prFocusPath(projectId, n);
   const ready = lanes.review.filter((c) => c.status === 'ready').length;
   const fix = lanes.review.filter((c) => c.status === 'fix').length;
 

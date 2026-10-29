@@ -4,7 +4,8 @@ import { Pane } from '../../ui/Pane';
 import { Button, Chip } from '../../ui/primitives';
 import { useOpenIssueFocus } from './issue-focus';
 import { needsYou, waited, type Decision } from './needs';
-import { useOpenPrFocus } from './pr-focus';
+import { useNavigate } from 'react-router';
+import { prFocusPath } from './pr-focus';
 import { checksLabel, reviewQueue, sizeLabel, type ReviewPull } from './pulls';
 import './NeedsYou.css';
 
@@ -110,7 +111,7 @@ function PullList({
   pulls: ReviewPull[];
   kind: 'ready' | 'fix';
 }) {
-  const openPrFocus = useOpenPrFocus();
+  const navigate = useNavigate();
   if (pulls.length === 0) return null;
   return (
     <section className="needs-pulls" data-kind={kind} aria-label={label}>
@@ -123,7 +124,7 @@ function PullList({
             <button
               type="button"
               className="needs-row needs-pull"
-              onClick={() => openPrFocus(pr.projectId, pr.n)}
+              onClick={() => void navigate(prFocusPath(pr.projectId, pr.n))}
               aria-label={`Review ${projectName} PR #${pr.n}: ${pr.title}, ${checksLabel(pr).text}, open ${waited(days)}`}
               title={`${projectName} · ${sizeLabel(pr)}`}
             >
