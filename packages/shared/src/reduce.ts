@@ -1,6 +1,7 @@
 import { RUN_WINDOW } from './actions.ts';
 import { STREAM_WINDOW, type Patch, type SignalEvent, type Snapshot } from './events.ts';
 import { issueKey, pullKey } from './model.ts';
+import { emptyUsage, withReading } from './usage.ts';
 
 export const emptySnapshot = (): Snapshot => ({
   cursor: 0,
@@ -14,6 +15,7 @@ export const emptySnapshot = (): Snapshot => ({
   pulls: {},
   skills: {},
   runs: {},
+  usage: emptyUsage(),
   stream: [],
 });
 
@@ -94,6 +96,9 @@ function applyEvent(s: Snapshot, e: SignalEvent): Snapshot {
     }
     case 'run.updated':
       return { ...s, runs: newestRuns({ ...s.runs, [e.run.id]: e.run }) };
+    // Claude usage (#88)
+    case 'usage.reading':
+      return { ...s, usage: withReading(s.usage, e.reading) };
   }
 }
 

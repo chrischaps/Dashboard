@@ -10,6 +10,7 @@ import type {
   Worktree,
 } from './model.ts';
 import type { Run, Skill } from './actions.ts';
+import type { Usage, UsageReading } from './usage.ts';
 
 /**
  * Everything a collector can tell the store (DESIGN.md §10). Each one is applied to SQLite,
@@ -50,7 +51,9 @@ export type SignalEvent =
   // Skills (#24): the registry's changes in one batch, like notes.synced (not in the Stream).
   | { kind: 'skills.synced'; upserted: Skill[]; removed: string[] }
   // Runs (#24's seam, apps/signald/src/actions/runs.ts): a run row, whole, each time it moves.
-  | { kind: 'run.updated'; run: Run };
+  | { kind: 'run.updated'; run: Run }
+  // Claude usage (#88): a new status-line reading of the session and weekly limits (not in the Stream).
+  | { kind: 'usage.reading'; reading: UsageReading };
 
 export type SignalEventKind = SignalEvent['kind'];
 
@@ -78,6 +81,8 @@ export interface Snapshot {
   skills: Record<string, Skill>;
   /** The newest `RUN_WINDOW` runs, keyed by `Run.id` (#24). */
   runs: Record<string, Run>;
+  /** The latest Claude usage reading and a week of session peaks (#88). */
+  usage: Usage;
   /** The most recent Stream rows, newest first. */
   stream: StreamEntry[];
 }

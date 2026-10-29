@@ -231,6 +231,19 @@ export const MIGRATIONS: readonly string[] = [
     PRIMARY KEY (project_id, n)
   );
   `,
+
+  // Migration 8 (#88, Claude usage): the latest status-line reading, one row, whole, as JSON;
+  // and the session window's peak % per hour for the last week, for the meter's sparkline.
+  /* 8 */ `
+  CREATE TABLE usage_latest (
+    id       INTEGER PRIMARY KEY CHECK (id = 1),
+    reading  TEXT NOT NULL
+  );
+  CREATE TABLE usage_hour (
+    hour         TEXT PRIMARY KEY,
+    session_pct  REAL NOT NULL
+  );
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

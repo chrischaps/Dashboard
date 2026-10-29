@@ -11,6 +11,7 @@ import { githubCollector } from './collectors/github.js';
 import { registryCollector } from './collectors/registry.js';
 import { sessionsCollector } from './collectors/sessions.js';
 import { skillsCollector } from './collectors/skills.js';
+import { usageCollector } from './collectors/usage.js';
 import { vaultCollector } from './collectors/vault.js';
 import { worktreesCollector } from './collectors/worktrees.js';
 import { startCollectors, type Collector } from './collectors/collector.js';
@@ -50,6 +51,7 @@ const collectors: Collector[] = config.fake
         index: vaultIndex,
       }),
       skillsCollector(),
+      usageCollector(),
       // Opt-in per project, read at startup like hydrateVault.
       retirer({
         after: (projectId) => retireAfter(projectId),

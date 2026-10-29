@@ -18,6 +18,16 @@ pnpm start   # builds the UI, then signald serves it from apps/web/dist
 
 `pnpm lint`, `pnpm format:check`, `pnpm typecheck` and `pnpm test` are what CI runs.
 
+### Claude usage on the Field
+
+The usage meter (#88) reads the `rate_limits` block Claude Code passes to its status line. On each machine, add one line to your status line script, after it reads its input:
+
+```bash
+printf '%s' "$input" | bash ~/dev/Dashboard/scripts/usage-hook.sh
+```
+
+Or, with no status line script of your own, wrap one: `"command": "bash ~/dev/Dashboard/scripts/usage-hook.sh bash ~/.claude/statusline-command.sh"`. The hook writes `~/.signal/usage/<host>.json`. Set `SIGNAL_USAGE_DIR` to a synced folder, for both the hook and signald, to see the newest reading from any machine.
+
 ## Layout
 
 | Path                  | What it is                                                                                                   |

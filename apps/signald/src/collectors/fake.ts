@@ -1,4 +1,10 @@
-import { issueKey, type Issue, type Session, type SignalEvent } from '@signal/shared';
+import {
+  issueKey,
+  type Issue,
+  type Session,
+  type SignalEvent,
+  type UsageReading,
+} from '@signal/shared';
 import type { Collector, CollectorContext } from './collector.js';
 
 const PROJECT = 'demo';
@@ -31,7 +37,16 @@ export function fakeCollector(intervalMs = 1000): Collector {
       if (!ctx.snapshot().projects[PROJECT]) ctx.publish(...seed(new Date()));
       let tick = ctx.snapshot().cursor;
       const timer = setInterval(() => ctx.publish(step(ctx, ++tick, new Date())), intervalMs);
-      return () => clearInterval(timer);
+      // Usage (#88): a week of hourly readings once, then one every ten ticks.
+      if (!ctx.snapshot().usage.latest) ctx.publish(...usageWeek(new Date()));
+      const usage = setInterval(
+        () => ctx.publish({ kind: 'usage.reading', reading: usageAt(new Date()) }),
+        intervalMs * 10,
+      );
+      return () => {
+        clearInterval(timer);
+        clearInterval(usage);
+      };
     },
   };
 }
@@ -127,5 +142,44 @@ function session(i: number, tick: number, at: string): Session {
     rssBytes: Math.round((300 + 120 * Math.sin(tick / 3 + i)) * 1024 * 1024),
     startedAt: at,
     seenAt: at,
+  };
+}
+
+/** A week of fake readings, an hour apart, so the sparkline has a shape. */
+function usageWeek(now: Date): SignalEvent[] {
+  const events: SignalEvent[] = [];
+  for (let h = 24 * 7 - 1; h >= 0; h--)
+    events.push({
+      kind: 'usage.reading',
+      reading: usageAt(new Date(now.getTime() - h * 3_600_000)),
+    });
+  return events;
+}
+
+/**
+ * A believable reading at `at`: the session window climbs through each 5-hour block and resets,
+ * busier in the working day; the week creeps up toward its Thursday reset.
+ */
+export function usageAt(at: Date): UsageReading {
+  const hours = at.getTime() / 3_600_000;
+  const block = Math.floor(hours / 5);
+  const into = hours / 5 - block;
+  const day = at.getHours() >= 8 && at.getHours() < 23 ? 1 : 0.15;
+  const session = Math.min(98, into * (40 + 55 * Math.abs(Math.sin(block * 1.7))) * day);
+  const weekStart = 4 * 24 + 8;
+  const sinceReset = (hours - weekStart + 7 * 24 * 1000) % (7 * 24);
+  return {
+    source: 'statusline',
+    host: 'demo-host',
+    observedAt: at.toISOString(),
+    session: {
+      usedPct: Math.round(session * 10) / 10,
+      resetsAt: new Date((block + 1) * 5 * 3_600_000).toISOString(),
+    },
+    week: {
+      usedPct: Math.round((sinceReset / (7 * 24)) * 820) / 10,
+      resetsAt: new Date((hours - sinceReset + 7 * 24) * 3_600_000).toISOString(),
+    },
+    tiers: {},
   };
 }
