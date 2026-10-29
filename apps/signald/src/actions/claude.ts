@@ -12,7 +12,7 @@ import { run, type RunResult } from '../run.js';
  */
 export type Claude = (
   args: readonly string[],
-  options?: { cwd?: string; env?: Record<string, string> },
+  options?: { cwd?: string; env?: Record<string, string>; input?: string },
 ) => Promise<RunResult>;
 
 export interface ClaudeOptions {

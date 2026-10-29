@@ -7,7 +7,7 @@ import { checkSchema } from '../actions/schema.js';
 import { createApp } from '../app.js';
 import { loadConfig } from '../config.js';
 import { Store } from '../store/store.js';
-import { inputText } from './skill-runs.js';
+import { forClaude, inputText } from './skill-runs.js';
 
 // The repo's own test skill (#26), read as the registry would resolve it.
 const FIXTURE = fileURLToPath(
@@ -162,11 +162,11 @@ describe('POST /api/skills/run', () => {
     const store = Store.open({ path: ':memory:' });
     store.publish({ kind: 'project.upserted', project });
     store.publish({ kind: 'skills.synced', upserted: [haiku, plain], removed: [] });
-    const calls: { args: readonly string[]; cwd?: string }[] = [];
+    const calls: { args: readonly string[]; cwd?: string; input?: string }[] = [];
     let settle!: () => void;
     const settled = new Promise<void>((r) => (settle = r));
     const claude: Claude = async (args, opts) => {
-      calls.push({ args, cwd: opts?.cwd });
+      calls.push({ args, cwd: opts?.cwd, input: opts?.input });
       setTimeout(settle, 0);
       return { stdout, stderr: exitCode ? 'boom' : '', exitCode };
     };
@@ -213,16 +213,22 @@ describe('POST /api/skills/run', () => {
     expect(done.endedAt).not.toBeNull();
     expect(calls).toHaveLength(1);
     expect(calls[0]!.cwd).toBe(project.path);
+    expect(calls[0]!.input).toBe('');
     expect(calls[0]!.args).toEqual([
       '-p',
       '/status-haiku subject="skill panels"',
       '--output-format',
       'json',
       '--json-schema',
-      JSON.stringify(SCHEMA),
+      JSON.stringify(forClaude(SCHEMA)),
       '--model',
       'haiku',
     ]);
+  });
+
+  it('hands claude the schema without the $schema URI its validator refuses', () => {
+    expect(forClaude({ $schema: 'x', $id: 'y', type: 'object' })).toEqual({ type: 'object' });
+    expect(JSON.stringify(forClaude(SCHEMA))).not.toContain('2020-12');
   });
 
   it('fails a result that breaks the schema, keeping what came back and why', async () => {

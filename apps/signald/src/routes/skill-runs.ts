@@ -57,7 +57,7 @@ export const skillRunRoutes: RouteModule = (api, { store, actions }) => {
     let schema: unknown;
     try {
       schema = JSON.parse(await readFile(dashboard.schema, 'utf8')) as unknown;
-      schemaText = JSON.stringify(schema);
+      schemaText = JSON.stringify(forClaude(schema));
     } catch {
       return c.json({ error: `${skill.name}'s schema is missing or not JSON` }, 400);
     }
@@ -93,7 +93,8 @@ async function finish(
   schema: unknown,
 ): Promise<void> {
   try {
-    const out = await claude(args, { cwd });
+    // An empty, closed stdin: with an open one, `claude -p` waits 3 s for input first.
+    const out = await claude(args, { cwd, input: '' });
     const parsed = parseClaudeJson(out.stdout);
     if (!parsed.ok) {
       const why = out.exitCode !== 0 && out.stderr.trim() ? out.stderr.trim() : parsed.error;
@@ -114,6 +115,20 @@ async function finish(
   } catch (e) {
     runs.finish(id, 'failed', { error: e instanceof Error ? e.message : String(e) });
   }
+}
+
+/**
+ * The schema as claude's `--json-schema` takes it: without `$schema` and `$id`. Claude's
+ * validator refuses a draft 2020-12 `$schema` URI ("no schema with key or ref"), which
+ * `sweep`'s schema and most hand-written ones carry; the keywords themselves it reads fine.
+ * The daemon still checks the answer against the file as written.
+ */
+export function forClaude(schema: unknown): unknown {
+  if (typeof schema !== 'object' || schema === null || Array.isArray(schema)) return schema;
+  const rest = { ...(schema as Record<string, unknown>) };
+  delete rest.$schema;
+  delete rest.$id;
+  return rest;
 }
 
 /**
