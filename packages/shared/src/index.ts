@@ -50,3 +50,5 @@ export * from './pr-actions.ts';
 export * from './review.ts';
 // Sweep (#29): executing a plan by its hash, and the report.
 export * from './sweep.ts';
+// Request Work (#103): the proposal, its labels and the ticket body.
+export * from './request-work.ts';

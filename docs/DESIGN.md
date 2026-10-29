@@ -323,3 +323,49 @@ Interactive desktop sessions can't be stopped from outside safely. For those, Sw
 - **Several machines.** Claims are global and sessions are local. The Board marks claims "held elsewhere" when no local session matches.
 - **Session ↔ issue mapping depends on naming.** It only works because sessions are named `#N …`. The launcher enforces that convention, and others show as "unlinked".
 - **Name.** "Signal" is a working name, taken from the mock-ups. The repo is `Dashboard`.
+
+## 13. Request Work: from a request to tickets
+
+**Request Work** (#101) turns a described feature or bug, with a screenshot or two, into tickets an agent can pick up cold. The `request-work` skill (#105) reads the request against the project and proposes; Chris reviews in the proposal panel (#108); filing (#106) creates the issues. All three speak one shape (#103).
+
+### The proposal
+
+The skill's answer is a `RequestProposal`: `skills/request-work/result.schema.json`, with types and checks in `packages/shared/src/request-work.ts` and a worked example in `skills/request-work/examples/`.
+
+| Field | What it holds |
+|---|---|
+| `request` | The text as submitted, its image ids and the project (`owner/name`), unchanged |
+| `summary`, `kind` | One line on how the agent read it; `feature`, `bug`, `chore` or `mixed` |
+| `bodyOfWork` | `"none"`; `{ existing }`, an epic (`#101`) or a milestone label to join; or `{ new: { title, why } }`, an epic filed first with every ticket its sub-issue |
+| `tickets[]` | `key` (`a`, `b`, …), `title`, `kind`, `why`, `scope[]`, `doneWhen[]`, `impact` and `complexity` (each `{ level, reason }`), area `labels[]`, `dependsOn[]` (keys or `#n`), `risks[]` (`{ risk, likelihood, mitigation }`), `images[]`, `duplicateOf` (`#n` or null) |
+
+The schema says the shape. `checkProposal` says the rest, which a schema can't: every `dependsOn` key names a ticket, nothing depends on itself, there is no cycle (it names one, `a → c → a`), images come from the request, and no ticket lists a label its fields own. `filingOrder` files each ticket after the ones it waits on, so each body can name its dependencies by their new numbers. The schema reaches claude through #26's `forClaude`; a test keeps it to keywords the daemon's `checkSchema` reads, and on 2.1.312 `claude -p --json-schema` took it and Haiku answered a valid proposal.
+
+### The body template
+
+`ticketBody` renders a ticket in the shape #101's sub-issues are written in, and `epicBody` a new epic, with its tickets as a lettered table:
+
+1. **The why**, then the ticket's images once filing has uploaded them.
+2. **Scope**, as bullets.
+3. **Done when**, as checkboxes, always ending "The change is presented (an Artifact page that shows it) and a Vault note is written" unless the last line already says so.
+4. **Depends on**: `#n`s or `Nothing.`, then `Part of #epic.`, `Blocks …` and `May duplicate #n.`
+5. **Risks**, a Risk / Likelihood / Mitigation table, left out when there are none.
+6. **Sizing**: **Impact: level.** reason **Complexity: level.** reason
+7. **The request**, quoted whole under a rule.
+
+### Labels
+
+`ticketLabels` gives a ticket its area labels, `enhancement` or `bug` by kind, `impact:<level>`, `complexity:<level>`, `requested`, and the milestone label it joins. Joining an epic is a sub-issue link, not a label. Filing creates whichever of these a repo lacks (`REQUEST_LABELS`); area and milestone labels are the repo's own.
+
+| Label | Means |
+|---|---|
+| `impact:high` | Changes how Chris works every day, or unblocks much else |
+| `impact:medium` | A real improvement, felt some of the time |
+| `impact:low` | Nice to have; few people or moments feel it |
+| `complexity:high` | Several parts or unknowns; days, likely more than one PR |
+| `complexity:medium` | One clear design, some new ground; about a day |
+| `complexity:low` | Well understood and local; hours |
+| `epic` | A body of work tracked by sub-issues |
+| `requested` | Filed by Request Work from a request |
+
+Three levels each, on purpose: a level is a judgement with a one-line reason, not an estimate. If three proves too coarse, widen the labels; they are the only stored form.

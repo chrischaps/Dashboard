@@ -1,0 +1,172 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/chrischaps/Dashboard/skills/request-work/result.schema.json",
+  "title": "RequestProposal",
+  "description": "What the request-work skill proposes from a request: how it read the request, the body of work it belongs to, and the tickets to file. It files nothing; filing (#106) turns an approved proposal into issues. The shape is DESIGN.md §13; the types are packages/shared/src/request-work.ts. What a schema can't say (every dependsOn key exists, no cycles, images come from the request) checkProposal says.",
+  "type": "object",
+  "required": ["schema", "request", "summary", "kind", "bodyOfWork", "tickets"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "signal.request-work.proposal/1" },
+    "request": {
+      "type": "object",
+      "description": "The request as it was submitted, unchanged.",
+      "required": ["text", "images", "project"],
+      "additionalProperties": false,
+      "properties": {
+        "text": { "type": "string", "minLength": 1 },
+        "images": {
+          "type": "array",
+          "description": "Ids of the images attached to the request (#104).",
+          "items": { "$ref": "#/$defs/ImageId" }
+        },
+        "project": {
+          "type": "string",
+          "description": "The project's GitHub repo, owner/name.",
+          "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+        }
+      }
+    },
+    "summary": {
+      "type": "string",
+      "description": "One line on how the agent read the request.",
+      "minLength": 1,
+      "maxLength": 240
+    },
+    "kind": { "enum": ["feature", "bug", "chore", "mixed"] },
+    "bodyOfWork": {
+      "description": "\"none\"; { existing } to join an epic (#n) or a milestone label; or { new } to file a new epic first, with every ticket a sub-issue of it.",
+      "anyOf": [
+        { "const": "none" },
+        {
+          "type": "object",
+          "required": ["existing"],
+          "additionalProperties": false,
+          "properties": {
+            "existing": {
+              "type": "string",
+              "description": "An epic issue (#101) or a milestone label (m8-request-work).",
+              "minLength": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["new"],
+          "additionalProperties": false,
+          "properties": {
+            "new": {
+              "type": "object",
+              "required": ["title", "why"],
+              "additionalProperties": false,
+              "properties": {
+                "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+                "why": { "type": "string", "minLength": 1 }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "tickets": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/Ticket" }
+    }
+  },
+  "$defs": {
+    "Level": { "enum": ["low", "medium", "high"] },
+    "Sizing": {
+      "type": "object",
+      "description": "A level and the one-line reason for it.",
+      "required": ["level", "reason"],
+      "additionalProperties": false,
+      "properties": {
+        "level": { "$ref": "#/$defs/Level" },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 240 }
+      }
+    },
+    "Key": {
+      "type": "string",
+      "description": "A ticket's local key, a, b, … z, then aa, ab, …",
+      "pattern": "^[a-z]{1,2}$"
+    },
+    "IssueRef": { "type": "string", "pattern": "^#[1-9][0-9]*$" },
+    "ImageId": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "Ticket": {
+      "type": "object",
+      "required": [
+        "key",
+        "title",
+        "kind",
+        "why",
+        "scope",
+        "doneWhen",
+        "impact",
+        "complexity",
+        "labels",
+        "dependsOn",
+        "risks",
+        "images",
+        "duplicateOf"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "key": { "$ref": "#/$defs/Key" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "kind": { "enum": ["feature", "bug", "chore"] },
+        "why": {
+          "type": "string",
+          "description": "The opening paragraph: who feels the problem and what changes for them.",
+          "minLength": 1
+        },
+        "scope": {
+          "type": "array",
+          "description": "What the work covers, one markdown bullet each.",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "doneWhen": {
+          "type": "array",
+          "description": "Checkable outcomes. The body template adds the presentation and Vault note line.",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "impact": { "$ref": "#/$defs/Sizing" },
+        "complexity": { "$ref": "#/$defs/Sizing" },
+        "labels": {
+          "type": "array",
+          "description": "Area labels the repo already has (ui, daemon). Not impact:, complexity:, epic or requested: those come from the fields.",
+          "items": { "type": "string", "minLength": 1, "maxLength": 50 }
+        },
+        "dependsOn": {
+          "type": "array",
+          "description": "Local keys of other tickets here, or existing issues as #n.",
+          "items": { "anyOf": [{ "$ref": "#/$defs/Key" }, { "$ref": "#/$defs/IssueRef" }] }
+        },
+        "risks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["risk", "likelihood", "mitigation"],
+            "additionalProperties": false,
+            "properties": {
+              "risk": { "type": "string", "minLength": 1 },
+              "likelihood": { "$ref": "#/$defs/Level" },
+              "mitigation": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        "images": {
+          "type": "array",
+          "description": "Which of the request's images belong in this ticket.",
+          "items": { "$ref": "#/$defs/ImageId" }
+        },
+        "duplicateOf": {
+          "description": "An open or recently closed issue this likely duplicates, or null.",
+          "anyOf": [{ "$ref": "#/$defs/IssueRef" }, { "type": "null" }]
+        }
+      }
+    }
+  }
+}
