@@ -1,4 +1,5 @@
 import type { ComponentType } from 'react';
+import type { PaneSize } from '../../ui/encodings';
 import { SkillDock } from '../../actions/skills/SkillDock';
 import { NeedsYou } from './NeedsYou';
 import { StreamPane } from './StreamPane';
@@ -8,12 +9,13 @@ import { WorkingPane } from './WorkingPane';
 // The places later work plugs into the Field without touching its layout.
 
 /**
- * Inside each project pane, between its heading and its last commit: a lime trace per
- * working session and a cyan tick per claim (#11). Renders nothing when there are none,
- * and the pane looks as it would without it.
+ * Inside each project pane, between its heading and its footer: a lime trace per working
+ * session and a cyan tick per claim (#11), then the last commit, cut to what the pane's size
+ * has room for (#130). Renders only the subject when there's no activity, and the pane looks
+ * as it would without it.
  */
-export function PaneTraces(props: { projectId: string }) {
-  return <Traces projectId={props.projectId} />;
+export function PaneTraces(props: { projectId: string; size?: PaneSize; subject?: string | null }) {
+  return <Traces {...props} />;
 }
 
 /**

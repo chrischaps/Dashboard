@@ -58,11 +58,9 @@ export function ProjectPane({
     </>
   );
 
+  // The traces slot also draws the last commit, so it can give the subject's room to agents.
   const body = tiny ? undefined : (
-    <>
-      <PaneTraces projectId={p.id} />
-      {p.lastSubject && <span className="field-subject">{p.lastSubject}</span>}
-    </>
+    <PaneTraces projectId={p.id} size={size} subject={p.lastSubject} />
   );
 
   const common = {

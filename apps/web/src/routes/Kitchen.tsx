@@ -1,8 +1,12 @@
 import { useState } from 'react';
+import type { Issue, Session } from '@signal/shared';
 import { PANE_DEPTHS, PANE_SIZES, type PaneDepth } from '../ui/encodings';
 import { Pane } from '../ui/Pane';
 import { Button, Chip, Sparkline, Trace } from '../ui/primitives';
+import { fitActivity } from './field/fit';
+import { TracesView } from './field/Traces';
 import './Kitchen.css';
+import './Field.css';
 
 // Sample data, taken from the D-Glass mock-up so the two can be compared side by side.
 const SIZE_SAMPLES = {
@@ -26,6 +30,38 @@ const WEEKS = {
   steady: [6, 9, 7, 11, 8, 10, 12, 9],
   quiet: [3, 1, 0, 0, 0, 0, 0, 0],
 };
+
+// The busiest project #130 asked every size to hold: three agents working, eleven idle, eight
+// claims and a long last commit.
+const BUSY_TRACES = [
+  [68, 'Draft a decision memo from Issue focus'],
+  [120, 'review the request resolution'],
+  [130, 'small panes overflow'],
+].map(([n, name], i): Session => ({
+  sessionId: `busy-${i}`,
+  pid: null,
+  projectId: 'kitchen/busy',
+  cwd: '',
+  kind: 'background',
+  name: name as string,
+  status: 'working',
+  issueN: n as number,
+  rssBytes: 0,
+  startedAt: '2026-10-29T08:00:00Z',
+  seenAt: '2026-10-29T08:00:00Z',
+}));
+const BUSY_CLAIMS = [27, 28, 68, 102, 103, 104, 120, 130].map((n): Issue => ({
+  projectId: 'kitchen/busy',
+  n,
+  title: '',
+  state: 'open',
+  labels: [],
+  updatedAt: '2026-10-29T08:00:00Z',
+  claimedBy: 'MSI-1793304550',
+  claimedAt: '2026-10-29T08:00:00Z',
+}));
+const BUSY = { traces: BUSY_TRACES, idle: 11, claims: BUSY_CLAIMS };
+const BUSY_SUBJECT = 'Filing finds images named by bare hash, and the panel sees its filing run';
 
 const SKILLS = ['next-issue', 'code-review', 'simplify', 'security-review', 'standup'];
 
@@ -252,6 +288,45 @@ export function Kitchen() {
               </figure>
             );
           })}
+        </div>
+      </section>
+
+      <section className="kitchen-section" aria-labelledby="k-busy">
+        <h2 id="k-busy" className="kitchen-h2">
+          Busy{' '}
+          <span className="label">
+            3 working · 11 idle · 8 claims — each size keeps what fits and counts the rest
+          </span>
+        </h2>
+        <div className="kitchen-row">
+          {PANE_SIZES.map((size) => (
+            <figure key={size} className="kitchen-figure" data-busy={size}>
+              <Pane
+                onClick={press(`Busy ${size}`)}
+                title="Signal"
+                meta={
+                  <span className="field-meta">
+                    {size !== 'xs' && size !== 's' && <span className="field-branch">main</span>}
+                    {size !== 'xs' && <span data-tone="live">ci ✓</span>}
+                    <span>2h</span>
+                  </span>
+                }
+                count={size === 'xs' ? undefined : 5}
+                size={size}
+                className="field-pane"
+                footer={size === 'xs' ? undefined : <Sparkline values={WEEKS.steady} />}
+              >
+                {size === 'xs' ? undefined : (
+                  <TracesView
+                    fit={fitActivity(BUSY, size)}
+                    claims={BUSY_CLAIMS}
+                    subject={BUSY_SUBJECT}
+                  />
+                )}
+              </Pane>
+              <figcaption className="label">{size}</figcaption>
+            </figure>
+          ))}
         </div>
       </section>
 
