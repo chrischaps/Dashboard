@@ -52,6 +52,8 @@ export * from './pulls.ts';
 export * from './usage.ts';
 // #126: the commit Signal is serving, and how it stands against main.
 export * from './build.ts';
+// #31: each collector's health, and how old the data on screen is.
+export * from './sources.ts';
 // Approve & merge (#80) and the PR actions #81 reuses: merge, update, ready, close, comment.
 export * from './pr-actions.ts';
 // Request changes (#81): line comments as one review, handed back to the agent.

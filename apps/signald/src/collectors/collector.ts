@@ -1,4 +1,4 @@
-import type { SignalEvent } from '@signal/shared';
+import type { SignalEvent, SourceName, SourceProblem } from '@signal/shared';
 import type { Store } from '../store/store.js';
 
 /**
@@ -10,6 +10,16 @@ export interface CollectorContext {
   publish(...events: SignalEvent[]): void;
   /** The store's current picture, e.g. to diff a fresh scan against. */
   snapshot: Store['snapshot'];
+  /**
+   * How a read went (#31), for a collector that feeds the screen: `ok()` after a good read,
+   * `fail()` with what's wrong and the fix. `everyMs` is how often it reads when well.
+   */
+  health(source: SourceName, everyMs: number): SourceReporter;
+}
+
+export interface SourceReporter {
+  ok(): void;
+  fail(problem: SourceProblem): void;
 }
 
 /**
@@ -33,6 +43,10 @@ export function contextFor(store: Store, name: string): CollectorContext {
       }
     },
     snapshot: () => store.snapshot(),
+    health: (source, everyMs) => ({
+      ok: () => store.reportSource(source, everyMs, null),
+      fail: (problem) => store.reportSource(source, everyMs, problem),
+    }),
   };
 }
 

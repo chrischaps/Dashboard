@@ -4,6 +4,8 @@ export interface RunResult {
   stdout: string;
   stderr: string;
   exitCode: number;
+  /** The program isn't installed, or isn't on signald's PATH (#31). */
+  missing?: boolean;
 }
 
 /**
@@ -15,7 +17,7 @@ export async function run(
   args: readonly string[],
   options: { cwd?: string; env?: Record<string, string>; input?: string } = {},
 ): Promise<RunResult> {
-  const { stdout, stderr, exitCode } = await execa(file, args, {
+  const result = await execa(file, args, {
     cwd: options.cwd,
     // Added to the inherited environment, e.g. GIT_COMMITTER_DATE in tests.
     env: options.env,
@@ -24,5 +26,7 @@ export async function run(
     shell: false,
     reject: false,
   });
-  return { stdout, stderr, exitCode: exitCode ?? -1 };
+  const { stdout, stderr, exitCode } = result;
+  const missing = 'code' in result && result.code === 'ENOENT';
+  return { stdout, stderr, exitCode: exitCode ?? -1, ...(missing ? { missing } : {}) };
 }

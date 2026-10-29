@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useSignal } from '../../../store/signal';
 import { signalFetch } from '../../../token';
 import { Pane } from '../../../ui/Pane';
+import { emptyWords, useFreshness } from '../../../ui/Freshness';
 import { age } from '../../field/model';
 import { daysSince, formatBytes } from '../sessions/model';
 import { Empty, IssueCell, State, Table, useNow } from '../sessions/parts';
@@ -46,11 +47,14 @@ export function WorktreesTab({ projectId }: { projectId: string }) {
     .filter(Boolean)
     .join(' · ');
   const pendingSize = failed ? '—' : 'measuring…';
+  const fresh = useFreshness(['registry']);
 
   return (
     <Pane title="Worktrees" meta={meta || 'all clean'} count={total} countLabel="worktrees">
       {total === 0 ? (
-        <Empty>The registry hasn't listed any checkouts of this project yet.</Empty>
+        <Empty>
+          {emptyWords(fresh, "The registry hasn't listed any checkouts of this project yet.")}
+        </Empty>
       ) : (
         <Table
           label="Worktrees"

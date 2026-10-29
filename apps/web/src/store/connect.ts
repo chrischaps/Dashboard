@@ -1,4 +1,4 @@
-import type { Patch, SseEventName, Snapshot } from '@signal/shared';
+import type { Heartbeat, Patch, SseEventName, Snapshot } from '@signal/shared';
 import { withTokenParam } from '../token';
 import { useSignal } from './signal';
 
@@ -9,7 +9,7 @@ import { useSignal } from './signal';
  * Returns a function that closes the connection.
  */
 export function connectEvents(url = withTokenParam('/events')): () => void {
-  const { applySnapshot, applyPatch, setLink } = useSignal.getState();
+  const { applySnapshot, applyPatch, applyHeartbeat, setLink } = useSignal.getState();
   const source = new EventSource(url);
   const on = <T>(name: SseEventName, handle: (data: T) => void) =>
     source.addEventListener(name, (e) => handle(JSON.parse((e as MessageEvent<string>).data) as T));
@@ -19,7 +19,7 @@ export function connectEvents(url = withTokenParam('/events')): () => void {
     performance.mark('signal:snapshot');
   });
   on<Patch>('patch', applyPatch);
-  on('heartbeat', () => setLink('live'));
+  on<Heartbeat>('heartbeat', applyHeartbeat);
   source.addEventListener('error', () =>
     setLink(source.readyState === EventSource.CLOSED ? 'offline' : 'connecting'),
   );

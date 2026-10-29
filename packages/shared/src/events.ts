@@ -12,6 +12,7 @@ import type {
 import type { Run, Skill } from './actions.ts';
 import type { Usage, UsageReading } from './usage.ts';
 import type { ServedBuild } from './build.ts';
+import type { SourceHealth, Sources } from './sources.ts';
 
 /**
  * Everything a collector can tell the store (DESIGN.md §10). Each one is applied to SQLite,
@@ -56,7 +57,9 @@ export type SignalEvent =
   // Claude usage (#88): a new status-line reading of the session and weekly limits (not in the Stream).
   | { kind: 'usage.reading'; reading: UsageReading }
   // #126: the commit this signald runs, read at start and again against `origin/main` (not stored).
-  | { kind: 'build.checked'; build: ServedBuild };
+  | { kind: 'build.checked'; build: ServedBuild }
+  // #31: a collector started or stopped failing (not stored; the clock rides the heartbeat).
+  | { kind: 'source.health'; health: SourceHealth };
 
 export type SignalEventKind = SignalEvent['kind'];
 
@@ -88,6 +91,8 @@ export interface Snapshot {
   usage: Usage;
   /** The commit this signald runs and how it stands against main (#126); null until read. */
   build: ServedBuild | null;
+  /** How each collector last fared, and when it last read (#31). */
+  sources: Sources;
   /** The most recent Stream rows, newest first. */
   stream: StreamEntry[];
 }
@@ -98,6 +103,8 @@ export type SseEventName = 'snapshot' | 'patch' | 'heartbeat';
 export interface Heartbeat {
   at: string;
   cursor: number;
+  /** Every source's health (#31), so how old the data is stays current between events. */
+  sources?: Sources;
 }
 
 /** How many Stream rows a snapshot carries and the UI keeps. */

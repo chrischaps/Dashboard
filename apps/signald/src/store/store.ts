@@ -20,9 +20,14 @@ import {
   type Skill,
   type SignalEvent,
   type Snapshot,
+  type SourceHealth,
+  type SourceName,
+  type SourceProblem,
+  type Sources,
   type StreamEntry,
   type UsageReading,
   type Worktree,
+  sameHealth,
   usageFloor,
   usageHour,
 } from '@signal/shared';
@@ -50,6 +55,8 @@ export class Store {
   private sincePrune = 0;
   /** The commit this signald runs (#126). Held in memory: it's this process's, not history. */
   private build: ServedBuild | null = null;
+  /** Each collector's health (#31). Also in memory: a restart starts every source afresh. */
+  private sources: Sources = {};
 
   static open(options: StoreOptions): Store {
     if (options.path !== ':memory:') mkdirSync(dirname(options.path), { recursive: true });
@@ -89,6 +96,35 @@ export class Store {
   /** The commit this signald runs (#126), without reading the whole snapshot. */
   servedBuild(): ServedBuild | null {
     return this.build;
+  }
+
+  /** Each source's health (#31), for the heartbeat. */
+  sourceHealth(): Sources {
+    return this.sources;
+  }
+
+  /**
+   * A collector says how its last read went (#31): `problem` null for a good read. A change of
+   * state or problem is published as `source.health`, so it reaches the Stream; a read that
+   * only moves the clock is kept here and goes out with the next snapshot or heartbeat. The
+   * first good read is quiet too: a restart shouldn't fill the Stream with "reading again".
+   */
+  reportSource(source: SourceName, everyMs: number, problem: SourceProblem | null): void {
+    const held = this.sources[source];
+    const at = this.now().toISOString();
+    const next: SourceHealth = {
+      source,
+      state: problem ? 'error' : 'ok',
+      okAt: problem ? (held?.okAt ?? null) : at,
+      checkedAt: at,
+      everyMs,
+      problem,
+    };
+    if (sameHealth(held, next) || (!held && !problem)) {
+      this.sources = { ...this.sources, [source]: next };
+      return;
+    }
+    this.publish({ kind: 'source.health', health: next });
   }
 
   /** The id of the last logged event, 0 if there are none. */
@@ -132,6 +168,7 @@ export class Store {
         ),
       },
       build: this.build,
+      sources: this.sources,
       stream: this.stmt(
         'SELECT id, at, kind, project_id, ref, summary FROM event ORDER BY id DESC LIMIT ?',
       )
@@ -438,6 +475,10 @@ export class Store {
       // The served build (#126): logged for the Stream, kept only in memory.
       case 'build.checked':
         this.build = e.build;
+        return;
+      // Source health (#31): logged for the Stream, kept only in memory.
+      case 'source.health':
+        this.sources = { ...this.sources, [e.health.source]: e.health };
         return;
     }
   }

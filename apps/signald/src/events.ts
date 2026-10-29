@@ -44,7 +44,11 @@ export function eventsRoute(store: Store, options: EventsOptions = {}): Hono {
         cursor = lastEventId!;
         send(
           'heartbeat',
-          { at: new Date().toISOString(), cursor } satisfies Heartbeat,
+          {
+            at: new Date().toISOString(),
+            cursor,
+            sources: store.sourceHealth(),
+          } satisfies Heartbeat,
           undefined,
           retryMs,
         );
@@ -62,7 +66,12 @@ export function eventsRoute(store: Store, options: EventsOptions = {}): Hono {
         send('patch', patch, patch.entry.id);
       });
       const heartbeat = setInterval(
-        () => send('heartbeat', { at: new Date().toISOString(), cursor } satisfies Heartbeat),
+        () =>
+          send('heartbeat', {
+            at: new Date().toISOString(),
+            cursor,
+            sources: store.sourceHealth(),
+          } satisfies Heartbeat),
         heartbeatMs,
       );
 

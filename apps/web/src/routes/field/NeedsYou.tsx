@@ -7,7 +7,11 @@ import { needsYou, waited, type Decision } from './needs';
 import { useNavigate } from 'react-router';
 import { prFocusPath } from '../project/pr/open';
 import { checksLabel, reviewQueue, sizeLabel, type ReviewPull } from './pulls';
+import { FreshnessTag, useFreshness } from '../../ui/Freshness';
 import './NeedsYou.css';
+
+/** #31: decisions and PRs both come from GitHub. */
+const SOURCES = ['github'] as const;
 
 /** Rows shown before "+N more", the lead included. */
 const SHOWN = 6;
@@ -27,6 +31,7 @@ export function NeedsYou() {
   const decisions = useMemo(() => needsYou(state, now), [state, now]);
   const pulls = useMemo(() => reviewQueue(state, now), [state, now]);
   const openIssueFocus = useOpenIssueFocus();
+  const fresh = useFreshness(SOURCES);
 
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now()), 60_000);
@@ -54,7 +59,14 @@ export function NeedsYou() {
     <Pane
       title="needs you"
       meta={
-        waiting ? `${repos} ${repos === 1 ? 'repo' : 'repos'} · oldest first` : 'nothing waiting'
+        <>
+          {waiting
+            ? `${repos} ${repos === 1 ? 'repo' : 'repos'} · oldest first`
+            : fresh.kind === 'waiting' || (fresh.kind === 'error' && fresh.ageMs === null)
+              ? "can't tell yet"
+              : 'nothing waiting'}{' '}
+          · <FreshnessTag sources={SOURCES} />
+        </>
       }
       count={waiting}
       countLabel="waiting"

@@ -4,6 +4,8 @@ import type { GitState, SignalEvent, Snapshot } from '@signal/shared';
 import { countDirty, readGitState } from '../git/read.js';
 import { key } from '../registry/scan.js';
 import type { Collector, CollectorContext } from './collector.js';
+import { gitMissing } from './problems.js';
+import { run } from '../run.js';
 
 export interface GitOptions {
   /** How long to let a burst of fs events (a commit writes several files) settle. */
@@ -130,10 +132,29 @@ export function gitCollector(options: GitOptions = {}): Collector {
           log(`recounted ${repos.size} repos in ${(performance.now() - started).toFixed(0)} ms`);
       };
 
+      // #31: the watches keep git current, so it's as fresh as the last sync, while git runs.
+      const health = ctx.health('git', options.syncMs ?? 5_000);
+      let gitRuns = true;
+      const checkGit = async () => {
+        const r = await run('git', ['--version']).catch(() => null);
+        gitRuns = r !== null && !r.missing && r.exitCode === 0;
+        if (!gitRuns) health.fail(gitMissing());
+      };
+      const tick = () => {
+        sync();
+        if (gitRuns && !stopped) health.ok();
+      };
+
       sync();
+      void checkGit().then(() => {
+        if (gitRuns && !stopped) health.ok();
+      });
       void recount();
-      const syncTimer = setInterval(sync, options.syncMs ?? 5_000);
-      const recountTimer = setInterval(() => void recount(), options.recountMs ?? 600_000);
+      const syncTimer = setInterval(tick, options.syncMs ?? 5_000);
+      const recountTimer = setInterval(
+        () => void checkGit().then(() => recount()),
+        options.recountMs ?? 600_000,
+      );
 
       return async () => {
         stopped = true;

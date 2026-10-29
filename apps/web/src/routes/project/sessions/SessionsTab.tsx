@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import { SessionActionsSlot } from '../../../actions/seams';
 import { useSignal } from '../../../store/signal';
 import { Pane } from '../../../ui/Pane';
+import { emptyWords, useFreshness } from '../../../ui/Freshness';
 import { age } from '../../field/model';
 import { daysSince, formatBytes, SESSION_STATUS, sessionsView } from './model';
 import { Empty, IssueCell, State, Table, useNow } from './parts';
@@ -15,6 +16,7 @@ export function SessionsTab({ projectId }: { projectId: string }) {
   const state = useSignal((s) => s.state);
   const now = useNow();
   const view = useMemo(() => sessionsView(state, projectId), [state, projectId]);
+  const fresh = useFreshness(['sessions']);
   const meta = [
     `${formatBytes(view.rssBytes)} held`,
     view.stale > 0 && `${view.stale} idle on closed issues · ${formatBytes(view.staleBytes)}`,
@@ -25,7 +27,9 @@ export function SessionsTab({ projectId }: { projectId: string }) {
   return (
     <Pane title="Sessions" meta={meta} count={view.rows.length} countLabel="sessions">
       {view.rows.length === 0 ? (
-        <Empty>No Claude sessions are running in this project's folders.</Empty>
+        <Empty>
+          {emptyWords(fresh, "No Claude sessions are running in this project's folders.")}
+        </Empty>
       ) : (
         <Table
           label="Claude sessions"

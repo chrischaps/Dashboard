@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router';
 import type { Note } from '@signal/shared';
 import { useSignal } from '../../../store/signal';
 import { Pane } from '../../../ui/Pane';
+import { emptyWords, useFreshness } from '../../../ui/Freshness';
 import { NOTE_PARAM, shortTitle, withNote } from './links';
 import { NotePreview } from './NotePreview';
 import { River } from './River';
@@ -35,6 +36,8 @@ type Scope = 'all' | 'project';
 export function VaultTab({ projectId }: { projectId: string }) {
   const all = useSignal((s) => s.state.notes);
   const project = useSignal((s) => s.state.projects[projectId]);
+  // #31: a missing Vault folder is not the same as a project with no notes.
+  const fresh = useFreshness(['vault']);
   const [params, setParams] = useSearchParams();
   const [today] = useState(() => localToday());
   const [query, setQuery] = useState('');
@@ -128,6 +131,8 @@ export function VaultTab({ projectId }: { projectId: string }) {
               </span>
             }
           />
+        ) : fresh.kind === 'error' || fresh.kind === 'waiting' ? (
+          <p className="vault-empty">{emptyWords(fresh, `No notes belong to ${name}.`)}</p>
         ) : (
           <p className="vault-empty">
             No notes belong to {name} yet. A note joins a project when its title starts with one of

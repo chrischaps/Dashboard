@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import { useSignal } from '../../../store/signal';
 import { Pane } from '../../../ui/Pane';
+import { emptyWords, useFreshness } from '../../../ui/Freshness';
 import { age, webUrl } from '../../field/model';
 import { daysSince } from '../sessions/model';
 import { Empty, State, Table, useNow } from '../sessions/parts';
@@ -17,6 +18,7 @@ export function CiTab({ projectId }: { projectId: string }) {
   const rows = useMemo(() => ciRows(state, projectId), [state, projectId]);
   const repo = webUrl(remote);
   const failing = rows.filter((r) => r.tone === 'attention').length;
+  const fresh = useFreshness(['github']);
 
   return (
     <Pane
@@ -32,7 +34,9 @@ export function CiTab({ projectId }: { projectId: string }) {
     >
       {rows.length === 0 ? (
         <Empty>
-          No workflow runs on the default branch.
+          {repo
+            ? emptyWords(fresh, 'No workflow runs on the default branch.')
+            : 'This project has no GitHub remote, so it has no CI runs to show.'}
           {repo && (
             <>
               {' '}
