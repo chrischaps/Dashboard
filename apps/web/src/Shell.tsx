@@ -3,6 +3,7 @@ import { Link, Outlet } from 'react-router';
 import { LaunchSlot } from './actions/seams';
 import { CommandBar, openCommandBar } from './command/CommandBar';
 import { SkillRunSlot } from './actions/runs/SkillRunSlot';
+import { RequestSlot } from './actions/request/RequestPane';
 import { connectEvents } from './store/connect';
 import { openKeysHelp } from './keys/help';
 import { HelpOverlay } from './keys/HelpOverlay';
@@ -33,6 +34,8 @@ export function Shell() {
       <CommandBar />
       {/* M4 (#26): a skill with a JSON result, run and drawn as its panel. */}
       <SkillRunSlot />
+      {/* #107: Request Work, a request in a project, then its proposal. */}
+      <RequestSlot />
       {/* #30: every key binding, the ones that work here lit; opened with ?. */}
       <HelpOverlay />
     </div>

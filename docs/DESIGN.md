@@ -408,6 +408,14 @@ Its `allowed-tools` grants exactly that: Read, Grep, Glob, `node` on its own two
 - **Never twice.** The record (`requests` in SQLite for signald, a JSON file for the command line) is saved after every step: labels made, the image commit, each issue's number and id, each link. A retry continues from it. Each body ends in a hidden `<!-- signal-request <hash> <key> -->`, so an issue GitHub made in the moment before signald died is found on the retry rather than filed again. A different version of a request that stopped part way is refused, with the numbers it filed.
 - **At once.** Each issue is published as `issue.updated` as it's filed, so the Board, Issues and the Stream show it before the GitHub collector polls. The run's result is a `RequestFiling`, which is updated as filing goes.
 
+### The pane
+
+**Request work…** (#107) sits in the project shell's tab bar, just before the skills dock; `R` in the shell and the command bar ("request work in The Capitol", "report a bug in …") open it too. It is a Glass overlay with one large field, #104's images strip (paste, drop or pick), and an optional kind: *Let the agent decide* (the default, sends no `kind`), *Feature* or *Bug* (sends the skill's `kind` input). Ctrl Enter sends.
+
+- **The draft is the source of truth.** Text, kind and image ids (with a 240 px thumbnail each, since signald never serves uploads back) live per project in `localStorage` under `signal.requestWork.drafts`. A draft also remembers the run it started: reopening shows that run, live or finished, never a second one (#98). A run that comes back `done` clears the text; a failed one keeps every word and offers "edit and try again".
+- **Every way into a request-work run opens this pane**: `openSkillRun` hands it over, so the tray and any "last result" land here, and the dock and the generic verbs leave the skill out.
+- **What stands in the way is said, not hidden.** `GET /api/request-work/status` asks `gh auth status` (cached a minute when signed in) and whether Signal can install the skill; `POST /api/request-work/install` copies this repo's `skills/request-work` (without `eval/`) to `~/.claude/skills`, and never over an existing copy. Writing is never blocked, only sending.
+- A finished run shows its proposal in the proposal panel (#108), below: reviewed, edited and filed there, or asked again, and the pane follows the new run.
 ### The panel (#108)
 
 The agent proposes and Chris decides. `ProposalPanel` (`apps/web/src/actions/runs/proposal/`) is the panel `SKILL_PANELS` registers for `request-work`, as Sweep's is for its plan, so every request-work answer opens in it: from the skill-run overlay, the tray, the run history, and the Request Work pane (#107).

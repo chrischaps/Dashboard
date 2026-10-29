@@ -20,6 +20,7 @@ import { projectPath } from '../../../routes/project/route';
 import { Button } from '../../../ui/primitives';
 import { JsonPanel } from '../../JsonPanel';
 import type { SkillPanelProps } from '../../seams';
+import { useRequestStore } from '../../request/request';
 import { useSkillRunStore } from '../skillRun';
 import { askAgain, fileProposal, forgetDraft, loadDraft, saveDraft } from './act';
 import {
@@ -60,7 +61,10 @@ export function ProposalPanel(props: SkillPanelProps) {
   const runs = useSignal((s) => s.state.runs);
   const issues = useSignal((s) => s.state.issues);
   const navigate = useNavigate();
-  const close = useSkillRunStore((s) => s.close);
+  // It shows in the Request Work pane (#107) or the skill-run overlay; leaving for an issue
+  // closes whichever it is.
+  const closeOverlay = useSkillRunStore((s) => s.close);
+  const closePane = useRequestStore((s) => s.close);
   if (!proposal) return <JsonPanel {...props} />;
   return (
     <ProposalView
@@ -70,7 +74,8 @@ export function ProposalPanel(props: SkillPanelProps) {
       runs={runs}
       issueOf={(n) => issues[issueKey(proposal.request.project, n)] ?? null}
       onOpenIssue={(n) => {
-        close();
+        closeOverlay();
+        closePane();
         void navigate(projectPath(proposal.request.project, 'issues', { issue: n }));
       }}
       onFile={(p, hash) => fileProposal({ proposal: p, hash }).then(() => undefined)}

@@ -54,3 +54,5 @@ export * from './review.ts';
 export * from './sweep.ts';
 // Request Work (#103): the proposal, its labels and the ticket body.
 export * from './request-work.ts';
+// Request Work (#107): the pane's status and install routes.
+export * from './request-pane.ts';

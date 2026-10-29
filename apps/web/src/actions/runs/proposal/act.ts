@@ -1,5 +1,14 @@
-import type { RequestFileRequest, RequestFileStarted, RequestProposal, Run } from '@signal/shared';
+import {
+  SKILL_RUN_PATH,
+  type RequestFileRequest,
+  type RequestFileStarted,
+  type RequestProposal,
+  type Run,
+  type SkillRunRequest,
+  type SkillRunStarted,
+} from '@signal/shared';
 import { signalFetch } from '../../../token';
+import { useRequestStore } from '../../request/request';
 import { useSkillRunStore } from '../skillRun';
 import { NOTE_MAX, uploadIdsOf, type Draft } from './model';
 
@@ -27,26 +36,51 @@ export async function fileProposal(request: RequestFileRequest): Promise<Request
 }
 
 /**
- * Runs request-work again on the same request and pictures, with the proposal as it stands and
- * what's wrong with it (`previous`, `note`: SKILL.md "Asked again"). The overlay follows the
- * new run, and its answer arrives in this panel.
+ * Runs request-work again on the same request, pictures and kind, with the proposal as it
+ * stands and what's wrong with it (`previous`, `note`: SKILL.md "Asked again"). Whichever view
+ * shows this run follows the new one: the Request Work pane (#107), where request-work runs
+ * open, or the skill-run overlay. Its answer arrives in this panel.
  */
 export async function askAgain(run: Run, proposal: RequestProposal, note: string): Promise<void> {
-  const store = useSkillRunStore.getState();
   if (!run.skillId) throw new Error('this run has no skill to ask again');
   const images = uploadIdsOf(run);
-  await store.start({
+  const kind = kindOf(run);
+  const request: SkillRunRequest = {
     skillId: run.skillId,
     projectId: run.projectId,
     inputs: {
       request: proposal.request.text,
       ...(images.length ? { images } : {}),
+      ...(kind ? { kind } : {}),
       note: note.trim().slice(0, NOTE_MAX),
       previous: JSON.stringify(proposal, null, 2),
     },
+  };
+  const res = await signalFetch(SKILL_RUN_PATH, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(request),
   });
-  const error = useSkillRunStore.getState().error;
-  if (error) throw new Error(error);
+  const body = (await res.json().catch(() => ({}))) as Partial<SkillRunStarted> & {
+    error?: string;
+  };
+  if (!res.ok || !body.run) throw new Error(body.error ?? `signald said ${res.status}`);
+  follow(run, body.run.id);
+}
+
+/** Points the view showing `from` at the run that replaces it. */
+function follow(from: Run, runId: string): void {
+  const pane = useRequestStore.getState();
+  if (from.projectId && pane.open?.projectId === from.projectId)
+    pane.edit(from.projectId, { runId });
+  const overlay = useSkillRunStore.getState().open;
+  if (overlay) useSkillRunStore.setState({ open: { ...overlay, runId }, error: null });
+}
+
+/** The `kind=` a run was sent (#107's pane), read back from its prompt line. */
+export function kindOf(run: Pick<Run, 'args'>): 'feature' | 'bug' | null {
+  const m = /(?:^|\s)kind=(feature|bug)(?=\s|$)/.exec(run.args.join(' '));
+  return m ? (m[1] as 'feature' | 'bug') : null;
 }
 
 // --- Drafts: an edit outlives closing the overlay ------------------------------------------------

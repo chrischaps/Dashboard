@@ -1,0 +1,287 @@
+/* --- Request Work (#107): a calm place to say what should change -------------------------- */
+/* The frame is the launch slot's (.act-launch, .act-launch-pane: actions.css); the field and
+   the pictures are #104's (.run-text, .run-images: runs.css). */
+
+/* The shell's tab bar: the button, then the dock, at the bar's right end. */
+.pshell-acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  margin-left: auto;
+}
+.pshell-acts .act-dock-bar {
+  margin-left: 0;
+}
+
+.req-open {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 44px;
+  padding: 6px 16px 6px 8px;
+  box-sizing: border-box;
+  font: inherit;
+  font-size: var(--fs-small);
+  color: var(--ice);
+  background: linear-gradient(160deg, rgb(92 225 255 / 0.16), rgb(92 225 255 / 0.04));
+  border: 1px solid var(--edge);
+  cursor: pointer;
+  transition:
+    border-color var(--t-hover) var(--ease),
+    box-shadow var(--t-hover) var(--ease);
+}
+.req-open:hover,
+.req-open:focus-visible {
+  border-color: var(--edge-lit);
+  box-shadow: var(--glow);
+  outline: none;
+}
+.req-open-glyph {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  font-family: var(--face-display);
+  font-size: 18px;
+  font-weight: 300;
+  color: var(--signal);
+  border: 1px solid var(--edge-faint);
+}
+.req-open-draft {
+  font-size: var(--fs-label);
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
+  color: var(--attention-ink);
+}
+.req-open[data-run='running'] .act-run-mark {
+  background: var(--live);
+  box-shadow: 0 0 8px var(--live);
+  animation: run-pulse 1.1s var(--ease) infinite alternate;
+}
+.req-open[data-run='ready'] .act-run-mark {
+  background: var(--signal);
+  box-shadow: 0 0 8px var(--signal);
+}
+.req-open[data-run='failed'] .act-run-mark {
+  background: var(--attention);
+}
+
+/* The pane. Wider than a form, so the words have room. */
+.act-launch > .pane.act-launch-pane.req-pane {
+  width: min(780px, 100%);
+}
+.req-title {
+  font-weight: 300;
+  letter-spacing: 0.01em;
+}
+
+.req-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.req-compose {
+  display: grid;
+  gap: 14px;
+}
+
+/* One large field: the page you think on. */
+.req-field {
+  display: grid;
+}
+.req-field .run-text {
+  min-height: 180px;
+  padding: 16px 18px 28px;
+  font-size: 15px;
+  line-height: 1.65;
+  background: rgb(3 6 11 / 0.45);
+  border-color: var(--edge-faint);
+  caret-color: var(--signal);
+}
+.req-field .run-text::placeholder {
+  color: var(--muted);
+  font-style: italic;
+}
+.req-field .run-text:focus-visible {
+  border-color: var(--edge);
+  box-shadow: inset 0 0 40px rgb(92 225 255 / 0.05);
+}
+.req-field .run-count {
+  opacity: 0;
+  transition: opacity var(--t-hover) var(--ease);
+}
+.req-field .run-count[data-near],
+.req-field:focus-within .run-count {
+  opacity: 1;
+}
+
+.run-thumb-none {
+  display: block;
+  aspect-ratio: 4 / 3;
+  background: repeating-linear-gradient(135deg, rgb(92 225 255 / 0.05) 0 6px, transparent 6px 12px);
+}
+
+/* The kind: three quiet choices, the agent's judgement first. */
+.req-kind {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.req-kind legend {
+  float: left;
+  margin-right: 8px;
+  color: var(--muted);
+}
+.req-kind-opt {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  padding: 4px 12px;
+  font-size: var(--fs-small);
+  color: var(--text-soft);
+  border: 1px solid var(--edge-faint);
+  cursor: pointer;
+  transition:
+    border-color var(--t-hover) var(--ease),
+    color var(--t-hover) var(--ease);
+}
+.req-kind-opt input {
+  position: absolute;
+  opacity: 0;
+  inset: 0;
+  margin: 0;
+  cursor: pointer;
+}
+.req-kind-opt[data-on] {
+  color: var(--ice);
+  border-color: var(--signal);
+  background: var(--glass-tint);
+}
+.req-kind-opt:focus-within {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.req-go {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+}
+.req-saved {
+  color: var(--muted);
+}
+.req-kbd {
+  margin-left: 10px;
+  font: inherit;
+  font-size: var(--fs-label);
+  opacity: 0.7;
+}
+
+/* What stands in the way, said once, without alarm. */
+.req-ready {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+  padding: 12px 14px;
+  font-size: var(--fs-small);
+  color: var(--text-soft);
+  border-left: 2px solid var(--attention);
+  background: rgb(255 159 67 / 0.06);
+}
+.req-ready p {
+  margin: 0;
+}
+.req-ready b {
+  color: var(--attention-ink);
+  font-weight: 500;
+}
+
+/* While it reads. */
+.req-running {
+  display: grid;
+  gap: 16px;
+}
+.req-quote {
+  margin: 0;
+  padding: 4px 0 4px 16px;
+  max-height: 28vh;
+  overflow: auto;
+  font-size: 14px;
+  line-height: 1.65;
+  color: var(--text);
+  white-space: pre-wrap;
+  word-break: break-word;
+  border-left: 1px solid var(--edge);
+}
+.req-quote-shots {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+  padding: 0 0 0 16px;
+  list-style: none;
+}
+.req-quote-shots img {
+  display: block;
+  height: 64px;
+  border: 1px solid var(--edge-faint);
+}
+.req-trace {
+  margin: 0;
+}
+.req-trace .trace-issue {
+  flex-basis: auto;
+}
+.req-trace .trace-text {
+  white-space: normal;
+}
+.req-trace b {
+  font-weight: 500;
+  color: var(--live);
+}
+.req-note {
+  margin: 0;
+  color: var(--muted);
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .req-open .act-run-mark {
+    animation: none;
+  }
+}
+[data-motion='reduce'] .req-open .act-run-mark {
+  animation: none;
+}
+
+@media (max-width: 760px) {
+  .pshell-acts {
+    margin-left: 0;
+    width: 100%;
+  }
+  .req-overlay {
+    padding: 16px;
+    align-items: start;
+  }
+  .req-field .run-text {
+    min-height: 140px;
+    padding: 12px 14px 26px;
+  }
+  .req-go > .button {
+    flex: 1 1 100%;
+  }
+}

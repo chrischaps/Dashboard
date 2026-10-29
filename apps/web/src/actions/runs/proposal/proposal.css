@@ -1,7 +1,8 @@
 /* --- The proposal panel: review, edit and file (#108) --------------------------------------- */
 
 /* A proposal is read as cards; it wants more room than a haiku. */
-.act-launch > .pane.run-pane:has(.pp) {
+.act-launch > .pane.run-pane:has(.pp),
+.act-launch > .pane.act-launch-pane.req-pane:has(.pp) {
   width: min(980px, 100%);
 }
 

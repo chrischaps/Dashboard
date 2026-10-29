@@ -34,3 +34,33 @@ export function imageFiles(list: DataTransfer | null): File[] {
   if (!list) return [];
   return [...list.files].filter((f) => f.type.startsWith('image/'));
 }
+
+/** A picture already uploaded, as a draft keeps it (#107): its id, and enough to show it. */
+export interface KeptImage {
+  id: string;
+  name: string;
+  /** `1366 × 768`. */
+  size: string;
+  /** A small JPEG data URL; signald never serves uploads back, so this is what a reload shows. */
+  thumb?: string;
+}
+
+/** The longest side of a kept thumbnail, in pixels: a few KB each in local storage. */
+const THUMB_SIDE = 240;
+
+/** A small JPEG of an image file, or null where the browser can't draw one (tests). */
+export async function thumbOf(file: Blob): Promise<string | null> {
+  try {
+    if (typeof createImageBitmap !== 'function') return null;
+    const bitmap = await createImageBitmap(file);
+    const scale = Math.min(1, THUMB_SIDE / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    canvas.getContext('2d')?.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    bitmap.close();
+    return canvas.toDataURL('image/jpeg', 0.72);
+  } catch {
+    return null;
+  }
+}

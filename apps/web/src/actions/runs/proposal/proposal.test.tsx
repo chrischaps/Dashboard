@@ -12,6 +12,7 @@ import {
   type Run,
 } from '@signal/shared';
 import { skillPanelFor } from '../../seams';
+import { kindOf } from './act';
 import { ProposalPanel, ProposalView } from './ProposalPanel';
 import {
   bodyOfWorkLine,
@@ -173,6 +174,14 @@ describe('the proposal draft', () => {
       args: ['-p', `/request-work images=["C:/Users/x/.signal/uploads/${sha}.png"]`],
     });
     expect(uploadIdsOf(r)).toEqual([`${sha}.png`]);
+  });
+});
+
+describe('asking again', () => {
+  it('sends the kind the pane sent (#107), read back from the run', () => {
+    expect(kindOf(run({ args: ['-p', '/request-work request="x" kind=bug'] }))).toBe('bug');
+    expect(kindOf(run({ args: ['-p', '/request-work request="kind=bug is text"'] }))).toBeNull();
+    expect(kindOf(run())).toBeNull();
   });
 });
 
