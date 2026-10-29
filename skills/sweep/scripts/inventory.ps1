@@ -270,7 +270,8 @@ $planObj = [ordered]@{
 
 $text = ConvertTo-Json -InputObject $planObj -Depth 12
 if ($Out) { [IO.File]::WriteAllText($Out, $text, (New-Object System.Text.UTF8Encoding $false)) }
-if ($Json) { $text; return }
+# Compact for -Json (#118): the indented plan is 2.5x the size, and claude has to read all of it back.
+if ($Json) { ConvertTo-Json -InputObject $planObj -Depth 12 -Compress; return }
 
 # ---------------------------------------------------------------- readable summary
 

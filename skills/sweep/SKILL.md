@@ -65,6 +65,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "<skill>\scripts\inventory.p
 
 **If you're running non-interactively** (`claude -p`, the Signal dashboard, or the arguments include `--json`), run it with `-Json` instead, print exactly the JSON object it outputs, and stop. Signal renders it. If the command is denied, say so and stop. Don't try another way to run it, and don't print an empty plan: Signal fails a run that had a tool denied (#90).
 
+The plan is large (about 200 KB), so the Bash tool usually saves the output to a file and shows you only a preview. Then open that file with the **Read** tool and answer with the JSON it holds, unchanged. Run no other command on it: no `python`, `jq`, `node` or PowerShell to parse, minify or check it. The skill grants none of them, so each is denied, and one denial fails the run even when your answer is right (#118).
+
 ### 2. Summarize
 
 Read the plan JSON and tell the user, in this order:
