@@ -1,4 +1,9 @@
-import { isRunLive, type LaunchAnswer, type LaunchTargetInfo } from '@signal/shared';
+import {
+  isRunLive,
+  type AgentBudget,
+  type LaunchAnswer,
+  type LaunchTargetInfo,
+} from '@signal/shared';
 import {
   checkBody,
   finishEndedRuns,
@@ -7,7 +12,7 @@ import {
   type LauncherDeps,
 } from '../actions/launch.js';
 import { parseAgents, toSession } from '../collectors/sessions.js';
-import { loadRegistryConfig } from '../registry/config.js';
+import { loadRegistryConfig, writeAgentBudget } from '../registry/config.js';
 import type { RouteDeps, RouteModule } from './index.js';
 
 /**
@@ -21,6 +26,11 @@ import type { RouteDeps, RouteModule } from './index.js';
  *                              claude's own words (200, `ok: false` on that outcome); a bad body
  *                              is a 400. The session id arrives on the run a moment later. Past
  *                              `agentBudget` (#132) an outcome is `queued` with its position.
+ *   GET  /api/launch/budget    `AgentBudget` (#133): this machine's `agentBudget`, and the file.
+ *   POST /api/launch/budget    `{ budget: n | null }` → `AgentBudget`: writes that one field of
+ *                              config.local.json (`writeAgentBudget`), then drains the queue.
+ *   POST /api/launch/queue/:id/cancel   A queued launch ends `stopped`, nothing spawned; 409 once
+ *                              a drain has taken it (it's starting), 404 for no such launch.
  *
  * Both need the token (POSTs always do; the GET names this machine's SSH host).
  */
@@ -86,6 +96,34 @@ export const launchRoutesWith =
     void deps.ready?.then(drainSoon);
 
     api.get('/launch/targets', requireToken, (c) => c.json<LaunchTargetInfo[]>(launch.targets()));
+
+    // #133: the budget, read and set from the Working pane, and a queued launch cancelled.
+    const budgetNow = (): AgentBudget => {
+      const loaded = loadRegistryConfig(config.home, config.sharedConfigPath);
+      return { budget: loaded.config.agentBudget, path: loaded.localPath };
+    };
+    api.get('/launch/budget', requireToken, (c) => c.json<AgentBudget>(budgetNow()));
+
+    api.post('/launch/budget', async (c) => {
+      const input = (await c.req.json().catch(() => null)) as { budget?: unknown } | null;
+      const b = input?.budget;
+      if (b !== null && (typeof b !== 'number' || !Number.isInteger(b) || b < 1))
+        return c.json(
+          { error: 'budget must be a whole number of sessions, 1 or more, or null' },
+          400,
+        );
+      const written = writeAgentBudget(config.home, b);
+      if (!written.ok) return c.json({ error: written.error }, 409);
+      // A bigger budget (or none) may have room for the queue now.
+      drainSoon();
+      return c.json<AgentBudget>(budgetNow());
+    });
+
+    api.post('/launch/queue/:id/cancel', (c) => {
+      const done = launch.cancel(c.req.param('id'));
+      if (!done.ok) return c.json({ error: done.error }, done.status);
+      return c.json({ run: done.run });
+    });
 
     api.post('/launch', async (c) => {
       const input: unknown = await c.req.json().catch(() => null);

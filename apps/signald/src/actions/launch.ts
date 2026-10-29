@@ -10,16 +10,20 @@ import {
   type LaunchBody,
   type LaunchOutcome,
   type LaunchTargetInfo,
+  type Occupancy,
   type Project,
+  type QueuedPlace,
   type Run,
   type RunTarget,
-  type Session,
-  type SessionStatus,
   type Skill,
   type Snapshot,
-  isRunLive,
+  LINK_GRACE_MS,
+  queueOf,
+  queuedPlace,
+  runsHere,
   sessionGroups,
   sessionName,
+  slotsUsed,
 } from '@signal/shared';
 import type { IssueDetails } from '../collectors/github/issue.js';
 import { run as spawnRun, type RunResult } from '../run.js';
@@ -369,70 +373,11 @@ export function checkBody(input: unknown, state: Snapshot, targets: readonly Run
 }
 
 // --- The budget (#132) -----------------------------------------------------------------------
-
-/**
- * What holds one of this machine's slots (DESIGN.md §8, "The agent budget"):
- *
- * - a session `claude agents` lists as working or waiting (on a permission, on Chris), whoever
- *   started it: Signal, a terminal or the desktop app. Idle, done and failed sessions free it;
- * - a launch Signal has started (or is starting) whose session isn't listed yet. `link()` can
- *   take 10 s to find it, and counting from spawn is what stops two launches in that gap from
- *   both taking the last slot. One that never links stops counting after LINK_GRACE_MS, so a
- *   lost link can't hold a slot for ever.
- *
- * Cloud and laptop sessions run elsewhere, so they neither count nor wait.
- */
-const HOLDS_SLOT: ReadonlySet<SessionStatus> = new Set(['working', 'waiting']);
-export const LINK_GRACE_MS = 120_000;
-
-/** Runs that spawn here: `--bg` in a worktree or the checkout. */
-export const runsHere = (target: RunTarget | null): boolean =>
-  target === 'worktree' || target === 'checkout';
-
-/** A queued launch's place: when it joined, and what it needs to start without its request. */
-export interface QueuedPlace {
-  /** Epoch ms, strictly increasing within a signald, so the order is never a tie. */
-  at: number;
-  name: string;
-  /** `Planned.cwd`, for #81's review fixer; null starts in the project's checkout. */
-  cwd: string | null;
-  /** `Planned.worktree`, the `--worktree` name (already in `args`). */
-  worktree: string | null;
-}
-
-/** The run's place in the queue, or null when it isn't waiting for a slot. */
-export function queuedPlace(run: Run): QueuedPlace | null {
-  if (run.kind !== 'agent' || run.status !== 'queued') return null;
-  const r = run.result as { queued?: QueuedPlace } | null;
-  return r && typeof r === 'object' && r.queued && typeof r.queued.at === 'number'
-    ? r.queued
-    : null;
-}
-
-/** The queue, next to start first. */
-export const queueOf = (runs: readonly Run[]): Run[] =>
-  runs
-    .filter((r) => queuedPlace(r))
-    .sort((a, b) => queuedPlace(a)!.at - queuedPlace(b)!.at || a.id.localeCompare(b.id));
-
-/** What the budget counts against: the listed sessions and every live run. */
-export interface Occupancy {
-  sessions: readonly Session[];
-  /** Every `queued` or `running` run, however old (`Store.liveRuns`). */
-  runs: readonly Run[];
-}
-
-/** How many slots are held now (HOLDS_SLOT's note says what holds one). */
-export function slotsUsed(o: Occupancy, now: number): number {
-  const listed = new Set(o.sessions.map((s) => s.sessionId));
-  let used = o.sessions.filter((s) => HOLDS_SLOT.has(s.status)).length;
-  for (const r of o.runs) {
-    if (r.kind !== 'agent' || !runsHere(r.target) || !isRunLive(r) || queuedPlace(r)) continue;
-    if (r.sessionId && listed.has(r.sessionId)) continue; // its session counts, by its status
-    if (now - Date.parse(r.startedAt) < LINK_GRACE_MS) used++;
-  }
-  return used;
-}
+//
+// What holds a slot, and the queue's order, live in @signal/shared (#133), so the Field, the
+// launch form and the Board count exactly what this does. Re-exported for signald's callers.
+export { LINK_GRACE_MS, queueOf, queuedPlace, runsHere, slotsUsed };
+export type { Occupancy, QueuedPlace };
 
 // --- The runner ------------------------------------------------------------------------------
 
@@ -485,6 +430,11 @@ export interface Launcher {
    * `runs` are the ones it took off the queue; `started` settles once each claude has answered.
    */
   drain(): { runs: Run[]; started: Promise<LaunchOutcome[]> };
+  /**
+   * Takes a queued launch off the queue (#133): it ends `stopped`, having spawned nothing. A run
+   * a drain has already taken is starting, and isn't cancelled; stop its session instead.
+   */
+  cancel(runId: string): { ok: true; run: Run } | { ok: false; status: 404 | 409; error: string };
 }
 
 export function launcher(deps: LauncherDeps): Launcher {
@@ -731,6 +681,23 @@ export function launcher(deps: LauncherDeps): Launcher {
         outcomes.push(launchBg(run.args, project, place, next, null));
       }
       return { runs: taken, started: Promise.all(outcomes) };
+    },
+
+    cancel(runId) {
+      const run = runs.get(runId);
+      if (!run || run.kind !== 'agent') return { ok: false, status: 404, error: 'no such launch' };
+      const place = queuedPlace(run);
+      if (!place)
+        return {
+          ok: false,
+          status: 409,
+          error: `${run.status === 'queued' ? 'it is starting' : `it is ${run.status}`}, so it's no longer queued`,
+        };
+      // Synchronous, as drain is up to its spawn: a run can't be both cancelled and started.
+      const stopped = runs.finish(run.id, 'stopped', {
+        cancelled: { queuedAt: new Date(place.at).toISOString(), name: place.name },
+      });
+      return { ok: true, run: stopped };
     },
 
     async launch(body) {

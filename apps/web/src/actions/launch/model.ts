@@ -1,8 +1,10 @@
 import { create } from 'zustand';
 import {
   isRunLive,
+  runsHere,
   sessionGroups,
   sessionName,
+  type Slots,
   type LaunchBody,
   type LaunchMode,
   type LaunchModel,
@@ -74,6 +76,8 @@ export function launchBlocker(
 /** One launched session's progress, read live from the state. */
 export type Stage =
   | { stage: 'refused'; error: string }
+  /** Waiting for a slot (#132): nothing spawned yet. `position` 1 starts next, of `of`. */
+  | { stage: 'queued'; position: number; of: number }
   /** claude said yes; `claude agents` hasn't listed the session yet. */
   | { stage: 'starting' }
   /** The run knows its session id; the sessions collector hasn't seen it yet. */
@@ -90,8 +94,11 @@ export function stageOf(
   state: Pick<Snapshot, 'sessions'>,
   seenAt: Map<string, number>,
   launchedAt: number,
+  /** Its place in the queue now (`placeIn`), null once it has left it. */
+  place: { position: number; of: number } | null = null,
 ): Stage {
   if (!outcome.ok) return { stage: 'refused', error: outcome.error ?? 'refused' };
+  if (place) return { stage: 'queued', ...place };
   const r = run ?? outcome.run;
   if (r.target === 'cloud') return { stage: 'cloud', url: r.url };
   if (!r.sessionId)
@@ -102,6 +109,33 @@ export function stageOf(
   }
   if (!isRunLive(r)) return { stage: 'ended', status: r.status };
   return { stage: 'linked', sessionId: r.sessionId };
+}
+
+/**
+ * The line beside Launch (#133): "3 of 5 slots used", and whether this launch will wait. Null
+ * when there's no budget, so the form says nothing about slots. Cloud and laptop sessions run
+ * elsewhere and never take a slot here.
+ */
+export function slotsLine(
+  slots: Pick<Slots, 'budget' | 'used' | 'queue'>,
+  target: RunTarget,
+  sessions: number,
+): string | null {
+  if (slots.budget === null) return null;
+  const used = `${slots.used} of ${slots.budget} slots used`;
+  if (!runsHere(target)) return `${used} · ${target} takes none`;
+  const free = Math.max(slots.budget - slots.used, 0);
+  const waiting = slots.queue.length;
+  // A new launch never jumps the queue: with anything waiting, all of these wait too.
+  const queues = waiting > 0 ? sessions : Math.max(sessions - free, 0);
+  if (queues === 0) return used;
+  const these =
+    queues < sessions
+      ? `${queues} of ${sessions} will queue`
+      : sessions === 1
+        ? 'this one will queue'
+        : `all ${sessions} will queue`;
+  return [used, waiting > 0 && `${waiting} waiting`, these].filter(Boolean).join(' · ');
 }
 
 /**

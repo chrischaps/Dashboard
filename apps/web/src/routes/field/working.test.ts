@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { emptySnapshot, type Issue, type Project, type Session } from '@signal/shared';
-import { elapsed, moved, restingLabel, workingView } from './working';
+import {
+  emptySnapshot,
+  slotsOf,
+  type Issue,
+  type Project,
+  type Run,
+  type Session,
+} from '@signal/shared';
+import { elapsed, moved, queuedRows, restingLabel, slotsMeta, workingView } from './working';
 
 const NOW = Date.parse('2026-10-29T12:00:00Z');
 const project = (id: string, extra: Partial<Project> = {}): Project => ({
@@ -130,5 +137,61 @@ describe('moved', () => {
       new: session('new'),
     };
     expect([...moved(before, after)].sort()).toEqual(['b', 'new']);
+  });
+});
+
+describe('the queue in the Working pane (#133)', () => {
+  const queued = (id: string, at: number, extra: Partial<Run> = {}): Run => ({
+    id,
+    kind: 'agent',
+    args: [],
+    status: 'queued',
+    startedAt: new Date(at).toISOString(),
+    endedAt: null,
+    sessionId: null,
+    result: { queued: { at, name: `#${id} waits`, cwd: null, worktree: null } },
+    target: 'worktree',
+    url: null,
+    projectId: 'a/capitol',
+    issueN: 7,
+    skillId: null,
+    ...extra,
+  });
+
+  it('lists queued launches oldest first, with their place and how long they have waited', () => {
+    const s = emptySnapshot();
+    s.projects['a/capitol'] = project('a/capitol', { name: 'The Capitol' });
+    s.issues['a/capitol#7'] = issue('a/capitol', 7, 'Grass caps the faucet');
+    const runs = [queued('later', NOW - 60_000), queued('first', NOW - 300_000, { issueN: null })];
+    const slots = slotsOf({ sessions: [], runs }, 2, NOW);
+    expect(queuedRows(slots, s, NOW)).toEqual([
+      expect.objectContaining({
+        runId: 'first',
+        projectName: 'The Capitol',
+        issue: null,
+        name: '#first waits',
+        position: 1,
+        ms: 300_000,
+      }),
+      expect.objectContaining({
+        runId: 'later',
+        issue: { n: 7, title: 'Grass caps the faucet' },
+        position: 2,
+        ms: 60_000,
+      }),
+    ]);
+  });
+
+  it('shows used / budget only when a budget is set', () => {
+    const sessions = [
+      session('a'),
+      session('b', { status: 'waiting' }),
+      session('c', { status: 'idle' }),
+    ];
+    expect(slotsMeta(slotsOf({ sessions, runs: [] }, null, NOW))).toBeNull();
+    expect(slotsMeta(slotsOf({ sessions, runs: [] }, 3, NOW))).toBe('2 / 3 slots');
+    expect(slotsMeta(slotsOf({ sessions, runs: [queued('q', NOW)] }, 2, NOW))).toBe(
+      '2 / 2 slots · 1 queued',
+    );
   });
 });

@@ -3,7 +3,14 @@ import type { Issue, LaunchOutcome, Run, Session } from '@signal/shared';
 import { useSelectionStore } from '../../routes/project/issues/selection';
 import { commandsFor, type CommandContext } from '../seams';
 import { launchCommands } from './commands';
-import { launchBlocker, parseIssueList, previewSessions, stageOf, trustHint } from './model';
+import {
+  launchBlocker,
+  parseIssueList,
+  previewSessions,
+  slotsLine,
+  stageOf,
+  trustHint,
+} from './model';
 import { emptySnapshot } from '@signal/shared';
 
 const P = 'chrischaps/dashboard';
@@ -116,5 +123,39 @@ describe('the launch form model', () => {
     expect(picked).toMatchObject({ id: 'launch:selection', label: 'Launch 2 picked' });
     expect(commandsFor(ctx(P)).map((c) => c.id)).toContain('launch:selection');
     useSelectionStore.getState().clear(P);
+  });
+});
+
+describe('the budget in the launch form (#133)', () => {
+  const slots = (used: number, budget: number | null, waiting = 0) => ({
+    budget,
+    used,
+    queue: Array.from({ length: waiting }, () => ({}) as never),
+  });
+
+  it('says nothing about slots when there is no budget', () => {
+    expect(slotsLine(slots(4, null), 'worktree', 1)).toBeNull();
+  });
+
+  it('says how many slots are used, and which launches will wait', () => {
+    expect(slotsLine(slots(2, 5), 'worktree', 1)).toBe('2 of 5 slots used');
+    expect(slotsLine(slots(5, 5), 'worktree', 1)).toBe('5 of 5 slots used · this one will queue');
+    expect(slotsLine(slots(4, 5), 'worktree', 3)).toBe('4 of 5 slots used · 2 of 3 will queue');
+    // Nothing jumps the queue: with one waiting, a launch waits even with a slot free.
+    expect(slotsLine(slots(4, 5, 1), 'checkout', 2)).toBe(
+      '4 of 5 slots used · 1 waiting · all 2 will queue',
+    );
+    expect(slotsLine(slots(5, 5), 'cloud', 1)).toBe('5 of 5 slots used · cloud takes none');
+  });
+
+  it('shows a queued launch with its place, then follows it once it starts', () => {
+    const queued = run({ status: 'queued' });
+    const at = (r: Run, place: { position: number; of: number } | null = null) =>
+      stageOf(outcome({ run: queued }), r, { sessions: {} }, new Map(), 0, place);
+    expect(at(queued, { position: 2, of: 3 })).toEqual({ stage: 'queued', position: 2, of: 3 });
+    // Off the queue (a drain took it): starting, like any launch.
+    expect(at(run())).toEqual({ stage: 'starting' });
+    // Cancelled before it started.
+    expect(at(run({ status: 'stopped' }))).toEqual({ stage: 'ended', status: 'stopped' });
   });
 });
