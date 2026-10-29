@@ -48,3 +48,5 @@ export * from './usage.ts';
 export * from './pr-actions.ts';
 // Request changes (#81): line comments as one review, handed back to the agent.
 export * from './review.ts';
+// Sweep (#29): executing a plan by its hash, and the report.
+export * from './sweep.ts';

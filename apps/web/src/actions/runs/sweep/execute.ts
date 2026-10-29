@@ -1,0 +1,82 @@
+import {
+  SWEEP_EXECUTE_PATH,
+  isSweepExecuted,
+  type Run,
+  type SweepExecuteRequest,
+  type SweepExecuteStarted,
+  type SweepExecuted,
+  type SweepReport,
+} from '@signal/shared';
+import { signalFetch } from '../../../token';
+
+// Executing a Sweep plan (#29). The panel posts the run, the hash it showed and the ticked ids;
+// signald answers with the execution run, whose end arrives in `state.runs` like any other.
+
+/** Asks signald to sweep. Throws with signald's reason when it refuses. */
+export async function executeSweep(request: SweepExecuteRequest): Promise<Run> {
+  const res = await signalFetch(SWEEP_EXECUTE_PATH, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(request),
+  });
+  const body = (await res.json().catch(() => ({}))) as Partial<SweepExecuteStarted> & {
+    error?: string;
+  };
+  if (!res.ok || !body.run) throw new Error(body.error ?? `signald said ${res.status}`);
+  return body.run;
+}
+
+/**
+ * The executions of one plan, newest first. An execution run carries the plan's hash in its
+ * argv (`-PlanHash`), so it's found again after a reload without remembering anything.
+ */
+export function executionsOf(
+  runs: Record<string, Run>,
+  skillId: string | null,
+  planHash: string,
+): Run[] {
+  return Object.values(runs)
+    .filter(
+      (r) =>
+        r.kind === 'action' &&
+        r.skillId === skillId &&
+        r.args[r.args.indexOf('-PlanHash') + 1] === planHash &&
+        r.args.includes('-PlanHash'),
+    )
+    .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+}
+
+export const isDryRun = (run: Run): boolean => run.args.includes('-DryRun');
+
+/** A finished execution's result, if it is one. */
+export const executedOf = (run: Run): SweepExecuted | null =>
+  run.status === 'done' && isSweepExecuted(run.result) ? run.result : null;
+
+export interface ReportSummary {
+  done: number;
+  skipped: number;
+  failed: number;
+  wouldRun: number;
+  /** Measured on the drive; never below zero (other writes can outpace a small sweep). */
+  freedBytes: number;
+  plannedBytes: number;
+  ramFreedBytes: number;
+  /** Bytes the dry run would free, from the plan's sizes. */
+  wouldFreeBytes: number;
+}
+
+export function summaryOf(report: SweepReport): ReportSummary {
+  const n = (o: string) => report.results.filter((r) => r.outcome === o).length;
+  return {
+    done: n('done'),
+    skipped: n('skipped'),
+    failed: n('failed') + n('refused'),
+    wouldRun: n('would-run'),
+    freedBytes: Math.max(0, report.freedBytes),
+    plannedBytes: report.plannedBytes,
+    ramFreedBytes: report.ramFreedBytes ?? 0,
+    wouldFreeBytes: report.results
+      .filter((r) => r.outcome === 'would-run')
+      .reduce((s, r) => s + (r.sizeBytes ?? 0), 0),
+  };
+}

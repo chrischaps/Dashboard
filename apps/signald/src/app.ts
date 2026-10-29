@@ -11,7 +11,9 @@ import { eventsRoute, type EventsOptions } from './events.js';
 import { Store } from './store/store.js';
 import { issueDetails, type IssueDetails } from './collectors/github/issue.js';
 import { pullDetails, type PullDetails } from './collectors/github/pull.js';
+import { expandRoot, loadRegistryConfig } from './registry/config.js';
 import { ROUTES, type RouteDeps } from './routes/index.js';
+import type { SweepDeps } from './routes/sweep.js';
 import { run } from './run.js';
 import { vaultQuery, type VaultQuery } from './vault/query.js';
 import { guardHostAndOrigin, requireToken, requireTokenToAct, withoutToken } from './security.js';
@@ -47,6 +49,8 @@ export interface Services {
   gh?: RouteDeps['gh'];
   /** A project's merge method and branch deletion (#80). Defaults to squash, keeping the branch. */
   mergePolicy?: (projectId: string) => MergePolicy;
+  /** Sweep (#29). Defaults to the real powershell.exe and the configured Vault; tests pass both. */
+  sweep?: Partial<SweepDeps>;
 }
 
 export function createApp(config: Config, services: Services = {}): Hono {
@@ -82,6 +86,12 @@ export function createApp(config: Config, services: Services = {}): Hono {
     actions: { claude: services.claude ?? claudeCli(), runs: runsOf(store) },
     gh: services.gh ?? ((args, options) => run('gh', args, options)),
     mergePolicy,
+    sweep: {
+      powershell:
+        services.sweep?.powershell ?? ((args) => run('powershell.exe', args, { input: '' })),
+      vaultDir: services.sweep?.vaultDir ?? (() => configuredVault(config)),
+      now: services.sweep?.now,
+    },
   };
   for (const mount of ROUTES) mount(api, deps);
   app.route('/api', api);
@@ -115,4 +125,10 @@ export function createApp(config: Config, services: Services = {}): Hono {
   }
 
   return app;
+}
+
+/** The Vault folder from the registry config, as the Vault collector reads it; null when absent. */
+function configuredVault(config: Config): string | null {
+  const dir = expandRoot(loadRegistryConfig(config.home, config.sharedConfigPath).config.vault);
+  return existsSync(dir) ? dir : null;
 }

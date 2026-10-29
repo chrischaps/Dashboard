@@ -1,0 +1,447 @@
+import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import {
+  isSweepExecuted,
+  keptWhy,
+  workKept,
+  sweepKept,
+  type Run,
+  type Skill,
+  type SweepItem,
+  type SweepPlan,
+  type SweepReport,
+} from '@signal/shared';
+import { createApp } from '../app.js';
+import { loadConfig } from '../config.js';
+import { run as spawn } from '../run.js';
+import { Store } from '../store/store.js';
+import { sweepPlanHash } from '../sweep/hash.js';
+import { sweepNote } from '../sweep/note.js';
+
+// The repo's own skill: its execute.ps1 must exist for the route to accept a sweep.
+const SKILL_MD = fileURLToPath(new URL('../../../../skills/sweep/SKILL.md', import.meta.url));
+const SCRIPTS = fileURLToPath(new URL('../../../../skills/sweep/scripts/', import.meta.url));
+const GB = 1024 ** 3;
+
+const sweepSkill: Skill = {
+  id: 'global:sweep',
+  name: 'sweep',
+  source: 'global',
+  projectId: null,
+  path: SKILL_MD.replace(/\\/g, '/'),
+  description: null,
+  dashboard: null,
+};
+
+const item = (
+  over: Partial<SweepItem> & Pick<SweepItem, 'id' | 'kind' | 'verdict'>,
+): SweepItem => ({
+  reason: 'because',
+  label: over.id.split(/[/:]/).pop()!,
+  path: over.id.split(':').slice(1).join(':'),
+  evidence: {},
+  action: {
+    type: 'worktree-remove',
+    manual: false,
+    command: ['git', 'worktree', 'remove'],
+    note: '',
+  },
+  ...over,
+});
+
+const ITEMS: SweepItem[] = [
+  item({
+    id: 'worktree:c:/dev/app-11',
+    kind: 'worktree',
+    verdict: 'safe',
+    reason: '#11 is closed; clean.',
+    sizeBytes: 4 * GB,
+  }),
+  item({
+    id: 'cache:c:/dev/target-old',
+    kind: 'cargo-cache',
+    verdict: 'safe',
+    reason: 'A rebuildable cargo cache — 7 days old.',
+    sizeBytes: 9 * GB,
+  }),
+  item({
+    id: 'worktree:c:/dev/app-12',
+    kind: 'worktree',
+    verdict: 'review',
+    reason: '1 uncommitted file(s).',
+    sizeBytes: 2 * GB,
+  }),
+  item({
+    id: 'worktree:c:/dev/app-13',
+    kind: 'worktree',
+    verdict: 'review',
+    reason: '2 commit(s) not in origin/main.',
+    sizeBytes: GB,
+  }),
+  item({
+    id: 'worktree:c:/dev/app-14',
+    kind: 'worktree',
+    verdict: 'keep',
+    reason: 'Issue #14 has a live claim (claim/issue-14).',
+  }),
+  item({
+    id: 'worktree:c:/dev/app-15',
+    kind: 'worktree',
+    verdict: 'keep',
+    reason: 'A Claude session is open in it: "Fix (#15)" (busy).',
+  }),
+  item({
+    id: 'claude-data:c:/dev/gone',
+    kind: 'claude-data',
+    verdict: 'review',
+    reason: 'The project path no longer exists. Purging deletes its transcripts for good.',
+    action: { type: 'claude-purge', manual: true, command: [], note: '' },
+  }),
+  item({
+    id: 'session:desk',
+    kind: 'session',
+    verdict: 'safe',
+    reason: 'Idle, and #9 is closed.',
+    ramBytes: GB / 2,
+    action: { type: 'close-in-app', manual: true, command: [], note: 'A desktop session.' },
+  }),
+];
+
+const planOf = (items = ITEMS): SweepPlan => ({
+  schema: 'signal.sweep.plan/1',
+  generatedAt: '2026-10-29T09:00:00.000Z',
+  host: 'MSI',
+  root: 'C:\\Users\\chris\\dev',
+  planHash: sweepPlanHash(items),
+  disk: { drive: 'C:', freeBytes: 200 * GB, usedBytes: 1600 * GB, totalBytes: 1800 * GB },
+  totals: { sessionRamBytes: GB, executable: { count: 2, bytes: 13 * GB } },
+  items,
+  warnings: [],
+});
+
+const REPORT = (planHash: string): SweepReport => ({
+  schema: 'signal.sweep.report/1',
+  planHash,
+  planGeneratedAt: '2026-10-29T09:00:00.000Z',
+  startedAt: '2026-10-29T09:05:00.000Z',
+  finishedAt: '2026-10-29T09:05:41.000Z',
+  durationMs: 41_000,
+  dryRun: false,
+  disk: {
+    before: { drive: 'C:', freeBytes: 200 * GB, usedBytes: 1600 * GB, totalBytes: 1800 * GB },
+    after: { drive: 'C:', freeBytes: 209.2 * GB, usedBytes: 1590.8 * GB, totalBytes: 1800 * GB },
+  },
+  freedBytes: 9.2 * GB,
+  plannedBytes: 9 * GB,
+  ramFreedBytes: 0,
+  counts: { done: 1, skipped: 1 },
+  results: [
+    {
+      id: 'cache:c:/dev/target-old',
+      kind: 'cargo-cache',
+      label: 'target-old',
+      outcome: 'done',
+      reason: 'Deleted.',
+      sizeBytes: 9 * GB,
+    },
+    {
+      id: 'worktree:c:/dev/app-11',
+      kind: 'worktree',
+      label: 'app-11',
+      outcome: 'skipped',
+      reason: 'Now keep: Issue #11 has a live claim (claim/issue-11).',
+      sizeBytes: 4 * GB,
+    },
+  ],
+  closeInApp: [{ sessionId: 'desk', name: 'desk', ramBytes: GB / 2 }],
+});
+
+describe('sweepPlanHash', () => {
+  it('changes when any verdict or reason does', () => {
+    const base = sweepPlanHash(ITEMS);
+    expect(base).toMatch(/^sha256:[0-9a-f]{64}$/);
+    const flipped = ITEMS.map((i, n) => (n === 2 ? { ...i, verdict: 'safe' as const } : i));
+    expect(sweepPlanHash(flipped)).not.toBe(base);
+    const reworded = ITEMS.map((i, n) => (n === 0 ? { ...i, reason: i.reason + ' ' } : i));
+    expect(sweepPlanHash(reworded)).not.toBe(base);
+  });
+
+  it.skipIf(process.platform !== 'win32')(
+    'is the hash Get-PlanHash in lib.ps1 computes, non-ASCII reasons and all',
+    async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'sweep-hash-'));
+      const file = join(dir, 'items.json');
+      writeFileSync(file, JSON.stringify(ITEMS), 'utf8');
+      const script = [
+        `. '${join(SCRIPTS, 'lib.ps1')}'`,
+        `$items = @([IO.File]::ReadAllText('${file}', [Text.Encoding]::UTF8) | ConvertFrom-Json | ForEach-Object { $_ })`,
+        'Get-PlanHash $items',
+      ].join('; ');
+      const out = await spawn('powershell.exe', [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        script,
+      ]);
+      expect(out.stdout.trim()).toBe(sweepPlanHash(ITEMS));
+    },
+    60_000,
+  );
+});
+
+describe('sweepKept', () => {
+  it('gathers what the plan held back under a few reasons, work first', () => {
+    const kept = sweepKept(planOf());
+    expect(kept.map((k) => [k.verdict, k.holdsWork, k.why, k.count])).toEqual([
+      ['review', true, 'uncommitted files', 1],
+      ['review', true, 'commits not merged', 1],
+      // Review, but no one's work: it doesn't count toward "kept N with work in them".
+      ['review', false, 'Claude data for a deleted path', 1],
+      ['keep', false, 'a live claim', 1],
+      ['keep', false, 'a Claude session is in it', 1],
+    ]);
+    expect(workKept(kept)).toBe(2);
+    expect(keptWhy('Issue #302 is open.')).toBe('its issue is open');
+    expect(keptWhy('Something new about #12.')).toBe('Something new about #N');
+  });
+});
+
+describe('sweepNote', () => {
+  it('says what it freed, measured, what it skipped and what it kept', () => {
+    const plan = planOf();
+    const note = sweepNote({
+      plan,
+      report: REPORT(plan.planHash),
+      kept: sweepKept(plan),
+      date: new Date(2026, 9, 29, 10, 5),
+    });
+    expect(note.title).toBe('Sweep - reclaimed 9.2 GB, kept 2 with work in them - 2026-10-29');
+    expect(note.filename).toBe(`${note.title}.md`);
+    expect(note.markdown).toContain(
+      '**9.2 GB** on C:, measured: 200.0 GB free before, 209.2 GB after',
+    );
+    expect(note.markdown).toContain('| target-old | cargo-cache | 9.0 GB | Deleted. |');
+    expect(note.markdown).toContain('- **app-11**: Now keep: Issue #11 has a live claim');
+    expect(note.markdown).toContain('**2 hold work** (review)');
+    expect(note.markdown).toContain('- 1 · uncommitted files · 2.0 GB: app-12');
+    expect(note.markdown).toContain('**1 need a look** (review), though they hold no work:');
+    expect(note.markdown).toContain('- 1 · a live claim: app-14');
+    expect(note.markdown).toContain('## Close these yourself');
+  });
+});
+
+describe('POST /api/sweep/execute', () => {
+  const setup = (
+    options: { result?: unknown; status?: Run['status']; report?: 'write' | 'none' } = {},
+  ) => {
+    const home = mkdtempSync(join(tmpdir(), 'signal-sweep-'));
+    const vault = mkdtempSync(join(tmpdir(), 'signal-vault-'));
+    const config = loadConfig(['--dev'], { ...process.env, SIGNAL_HOME: home });
+    const store = Store.open({ path: ':memory:' });
+    store.publish({ kind: 'skills.synced', upserted: [sweepSkill], removed: [] });
+    const plan = planOf();
+    const planRun: Run = {
+      id: 'plan-run',
+      kind: 'skill',
+      args: [],
+      status: options.status ?? 'done',
+      startedAt: '2026-10-29T09:00:00.000Z',
+      endedAt: '2026-10-29T09:02:00.000Z',
+      sessionId: null,
+      result: options.result ?? plan,
+      target: null,
+      url: null,
+      projectId: null,
+      issueN: null,
+      skillId: sweepSkill.id,
+    };
+    store.publish({ kind: 'run.updated', run: planRun });
+
+    const calls: string[][] = [];
+    let settle!: () => void;
+    const settled = new Promise<void>((r) => (settle = r));
+    const powershell = async (args: readonly string[]) => {
+      calls.push([...args]);
+      const at = (flag: string) => args[args.indexOf(flag) + 1]!;
+      if (options.report !== 'none')
+        writeFileSync(at('-Report'), JSON.stringify(REPORT(at('-PlanHash'))), 'utf8');
+      setTimeout(settle, 0);
+      return {
+        stdout: '',
+        stderr:
+          options.report === 'none'
+            ? "A parameter cannot be found that matches parameter name 'PlanHash'."
+            : '',
+        exitCode: options.report === 'none' ? 1 : 0,
+      };
+    };
+    const app = createApp(config, {
+      store,
+      sweep: { powershell, vaultDir: () => vault, now: () => new Date(2026, 9, 29, 10, 5) },
+    });
+    const post = (body: unknown, token: string | null = config.token) =>
+      app.request(`http://127.0.0.1:${config.port}/api/sweep/execute`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          ...(token ? { 'x-signal-token': token } : {}),
+        },
+        body: JSON.stringify(body),
+      });
+    const ended = async (id: string) => {
+      await settled;
+      await new Promise((r) => setTimeout(r, 20));
+      return store.run(id)!;
+    };
+    return { post, calls, ended, plan, vault, home };
+  };
+  const SAFE = ['worktree:c:/dev/app-11', 'cache:c:/dev/target-old'];
+
+  it('needs the token', async () => {
+    const { post, plan, calls } = setup();
+    expect(
+      (await post({ runId: 'plan-run', planHash: plan.planHash, ids: SAFE }, null)).status,
+    ).toBe(403);
+    expect(calls).toEqual([]);
+  });
+
+  it('runs execute.ps1 on the plan the run holds, by its hash, and writes the report to the Vault', async () => {
+    const { post, plan, calls, ended, vault, home } = setup();
+    const res = await post({ runId: 'plan-run', planHash: plan.planHash, ids: SAFE });
+    expect(res.status).toBe(202);
+    const { run } = (await res.json()) as { run: Run };
+    expect(run).toMatchObject({ kind: 'action', status: 'running', skillId: 'global:sweep' });
+
+    expect(calls).toHaveLength(1);
+    const args = calls[0]!;
+    expect(args.slice(0, 5)).toEqual([
+      '-NoProfile',
+      '-NonInteractive',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-File',
+    ]);
+    expect(args[5]!.replace(/\\/g, '/')).toMatch(/skills\/sweep\/scripts\/execute\.ps1$/);
+    expect(args[args.indexOf('-PlanHash') + 1]).toBe(plan.planHash);
+    expect(args).not.toContain('-AllSafe');
+    expect(args).not.toContain('-DryRun');
+    // The plan on disk is the run's, and the ids file names only what was asked for.
+    const written = JSON.parse(readFileSync(args[args.indexOf('-Plan') + 1]!, 'utf8')) as SweepPlan;
+    expect(written).toEqual(plan);
+    expect(readFileSync(args[args.indexOf('-IdsFile') + 1]!, 'utf8').split('\n')).toEqual(SAFE);
+    expect(args[args.indexOf('-Plan') + 1]!.startsWith(join(home, 'sweep'))).toBe(true);
+
+    const done = await ended(run.id);
+    expect(done.status).toBe('done');
+    expect(isSweepExecuted(done.result)).toBe(true);
+    const result = done.result as { planRunId: string; note: { title: string; path: string } };
+    expect(result.planRunId).toBe('plan-run');
+    expect(result.note.title).toBe(
+      'Sweep - reclaimed 9.2 GB, kept 2 with work in them - 2026-10-29',
+    );
+    expect(readdirSync(vault)).toEqual([`${result.note.title}.md`]);
+    expect(readFileSync(join(vault, `${result.note.title}.md`), 'utf8')).toContain(
+      '## Kept, and why',
+    );
+  });
+
+  it('writes no note on a dry run', async () => {
+    const { post, plan, calls, ended, vault } = setup();
+    const res = await post({ runId: 'plan-run', planHash: plan.planHash, ids: SAFE, dryRun: true });
+    const { run } = (await res.json()) as { run: Run };
+    expect(calls[0]).toContain('-DryRun');
+    const done = await ended(run.id);
+    expect(done.status).toBe('done');
+    expect((done.result as { note: unknown }).note).toBeNull();
+    expect(readdirSync(vault)).toEqual([]);
+  });
+
+  it('refuses a hash other than the plan the run holds', async () => {
+    const { post, calls } = setup();
+    const res = await post({ runId: 'plan-run', planHash: `sha256:${'0'.repeat(64)}`, ids: SAFE });
+    expect(res.status).toBe(409);
+    expect(calls).toEqual([]);
+  });
+
+  it("refuses a plan whose items don't hash to the hash it carries", async () => {
+    // What a model retyping the plan could hand back: a verdict changed, the old hash kept.
+    const plan = planOf();
+    const forged = {
+      ...plan,
+      items: plan.items.map((i, n) => (n === 2 ? { ...i, verdict: 'safe' } : i)),
+    };
+    const { post, calls } = setup({ result: forged });
+    const res = await post({
+      runId: 'plan-run',
+      planHash: plan.planHash,
+      ids: [...SAFE, 'worktree:c:/dev/app-12'],
+    });
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { error: string }).error).toMatch(/hash to sha256:/);
+    expect(calls).toEqual([]);
+  });
+
+  it.each([
+    ['a review item (it holds work)', 'worktree:c:/dev/app-12', /review; Sweep runs only safe/],
+    ['a kept item', 'worktree:c:/dev/app-14', /keep; Sweep runs only safe/],
+    ['a desktop session, which is closed by hand', 'session:desk', /safe, by hand/],
+    ['an id the plan does not have', 'worktree:c:/elsewhere', /no item/],
+  ])('refuses %s', async (_what, id, why) => {
+    const { post, plan, calls } = setup();
+    const res = await post({ runId: 'plan-run', planHash: plan.planHash, ids: [SAFE[0], id] });
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { error: string }).error).toMatch(why);
+    expect(calls).toEqual([]);
+  });
+
+  it('refuses a run that is not a finished sweep, and empty or repeated ids', async () => {
+    const running = setup({ status: 'running' });
+    expect(
+      (await running.post({ runId: 'plan-run', planHash: running.plan.planHash, ids: SAFE }))
+        .status,
+    ).toBe(409);
+    const { post, plan, calls } = setup();
+    expect((await post({ runId: 'nope', planHash: plan.planHash, ids: SAFE })).status).toBe(404);
+    expect((await post({ runId: 'plan-run', planHash: plan.planHash, ids: [] })).status).toBe(400);
+    expect(
+      (await post({ runId: 'plan-run', planHash: plan.planHash, ids: [SAFE[0], SAFE[0]] })).status,
+    ).toBe(400);
+    expect(calls).toEqual([]);
+    expect(running.calls).toEqual([]);
+  });
+
+  it('fails the run, and says to sync the skill, when execute.ps1 writes no report', async () => {
+    const { post, plan, ended, vault } = setup({ report: 'none' });
+    const { run } = (await (
+      await post({ runId: 'plan-run', planHash: plan.planHash, ids: SAFE })
+    ).json()) as { run: Run };
+    const done = await ended(run.id);
+    expect(done.status).toBe('failed');
+    expect((done.result as { error: string }).error).toMatch(/sync ~\/\.claude\/skills\/sweep/);
+    expect(readdirSync(vault)).toEqual([]);
+  });
+});
+
+// The executor itself, end to end, against a throwaway repo: a dirty worktree, an unmerged
+// commit, a live claim and a busy session are never removed, even from a plan forged to call
+// them safe (skills/sweep/scripts/execute.test.ps1). Windows only: Sweep is.
+describe.skipIf(process.platform !== 'win32')('execute.ps1', () => {
+  it('never removes work, whatever the plan says', async () => {
+    const test = join(SCRIPTS, 'execute.test.ps1');
+    expect(existsSync(test)).toBe(true);
+    const out = await spawn('powershell.exe', [
+      '-NoProfile',
+      '-NonInteractive',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-File',
+      test,
+    ]);
+    if (out.exitCode !== 0) console.log(out.stdout, out.stderr);
+    expect(out.stdout).toMatch(/\d+ passed\s*$/);
+    expect(out.exitCode).toBe(0);
+  }, 300_000);
+});

@@ -3,48 +3,29 @@
 // and what a set of ticked items would free. The daemon has already checked the plan against
 // the schema; `asPlan` only makes sure it is one before the panel trusts its shape.
 
-export type Verdict = 'safe' | 'review' | 'keep';
-export type Kind = 'session' | 'worktree' | 'cargo-cache' | 'repo-target' | 'claude-data';
+import {
+  SWEEP_EXECUTES,
+  asSweepPlan,
+  sweepRuns,
+  type SweepItem,
+  type SweepKind,
+  type SweepPlan,
+  type SweepVerdict,
+} from '@signal/shared';
 
-export interface SweepItem {
-  id: string;
-  kind: Kind;
-  verdict: Verdict;
-  reason: string;
-  label: string;
-  path: string;
-  repo?: string | null;
-  issue?: { number: number; state: string; closed: boolean; title?: string } | null;
-  sizeBytes?: number | null;
-  ramBytes?: number | null;
-  evidence: Record<string, unknown>;
-  action: { type: string; manual: boolean; command: string[]; note: string };
-}
+// The plan's types moved to @signal/shared with #29, where the daemon reads them too.
+export type { SweepItem, SweepPlan };
+export type Verdict = SweepVerdict;
+export type Kind = SweepKind;
 
-export interface SweepPlan {
-  schema: 'signal.sweep.plan/1';
-  generatedAt: string;
-  host: string;
-  root: string;
-  durationMs?: number;
-  planHash: string;
-  disk: { drive: string; freeBytes: number; usedBytes: number; totalBytes: number };
-  totals: { sessionRamBytes: number; executable: { count: number; bytes: number } };
-  items: SweepItem[];
-  warnings: string[];
-}
-
-export function asPlan(v: unknown): SweepPlan | null {
-  const p = v as SweepPlan | null;
-  return p && p.schema === 'signal.sweep.plan/1' && Array.isArray(p.items) && p.disk ? p : null;
-}
+export const asPlan = asSweepPlan;
 
 /**
  * An item Sweep itself can run: safe, and not one the user does by hand (a desktop session).
  * A review item holds work, so Sweep never offers it (skills/sweep/SKILL.md, step 3); its row
- * shows the evidence and the command for the user to run themselves.
+ * shows the evidence and the command for the user to run themselves. signald refuses the same.
  */
-export const tickable = (i: SweepItem): boolean => i.verdict === 'safe' && !i.action.manual;
+export const tickable = (i: SweepItem): boolean => sweepRuns(i) && SWEEP_EXECUTES.includes(i.kind);
 
 /** Every item Sweep can run is ticked to begin with. */
 export function defaultTicks(plan: SweepPlan): Set<string> {

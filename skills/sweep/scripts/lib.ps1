@@ -123,7 +123,8 @@ function Get-TreeWorkingSet($Table, [int]$ProcessId) {
 # ~/.claude/sessions adds the entrypoint and when the status last changed.
 function Get-ClaudeSessions($Table) {
     $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-    $raw = (& claude agents --json 2>$null) -join "`n"
+    if ($env:SWEEP_TEST_AGENTS) { $raw = Get-Content -LiteralPath $env:SWEEP_TEST_AGENTS -Raw }
+    else { $raw = (& claude agents --json 2>$null) -join "`n" }
     $ErrorActionPreference = $prev
     $list = ConvertFrom-JsonArray $raw
     $dir = Join-Path $env:USERPROFILE '.claude\sessions'
@@ -199,6 +200,7 @@ function Get-Claims([string]$RepoPath) {
 function Get-IssueStates([string]$Owner, [string]$Name, [int[]]$Numbers) {
     $states = @{}
     $nums = @($Numbers | Where-Object { $_ } | Select-Object -Unique)
+    if ($env:SWEEP_TEST_ISSUES) { return Get-TestIssueStates $nums }
     if (-not $Owner -or $nums.Count -eq 0) { return $states }
     $fields = ($nums | ForEach-Object {
         "n${_}: issueOrPullRequest(number: $_) { __typename ... on Issue { state title closedAt } ... on PullRequest { state title closedAt } }"
@@ -220,6 +222,25 @@ function Get-IssueStates([string]$Owner, [string]$Name, [int[]]$Numbers) {
                 title    = $node.title
                 closedAt = $node.closedAt
                 closed   = ($node.state -eq 'CLOSED' -or $node.state -eq 'MERGED')
+            }
+        }
+    }
+    return $states
+}
+
+# The test seams (execute.test.ps1). SWEEP_TEST_AGENTS names a file that stands in for
+# `claude agents --json`, and SWEEP_TEST_ISSUES one that maps issue numbers to a state
+# (`{ "12": "CLOSED" }`), for a repo whose origin is a local folder rather than GitHub. They
+# replace only what Sweep reads: every rule and every re-check still runs.
+function Get-TestIssueStates([int[]]$Numbers) {
+    $states = @{}
+    $map = Get-Content -LiteralPath $env:SWEEP_TEST_ISSUES -Raw | ConvertFrom-Json
+    foreach ($n in $Numbers) {
+        $st = $map."$n"
+        if ($st) {
+            $states[[int]$n] = [ordered]@{
+                number = [int]$n; type = 'Issue'; state = $st; title = "test #$n"; closedAt = $null
+                closed = ($st -eq 'CLOSED' -or $st -eq 'MERGED')
             }
         }
     }

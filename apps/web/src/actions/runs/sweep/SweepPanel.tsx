@@ -1,4 +1,6 @@
 import { useMemo, useState } from 'react';
+import { runError, workKept, type Run, type SweepExecuted } from '@signal/shared';
+import { useSignal } from '../../../store/signal';
 import type { SkillPanelProps } from '../../seams';
 import { JsonPanel } from '../../JsonPanel';
 import { Button } from '../../../ui/primitives';
@@ -19,6 +21,7 @@ import {
   type SweepItem,
   type SweepPlan,
 } from './model';
+import { executeSweep, executedOf, executionsOf, isDryRun, summaryOf } from './execute';
 import './sweep.css';
 
 /**
@@ -27,19 +30,40 @@ import './sweep.css';
  * each session holds; and the plan, a row per item with the evidence behind its verdict. Safe
  * items start ticked, review items are amber and can't be ticked (they hold work), and kept
  * items are greyed with their reason. Ticking moves the "after" on the drive bar and lights the
- * item's strip. Removing anything is #29's; this panel only reads the plan.
+ * item's strip.
+ *
+ * Sweep (#29) sends the ticked ids and the plan's hash to signald, which runs only that plan,
+ * re-checking every item against live state first. Its report replaces the footer: what was
+ * freed, measured on the drive, what was skipped and why, and the note it left in the Vault.
  */
 export function SweepPanel(props: SkillPanelProps) {
+  const runs = useSignal((s) => s.state.runs);
   const plan = asPlan(props.result);
   if (!plan) return <JsonPanel {...props} />;
+  const skillId = props.skill?.id ?? props.run.skillId;
   // Keyed by the plan, so a new run starts from its own defaults.
-  return <Sweep key={plan.planHash} plan={plan} />;
+  return (
+    <SweepView
+      key={plan.planHash}
+      plan={plan}
+      run={props.run}
+      executions={executionsOf(runs, skillId, plan.planHash)}
+    />
+  );
 }
 
-function Sweep({ plan }: { plan: SweepPlan }) {
+/** The panel without the store: the plan, its run, and that plan's executions, newest first. */
+export function SweepView({
+  plan,
+  run,
+  executions,
+}: {
+  plan: SweepPlan;
+  run: Run;
+  executions: Run[];
+}) {
   const [ticked, setTicked] = useState(() => defaultTicks(plan));
   const [hot, setHot] = useState<string | null>(null);
-  const sel = selectionOf(plan, ticked);
   const toggle = (id: string) =>
     setTicked((old) => {
       const next = new Set(old);
@@ -51,24 +75,15 @@ function Sweep({ plan }: { plan: SweepPlan }) {
     <section className="sweep" aria-label="Sweep plan">
       <p className="label sweep-meta">
         inventory {when(plan.generatedAt)} · {plan.host} · {plan.root}
-        {plan.durationMs !== undefined && ` · ${(plan.durationMs / 1000).toFixed(0)} s`} · read-only
-        · nothing removed yet
+        {plan.durationMs !== undefined && ` · ${(plan.durationMs / 1000).toFixed(0)} s`} · plan{' '}
+        {plan.planHash.slice(7, 15)}
       </p>
       <div className="sweep-top">
         <Disk plan={plan} ticked={ticked} hot={hot} setHot={setHot} />
         <Memory plan={plan} ticked={ticked} hot={hot} setHot={setHot} />
       </div>
       <Plan plan={plan} ticked={ticked} toggle={toggle} hot={hot} setHot={setHot} />
-      <footer className="sweep-go">
-        <Button variant="attention" disabled title="Safe execution is #29">
-          Sweep {sel.count} {sel.count === 1 ? 'item' : 'items'} · {formatBytes(sel.bytes)}
-          {sel.ramBytes > 0 && ` · ${formatBytes(sel.ramBytes)} RAM`}
-        </Button>
-        <span className="label">
-          execution comes with #29: it re-checks every item against live state first, and uses git
-          worktree remove, never rm -rf
-        </span>
-      </footer>
+      <Go plan={plan} run={run} executions={executions} ticked={ticked} />
       {plan.warnings.length > 0 && (
         <ul className="sweep-warnings" aria-label="Warnings">
           {plan.warnings.map((w) => (
@@ -77,6 +92,217 @@ function Sweep({ plan }: { plan: SweepPlan }) {
         </ul>
       )}
     </section>
+  );
+}
+
+/**
+ * The footer: Sweep the ticked items, after a second press that says what happens; or a dry run,
+ * which re-checks and lists what would run. Then the newest execution's report.
+ */
+function Go({
+  plan,
+  run,
+  executions,
+  ticked,
+}: {
+  plan: SweepPlan;
+  run: Run;
+  executions: Run[];
+  ticked: ReadonlySet<string>;
+}) {
+  const sel = selectionOf(plan, ticked);
+  const latest = executions[0] ?? null;
+  const swept = executions.some((r) => !isDryRun(r) && r.status === 'done');
+  const live = latest?.status === 'running' || latest?.status === 'queued';
+  const [armed, setArmed] = useState(false);
+  const [posting, setPosting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const go = async (dryRun: boolean) => {
+    setPosting(true);
+    setError(null);
+    try {
+      const ids = plan.items.filter((i) => tickable(i) && ticked.has(i.id)).map((i) => i.id);
+      await executeSweep({ runId: run.id, planHash: plan.planHash, ids, dryRun });
+      setArmed(false);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setPosting(false);
+    }
+  };
+
+  const what = (
+    <>
+      {sel.count} {sel.count === 1 ? 'item' : 'items'} · {formatBytes(sel.bytes)}
+      {sel.ramBytes > 0 && ` · ${formatBytes(sel.ramBytes)} RAM`}
+    </>
+  );
+  return (
+    <>
+      {latest && <Report run={latest} />}
+      <footer className="sweep-go">
+        {swept ? (
+          <span className="label">
+            this plan has been swept · run Sweep again for a fresh inventory
+          </span>
+        ) : live ? (
+          <>
+            <Button variant="attention" disabled>
+              {isDryRun(latest) ? 'Dry run' : 'Sweeping'} · re-checking against live state…
+            </Button>
+            <span className="label sweep-pulse">
+              claims, sessions, git status and HEAD, item by item
+            </span>
+          </>
+        ) : armed ? (
+          <>
+            <Button variant="attention" disabled={posting} onClick={() => void go(false)} autoFocus>
+              Remove {what} now
+            </Button>
+            <Button variant="ghost" disabled={posting} onClick={() => setArmed(false)}>
+              Cancel
+            </Button>
+            <span className="label">
+              each is checked again first; anything that changed since the plan is skipped
+            </span>
+          </>
+        ) : (
+          <>
+            <Button
+              variant="attention"
+              disabled={sel.count === 0 || posting}
+              onClick={() => setArmed(true)}
+            >
+              Sweep {what}
+            </Button>
+            <Button
+              variant="ghost"
+              disabled={sel.count === 0 || posting}
+              onClick={() => void go(true)}
+              title="Re-check the ticked items and list what would run, removing nothing"
+            >
+              Dry run
+            </Button>
+            <span className="label">
+              only this plan, by its hash · git worktree remove, never rm -rf · a note to the Vault
+            </span>
+          </>
+        )}
+        {error && (
+          <p className="sweep-error" role="alert">
+            {error}
+          </p>
+        )}
+      </footer>
+    </>
+  );
+}
+
+/** One execution: running, failed, or its report. */
+function Report({ run }: { run: Run }) {
+  if (run.status === 'running' || run.status === 'queued') return null;
+  const done = executedOf(run);
+  if (!done) {
+    return (
+      <div className="sweep-card sweep-report" data-state="failed" role="status">
+        <p className="sweep-card-title">The sweep failed</p>
+        <p className="sweep-why-text">{runError(run) ?? 'no report came back'}</p>
+      </div>
+    );
+  }
+  return <Swept executed={done} dryRun={isDryRun(run)} />;
+}
+
+function Swept({ executed, dryRun }: { executed: SweepExecuted; dryRun: boolean }) {
+  const { report, kept, note, noteError } = executed;
+  const sum = summaryOf(report);
+  const [showKept, setShowKept] = useState(false);
+  const shown = report.results.filter((r) => r.outcome !== 'manual');
+  const workCount = workKept(kept);
+  const { before, after } = report.disk;
+  return (
+    <div className="sweep-card sweep-report" data-state={dryRun ? 'dry' : 'done'} role="status">
+      <p className="sweep-card-title">
+        {dryRun ? 'Dry run · nothing removed' : 'Swept'} · {when(report.finishedAt)}
+        {report.durationMs !== undefined && ` · ${Math.round(report.durationMs / 1000)} s`}
+      </p>
+      <div className="sweep-stats">
+        {dryRun ? (
+          <Stat label={`would run · ${sum.wouldRun}`} bytes={sum.wouldFreeBytes} tone="live" big />
+        ) : (
+          <>
+            <Stat label="freed, measured on the drive" bytes={sum.freedBytes} tone="live" big />
+            <Stat label="the plan expected" bytes={sum.plannedBytes} />
+            {sum.ramFreedBytes > 0 && <Stat label="RAM freed" bytes={sum.ramFreedBytes} />}
+            <div className="sweep-stat">
+              <span className="label">{after.drive} free before → after</span>
+              <span className="sweep-num">
+                {gb(before.freeBytes)} <span aria-hidden="true">→</span>{' '}
+                <b className="sweep-after">{gb(after.freeBytes)}</b> <small>GB</small>
+              </span>
+            </div>
+          </>
+        )}
+      </div>
+      <p className="label">
+        {dryRun
+          ? `${sum.wouldRun} would run · ${sum.skipped} would be skipped`
+          : `${sum.done} removed · ${sum.skipped} skipped · ${sum.failed} failed`}
+        {workCount > 0 && ` · ${workCount} kept because they hold work`}
+      </p>
+      <ul className="sweep-outcomes">
+        {shown.map((r) => (
+          <li key={r.id} data-outcome={r.outcome}>
+            <b>{r.outcome}</b>
+            <span className="sweep-name" title={r.path}>
+              {r.label ?? r.id}
+            </span>
+            <span className="sweep-size">{r.sizeBytes ? formatBytes(r.sizeBytes) : '—'}</span>
+            <span className="sweep-outcome-why">{r.reason}</span>
+          </li>
+        ))}
+      </ul>
+      {kept.length > 0 && (
+        <>
+          <button
+            type="button"
+            className="sweep-filter"
+            aria-expanded={showKept}
+            onClick={() => setShowKept((v) => !v)}
+          >
+            {showKept ? 'hide' : 'show'} what was kept, and why · {kept.length}
+          </button>
+          {showKept && (
+            <ul className="sweep-kept">
+              {kept.map((k) => (
+                <li
+                  key={`${k.verdict}|${k.holdsWork}|${k.why}`}
+                  data-verdict={k.holdsWork ? 'review' : 'keep'}
+                >
+                  <b>{k.count}</b> {k.why}
+                  {k.bytes > 0 && ` · ${formatBytes(k.bytes)}`}
+                  <small>
+                    {' '}
+                    {k.labels.slice(0, 5).join(', ')}
+                    {k.labels.length > 5 && ` and ${k.labels.length - 5} more`}
+                  </small>
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      )}
+      {note && (
+        <p className="label sweep-noted">
+          noted in the Vault ·{' '}
+          <a href={note.obsidian} title={note.path}>
+            {note.title}
+          </a>
+        </p>
+      )}
+      {noteError && <p className="sweep-error">No Vault note: {noteError}</p>}
+    </div>
   );
 }
 

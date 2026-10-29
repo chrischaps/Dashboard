@@ -15,6 +15,7 @@ import { pullRoutes } from './pull.js';
 import { sessionRoutes } from './sessions.js';
 import { skillRunRoutes } from './skill-runs.js';
 import { skillRoutes } from './skills.js';
+import { sweepRoutes, type SweepDeps } from './sweep.js';
 import { threadRoutes } from './threads.js';
 import { vaultRoutes } from './vault.js';
 import { worktreeRoutes } from './worktrees.js';
@@ -52,6 +53,8 @@ export interface RouteDeps {
   gh: (args: string[], options?: { input?: string }) => Promise<RunResult>;
   /** A project's merge method and branch deletion, from `signal.config.json` (#80). */
   mergePolicy: (projectId: string) => MergePolicy;
+  /** Sweep (#29): its executor through `powershell.exe`, and the Vault folder for its note. */
+  sweep: SweepDeps;
 }
 
 export type RouteModule = (api: Hono, deps: RouteDeps) => void;
@@ -79,4 +82,7 @@ export const ROUTES: RouteModule[] = [
   pullRoutes,
   /** #80: POST /api/pull/:owner/:repo/:n/{merge,update,ready,close,comment}. */
   prActionRoutes,
+  // --- M5 · Sweep ---
+  /** #29: POST /api/sweep/execute, a plan by its hash, re-checked live; the report to the Vault. */
+  sweepRoutes,
 ];
