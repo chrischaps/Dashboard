@@ -54,11 +54,14 @@ export function parseBackgrounded(stdout: string): { shortId: string; name: stri
   return m ? { shortId: m[1]!, name: m[2]!.trim() } : null;
 }
 
-/** The `claude agents --json --all` row whose 8-hex `id` is this one: its uuid and folder. */
+/**
+ * The `claude agents --json --all` row whose 8-hex `id` is this one: its uuid, its folder, and
+ * its pid once its process is up (a just-launched row has none for a moment).
+ */
 export function findAgent(
   stdout: string,
   shortId: string,
-): { sessionId: string; cwd: string | null } | null {
+): { sessionId: string; cwd: string | null; pid: number | null } | null {
   let rows: unknown;
   try {
     rows = JSON.parse(stdout);
@@ -70,7 +73,11 @@ export function findAgent(
     if (!r || typeof r !== 'object') continue;
     const sessionId = typeof r.sessionId === 'string' ? r.sessionId : null;
     if (sessionId && (r.id === shortId || sessionId.startsWith(`${shortId}-`)))
-      return { sessionId, cwd: typeof r.cwd === 'string' ? r.cwd : null };
+      return {
+        sessionId,
+        cwd: typeof r.cwd === 'string' ? r.cwd : null,
+        pid: typeof r.pid === 'number' ? r.pid : null,
+      };
   }
   return null;
 }
@@ -346,14 +353,18 @@ export function launcher(deps: LauncherDeps): Launcher {
     local: boolean,
   ) => {
     const until = Date.now() + (deps.linkTimeoutMs ?? 10_000);
+    let linked: Run | null = null;
     for (;;) {
       const r = await list().catch(() => null);
       const found = r && r.exitCode === 0 ? findAgent(r.stdout, shortId) : null;
-      if (found) {
-        if (local) deps.onListed?.(r!.stdout, found.sessionId);
-        return runs.update(runId, { sessionId: found.sessionId });
+      if (found && !linked) linked = runs.update(runId, { sessionId: found.sessionId });
+      // The row comes before its process (no pid for the first second or so). Put it on the
+      // Board once it has one: the sessions collector reads a row without a pid as ended.
+      if (found?.pid || (linked && !local)) {
+        if (local) deps.onListed?.(r!.stdout, found!.sessionId);
+        return linked!;
       }
-      if (Date.now() >= until) return runs.get(runId)!;
+      if (Date.now() >= until) return linked ?? runs.get(runId)!;
       await sleep(pollMs);
     }
   };

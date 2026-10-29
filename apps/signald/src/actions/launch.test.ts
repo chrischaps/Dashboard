@@ -156,7 +156,8 @@ describe('what claude prints', () => {
       { pid: 1, cwd: 'C:/a', kind: 'interactive', sessionId: 'aaaa' },
       { id: '84ee74f4', cwd: 'C:/b', kind: 'background', sessionId: UUID, state: 'done' },
     ]);
-    expect(findAgent(rows, '84ee74f4')).toEqual({ sessionId: UUID, cwd: 'C:/b' });
+    // Just launched, as claude really lists it for the first second: no pid yet.
+    expect(findAgent(rows, '84ee74f4')).toEqual({ sessionId: UUID, cwd: 'C:/b', pid: null });
     expect(findAgent(rows, 'ffffffff')).toBeNull();
     expect(findAgent('not json', '84ee74f4')).toBeNull();
     expect(
@@ -385,6 +386,48 @@ describe('POST /api/launch', () => {
     // A session that ends (stop, rm) finishes its run.
     store.publish({ kind: 'session.ended', sessionId: UUID });
     expect(store.snapshot().runs[id]!.status).toBe('done');
+    store.close();
+  });
+});
+
+describe('putting a launched session on the Board', () => {
+  it('links at once, but waits for a pid before handing the row over', async () => {
+    const store = seeded();
+    const row = (pid?: number) =>
+      JSON.stringify([
+        {
+          id: '84ee74f4',
+          sessionId: UUID,
+          cwd: 'C:/x',
+          kind: 'background',
+          name: '#557 Grass caps the faucet',
+          state: 'working',
+          ...(pid ? { pid, status: 'busy' } : {}),
+        },
+      ]);
+    let lists = 0;
+    const listed: string[] = [];
+    const linked = new Promise<void>((resolve) => {
+      const l = launcher({
+        claude: (args) =>
+          Promise.resolve(
+            args[0] === 'agents'
+              ? ok(row(++lists >= 3 ? 4242 : undefined))
+              : ok(bgOut('84ee74f4', '#557 Grass caps the faucet')),
+          ),
+        runs: runsOf(store),
+        snapshot: () => store.snapshot(),
+        laptop: () => null,
+        sleep: () => Promise.resolve(),
+        onListed: (json) => listed.push(json),
+        onLinked: () => resolve(),
+      });
+      void l.launch(body({ issues: [557] }));
+    });
+    await linked;
+    expect(lists).toBe(3);
+    expect(listed).toHaveLength(1);
+    expect(listed[0]).toContain('"pid":4242');
     store.close();
   });
 });
