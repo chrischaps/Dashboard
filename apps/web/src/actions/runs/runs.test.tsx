@@ -1,5 +1,5 @@
 import { renderToStaticMarkup } from 'react-dom/server';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { emptySnapshot, type Run, type Skill } from '@signal/shared';
 import { commandsFor, skillPanelFor, type CommandContext } from '../seams';
 import { JsonPanel } from '../JsonPanel';
@@ -7,7 +7,19 @@ import { HaikuPanel } from './HaikuPanel';
 import { SweepPanel } from './sweep/SweepPanel';
 import { RunFailure } from './SkillRunSlot';
 import { skillRunCommands } from './commands';
-import { runTime, runsAsPanel, runsOf, skillAsksFirst, useSkillRunStore } from './skillRun';
+import { useSignal } from '../../store/signal';
+import {
+  openSkillRun,
+  resumeRun,
+  runTime,
+  runsAsPanel,
+  runsOf,
+  skillAsksFirst,
+  skillRunMark,
+  trayOf,
+  useSkillRunStore,
+  type Seen,
+} from './skillRun';
 
 const haiku: Skill = {
   id: 'repo:chrischaps/dashboard:status-haiku',
@@ -155,5 +167,78 @@ describe('skill runs (#26)', () => {
     expect(renderToStaticMarkup(<HaikuPanel run={run({})} skill={haiku} result={[1]} />)).toContain(
       'raw result',
     );
+  });
+});
+
+describe('runs that go on without you (#98)', () => {
+  const byId = (...rs: Run[]) => Object.fromEntries(rs.map((r) => [r.id, r]));
+  const seen = (...ids: string[]): Seen => ({ since: '2026-10-28T00:00:00Z', ids: new Set(ids) });
+  const going = run({
+    id: 'going',
+    status: 'running',
+    endedAt: null,
+    startedAt: '2026-10-28T21:00:00Z',
+  });
+  const unread = run({ id: 'unread' });
+  const old = run({
+    id: 'old',
+    startedAt: '2026-10-27T00:00:00Z',
+    endedAt: '2026-10-27T00:10:00Z',
+  });
+
+  it('finds the run still going first, then an answer you have not seen, else none', () => {
+    expect(resumeRun(byId(unread, going), haiku.id, seen())?.id).toBe('going');
+    expect(resumeRun(byId(unread, old), haiku.id, seen())?.id).toBe('unread');
+    expect(resumeRun(byId(unread, old), haiku.id, seen('unread'))).toBeNull();
+    // Ended before this browser began counting: not news.
+    expect(resumeRun(byId(old), haiku.id, seen())).toBeNull();
+  });
+
+  it('marks a skill running, ready or failed, and fills the tray running first', () => {
+    expect(skillRunMark(byId(going), haiku.id, seen())?.mark).toBe('running');
+    expect(skillRunMark(byId(unread), haiku.id, seen())?.mark).toBe('ready');
+    const broke = run({
+      id: 'broke',
+      skillId: 'global:sweep',
+      status: 'failed',
+      result: { error: 'x' },
+    });
+    expect(skillRunMark(byId(broke), 'global:sweep', seen())?.mark).toBe('failed');
+    expect(trayOf(byId(broke, going, old), seen()).map((t) => t.run.id)).toEqual([
+      'going',
+      'broke',
+    ]);
+    expect(trayOf(byId(old), seen())).toEqual([]);
+  });
+
+  it('reopens the run going instead of starting another, and starts one when there is none', () => {
+    useSkillRunStore.setState({ seen: seen() });
+    useSignal.setState({ state: { ...emptySnapshot(), runs: byId(going) } });
+    openSkillRun({ skillId: haiku.id, projectId: null, runId: null });
+    expect(useSkillRunStore.getState().open?.runId).toBe('going');
+
+    useSignal.setState({ state: { ...emptySnapshot(), runs: byId(old) } });
+    openSkillRun({ skillId: haiku.id, projectId: null, runId: null });
+    expect(useSkillRunStore.getState().open?.runId).toBeNull();
+  });
+
+  it('reads what you had seen back as the page loads', async () => {
+    const saved = JSON.stringify({ since: '2026-10-28T00:00:00Z', ids: ['unread'] });
+    vi.stubGlobal('localStorage', { getItem: () => saved, setItem: () => {} });
+    vi.resetModules();
+    try {
+      const fresh = await import('./skillRun');
+      const { seen } = fresh.useSkillRunStore.getState();
+      expect(seen.since).toBe('2026-10-28T00:00:00Z');
+      expect([...seen.ids]).toEqual(['unread']);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('remembers what you have read', () => {
+    useSkillRunStore.setState({ seen: seen() });
+    useSkillRunStore.getState().markSeen('unread');
+    expect(resumeRun(byId(unread), haiku.id, useSkillRunStore.getState().seen)).toBeNull();
   });
 });
