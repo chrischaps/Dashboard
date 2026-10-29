@@ -322,6 +322,15 @@ select.lf-input option {
   gap: 6px;
 }
 
+/* Started, but short of something (a cloud session with no GitHub App on its repo). */
+.lf-warning {
+  grid-column: 1 / -1;
+  margin: 0;
+  padding-left: 10px;
+  color: var(--attention-ink);
+  border-left: 2px solid var(--attention-ink);
+}
+
 .lf-error {
   margin: 0;
   padding: 10px 12px;

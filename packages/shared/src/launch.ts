@@ -41,6 +41,8 @@ export interface LaunchOutcome {
   ok: boolean;
   /** claude's refusal, exactly as it said it (stderr, else stdout): never rewritten. */
   error: string | null;
+  /** Started, but short of what it needs: a cloud session with no GitHub App on the repo. */
+  warning?: string | null;
 }
 
 export interface LaunchAnswer {

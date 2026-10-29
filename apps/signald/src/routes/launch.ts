@@ -19,9 +19,10 @@ import type { RouteModule } from './index.js';
  */
 export const launchRoutesWith =
   (overrides: Partial<LauncherDeps> = {}): RouteModule =>
-  (api, { config, store, requireToken, actions }) => {
+  (api, { config, store, requireToken, actions, issues }) => {
     const launch = launcher({
       claude: actions.claude,
+      issues,
       runs: actions.runs,
       snapshot: () => store.snapshot(),
       laptop: () => loadRegistryConfig(config.home, config.sharedConfigPath).config.laptop,

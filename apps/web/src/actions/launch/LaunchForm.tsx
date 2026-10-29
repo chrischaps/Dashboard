@@ -419,6 +419,7 @@ function SentRow({ outcome, stage }: { outcome: LaunchOutcome; stage: Stage }) {
           )}
         </div>
       )}
+      {outcome.warning && <p className="label lf-warning">{outcome.warning}</p>}
     </li>
   );
 }
