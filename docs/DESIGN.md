@@ -210,8 +210,15 @@ claude --bg -n "#557 Grass caps the faucet" --model opus \
        [--worktree issue-557] --permission-mode <mode> "/next-issue 557 <brief>"
 ```
 
-- Launch form: issue(s), skill, brief, model, where (worktree, this checkout, or cloud via `--cloud`), one session per issue, and "write a Vault note and presentation" (added to the brief).
-- **Attach** opens Windows Terminal running `claude attach <id>`. **Stop** and **Remove** call `claude stop` and `claude rm` (rm removes the worktree only "when that is safe").
+- Launch form: issue(s), skill, brief, model, where, one session per issue, and "write a Vault note and presentation" (added to the brief).
+- **Where**, as the spike (#21, [`docs/spikes/claude-bg.md`](spikes/claude-bg.md)) found it:
+  - **Worktree:** `--worktree <name>` creates `<repo>/.claude/worktrees/<name>` on branch `worktree-<name>`. Works.
+  - **This checkout:** no `--worktree`, cwd = the project. Works. `rm` never touches a checkout the session didn't create.
+  - **Laptop (SSH):** `ssh laptop claude --bg …` with the same arguments. *Not yet*: needs sshd, `claude` signed in, and each checkout trusted on the laptop.
+  - **Cloud:** `claude --cloud "<prompt>"` needs a TTY (a Windows Terminal tab), prints no JSON, and isn't listed by `claude agents`. Follow-ups via `claude -p … --cloud <id> --output-format json` return `{ok, session_id, url}`. *Works with caveats.* It can push branches only once the Claude GitHub App is on the repo.
+- Signal reads the new session's id from stdout (`backgrounded · <8-hex id> · <name>`). `--session-id` is ignored with `--bg`. The session is listed in `claude agents --json` within about 0.7 s.
+- **Attach** opens Windows Terminal running `claude attach <id>`. Closing the tab leaves the session running. **Stop** and **Remove** call `claude stop` and `claude rm`: `rm` deletes a clean worktree and its branch, and exits 1 ("kept") when the worktree has uncommitted changes or unpushed commits.
+- **Open in desktop:** `--bg` sessions don't appear in the desktop app's sidebar. `claude stop <id>`, then open `claude://resume?session=<uuid>` hands the same conversation, with its name, to the app.
 - The `#N` in the session name links the session to the issue in the UI. That is the same convention Chris's sessions already follow.
 
 ### Skills as buttons
@@ -280,7 +287,7 @@ Interactive desktop sessions can't be stopped from outside safely. For those, Sw
 
 ## 12. Risks and open questions
 
-- **Do `--bg` sessions show up in the Claude desktop app's sidebar?** If they don't, add "open in desktop" as a second launcher, or accept that the CLI and Signal are where they live. *Spike in M4.*
+- **Do `--bg` sessions show up in the Claude desktop app's sidebar?** No (#21). Signal adds "Open in desktop" (`claude stop`, then the `claude://resume?session=<uuid>` deep link). Cloud sessions have no status API, so Signal sees only what they push to GitHub. See [`docs/spikes/claude-bg.md`](spikes/claude-bg.md).
 - **The Windows process table.** Mapping `pid` → RSS works today (`Get-Process`). Node needs a small helper (`pidusage` or a WMI query).
 - **OneDrive hydration.** Reading cloud-only notes downloads them. The default is off.
 - **Several machines.** Claims are global and sessions are local. The Board marks claims "held elsewhere" when no local session matches.
