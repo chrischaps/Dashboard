@@ -239,6 +239,29 @@ describe('board: a claim still held after it landed (#80)', () => {
   });
 });
 
+describe('board: epics ready to close out (#134)', () => {
+  it('marks a card on an epic whose sub-issues are all closed, and nothing else', () => {
+    const s = fixture();
+    const epic = (n: number, completed: number, extra: Partial<Issue> = {}) =>
+      (s.issues[`a/capitol#${n}`] = issue('a/capitol', n, {
+        labels: ['epic'],
+        subIssues: { total: 7, completed },
+        ...extra,
+      }));
+    epic(101, 7, { claimedBy: 'MSI-7-7', claimedAt: at(10) }); // held, no session: Claimed
+    epic(131, 3, { claimedBy: 'MSI-8-8', claimedAt: at(11) }); // still tracking
+    epic(140, 7, { claimedBy: 'MSI-9-9', claimedAt: at(12) });
+    s.sessions.closer = session('closer', { issueN: 140 }); // closing it out: Working
+    const b = board(s, 'a/capitol', NOW);
+    expect(b.claimed.filter((c) => c.closeout).map((c) => c.issue.n)).toEqual([101]);
+    expect(b.claimed.find((c) => c.issue.n === 131)!.closeout).toBe(false);
+    expect(b.working.filter((c) => c.closeout).map((c) => c.session.sessionId)).toEqual(['closer']);
+    expect([...b.working, ...b.idle].filter((c) => c.session.sessionId !== 'closer')).toSatisfy(
+      (cards: { closeout: boolean }[]) => cards.every((c) => !c.closeout),
+    );
+  });
+});
+
 describe('startOfDay', () => {
   it('is local midnight', () => {
     expect(startOfDay(NOW)).toBe(MIDNIGHT);

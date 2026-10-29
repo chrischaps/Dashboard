@@ -229,6 +229,18 @@ tr[data-status='closed'] .iss-title a,
 tr[data-status='closed'] .iss-status {
   color: var(--muted);
 }
+/* An epic (#134): tracked, not picked. Ready to close out reads ice, like work up for review. */
+tr[data-status='epic'] .iss-status {
+  color: var(--text-soft);
+}
+tr[data-status='closeout'] .iss-n,
+tr[data-status='closeout'] .iss-status {
+  color: var(--ice);
+}
+.iss-sub {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
 
 .iss-title {
   line-height: 1.4;

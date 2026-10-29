@@ -1,6 +1,13 @@
 import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { Link, useLocation } from 'react-router';
-import { issueKey, type DecisionMemo, type PullRequest } from '@signal/shared';
+import {
+  epicStage,
+  issueKey,
+  subIssueProgress,
+  type DecisionMemo,
+  type PullRequest,
+  type SubIssues,
+} from '@signal/shared';
 import { useSignal } from '../../../store/signal';
 import { Pane } from '../../../ui/Pane';
 import { Button, Chip, asksFirst } from '../../../ui/primitives';
@@ -21,7 +28,8 @@ const DAY = 86_400_000;
  * in one place. The title, state and labels come from the snapshot and paint at once; the body
  * and comment count are fetched from signald as it opens. Above the body, its decision memo
  * when one has been drafted (#68). Beside it: the presentations that show the issue's change,
- * the Vault's threads on it (#19) and the actions.
+ * the Vault's threads on it (#19) and the actions. An epic says how far its sub-issues are, and
+ * once they're all closed, that it's ready to close out (#134).
  */
 export function IssueFocus({
   projectId,
@@ -52,9 +60,20 @@ export function IssueFocus({
   const href = detail?.url ?? (web ? `${web}/issues/${issue}` : null);
   const opened = detail?.createdAt ?? known?.createdAt;
   const target = { projectId, issue, detail };
+  // The snapshot's counts are polled each minute; a cached detail can be older than the last
+  // sub-issue closing, which needn't touch the epic's updatedAt.
+  const subIssues = known ? known.subIssues : detail?.subIssues;
+  const epic = state ? epicStage({ state, labels, subIssues }) : null;
 
   const meta = [
-    state ? (state === 'open' ? '◇ open' : '■ closed') : null,
+    state
+      ? epic === 'closeout'
+        ? '◈ ready to close out'
+        : state === 'open'
+          ? '◇ open'
+          : '■ closed'
+      : null,
+    subIssueProgress({ subIssues }),
     opened ? `opened ${age((now - Date.parse(opened)) / DAY)} ago` : null,
     detail?.author ? `by ${detail.author}` : null,
     detail ? `${detail.comments} ${detail.comments === 1 ? 'comment' : 'comments'}` : null,
@@ -106,6 +125,7 @@ export function IssueFocus({
             aria-label="Issue body"
             aria-busy={loaded.status === 'loading'}
           >
+            {epic === 'closeout' && <CloseOut issue={issue} subIssues={subIssues!} />}
             {detail?.memo && <Memo memo={detail.memo} />}
             {loaded.status === 'ok' ? (
               detail!.body.trim() ? (
@@ -191,6 +211,29 @@ function Memo({ memo }: { memo: DecisionMemo }) {
         </span>
       </header>
       <Markdown source={memo.body} />
+    </section>
+  );
+}
+
+/**
+ * An epic whose sub-issues are all closed (#134). Their tests passed one by one; the epic's own
+ * Done-when, the whole feature end to end, hasn't been tried yet. #101 sat here at 7/7 while
+ * filing from Signal still failed.
+ */
+function CloseOut({ issue, subIssues }: { issue: number; subIssues: SubIssues }) {
+  return (
+    <section className="ifocus-closeout" aria-labelledby="ifocus-closeout">
+      <h3 id="ifocus-closeout" className="label">
+        ◈ ready to close out
+      </h3>
+      <p>
+        All {subIssues.total} sub-issues are closed. This epic closes once its own{' '}
+        <strong>Done when</strong> holds, tried end to end on the running system rather than by the
+        sub-issues' tests. Anything that fails becomes a new sub-issue.
+      </p>
+      <p className="ifocus-terms">
+        <code>/close-epic {issue}</code>
+      </p>
     </section>
   );
 }

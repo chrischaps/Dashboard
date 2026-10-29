@@ -271,6 +271,14 @@ export const MIGRATIONS: readonly string[] = [
   );
   CREATE INDEX requests_project ON requests (project_id);
   `,
+
+  // Migration 11 (#134, epics): an issue's sub-issues as GitHub counts them, so the Board and
+  // the Issues tab can tell an epic ready to close out. NULL for an issue with none, and for
+  // rows from before it until the next poll fills them in.
+  /* 11 */ `
+  ALTER TABLE issue ADD COLUMN sub_issues_total INTEGER;
+  ALTER TABLE issue ADD COLUMN sub_issues_completed INTEGER;
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

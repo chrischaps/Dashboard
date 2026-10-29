@@ -225,7 +225,8 @@ export class Store {
         const i = e.issue;
         this.stmt(
           `INSERT OR REPLACE INTO issue (project_id, n, title, state, labels, updated_at,
-             claimed_by, claimed_at, closed_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             claimed_by, claimed_at, closed_at, created_at, sub_issues_total, sub_issues_completed)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         ).run(
           i.projectId,
           i.n,
@@ -237,6 +238,8 @@ export class Store {
           i.claimedAt,
           i.closedAt ?? null,
           i.createdAt ?? null,
+          i.subIssues?.total ?? null,
+          i.subIssues?.completed ?? null,
         );
         return;
       }
@@ -513,6 +516,14 @@ const toIssue = (r: Row): Issue => ({
   // Absent while open, as collectors send it, so a replayed snapshot matches a fresh one.
   ...(r.closed_at ? { closedAt: str(r.closed_at) } : {}),
   ...(r.created_at ? { createdAt: str(r.created_at) } : {}),
+  ...(r.sub_issues_total
+    ? {
+        subIssues: {
+          total: r.sub_issues_total as number,
+          completed: (r.sub_issues_completed as number | null) ?? 0,
+        },
+      }
+    : {}),
 });
 
 const toCiRun = (r: Row): CiRun => ({

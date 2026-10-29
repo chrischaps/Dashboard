@@ -167,6 +167,22 @@ describe('issueDetails', () => {
     });
   });
 
+  it("carries an epic's sub-issue counts (#134), and nothing for an issue with none", async () => {
+    const epic = { ...node(), subIssuesSummary: { total: 7, completed: 7 } };
+    const { gh } = fakeGh(reply({ data: { repository: { issue: epic } } }));
+    const got = await issueDetails({ snapshot: () => snapshot(), gh, now: () => T0 }).get(ID, 557);
+    expect(got.ok && got.detail.subIssues).toEqual({ total: 7, completed: 7 });
+
+    const plain = { ...node(), subIssuesSummary: { total: 0, completed: 0 } };
+    const again = fakeGh(reply({ data: { repository: { issue: plain } } }));
+    const none = await issueDetails({
+      snapshot: () => snapshot(),
+      gh: again.gh,
+      now: () => T0,
+    }).get(ID, 557);
+    expect(none.ok && 'subIssues' in none.detail).toBe(false);
+  });
+
   it('reuses its answer until the snapshot says the issue changed', async () => {
     let state = snapshot();
     const { gh, calls } = fakeGh(

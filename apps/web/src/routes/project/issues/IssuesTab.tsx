@@ -373,7 +373,18 @@ const Row = memo(function Row({
           ))}
         </span>
       </td>
-      <td className="iss-status">{STATUS_TEXT[row.status]}</td>
+      <td className="iss-status">
+        {STATUS_TEXT[row.status]}
+        {row.subIssues && (
+          <span
+            className="iss-sub"
+            title={`${row.subIssues.completed} of ${row.subIssues.total} sub-issues closed`}
+          >
+            {' '}
+            {row.subIssues.completed}/{row.subIssues.total}
+          </span>
+        )}
+      </td>
       <td className="iss-updated label">{updated}</td>
     </tr>
   );

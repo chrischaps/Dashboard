@@ -369,7 +369,10 @@ function sameIssue(a: Issue | undefined, b: Issue): boolean {
     a.updatedAt === b.updatedAt &&
     (a.closedAt ?? null) === (b.closedAt ?? null) &&
     a.createdAt === b.createdAt &&
-    JSON.stringify(a.labels) === JSON.stringify(b.labels)
+    JSON.stringify(a.labels) === JSON.stringify(b.labels) &&
+    // Closing a sub-issue changes its parent's counts but not always its updatedAt.
+    a.subIssues?.total === b.subIssues?.total &&
+    a.subIssues?.completed === b.subIssues?.completed
   );
 }
 

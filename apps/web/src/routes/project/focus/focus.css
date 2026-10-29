@@ -122,6 +122,25 @@
 .ifocus-memo-head a {
   color: inherit;
 }
+/* An epic with every sub-issue closed (#134): ice, like work that's up for review. */
+.ifocus-closeout {
+  margin: 0 0 18px;
+  padding: 10px 16px 2px;
+  border-left: 2px solid var(--ice);
+  background: linear-gradient(90deg, rgb(207 246 255 / 0.06), transparent 70%);
+}
+.ifocus-closeout h3 {
+  margin: 0 0 6px;
+  font-weight: 400;
+  color: var(--ice);
+}
+.ifocus-closeout p {
+  margin: 0 0 8px;
+  color: var(--text-soft);
+}
+.ifocus-closeout code {
+  color: var(--ice);
+}
 .ifocus-memo + * {
   padding-top: 14px;
   border-top: 1px solid var(--edge-faint);

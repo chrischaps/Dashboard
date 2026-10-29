@@ -33,7 +33,7 @@ export function Board({ projectId }: { projectId: string }) {
   const stale = lanes.claimed.filter((c) => c.stale).length;
   const lingering = lanes.landed.reduce((sum, c) => sum + c.lingering.length, 0);
 
-  const sessionCard = ({ session, issue, unclaimed }: WorkingCard) => (
+  const sessionCard = ({ session, issue, unclaimed, closeout }: WorkingCard) => (
     <Card
       key={session.sessionId}
       tone={session.status === 'idle' ? 'idle' : 'live'}
@@ -52,6 +52,7 @@ export function Board({ projectId }: { projectId: string }) {
               · ⚑ unclaimed
             </span>
           )}
+          {closeout && <CloseOut />}
         </>
       }
       flagged={unclaimed}
@@ -91,7 +92,7 @@ export function Board({ projectId }: { projectId: string }) {
         meta={stale ? `${stale} past 24h` : 'no session here'}
         empty="every claim has a session"
       >
-        {lanes.claimed.map(({ issue, stale }) => (
+        {lanes.claimed.map(({ issue, stale, closeout }) => (
           <Card
             key={issue.n}
             tone="signal"
@@ -109,6 +110,7 @@ export function Board({ projectId }: { projectId: string }) {
                   </span>
                 )}
                 {issue.state === 'closed' && ' · closed'}
+                {closeout && <CloseOut />}
               </>
             }
             hint={issue.claimedBy ?? undefined}
@@ -266,6 +268,22 @@ function DecideCard({
       }
       hint={memo ? 'Open Issue focus: the decision memo is at the top' : undefined}
     />
+  );
+}
+
+/**
+ * On a card for an epic whose sub-issues are all closed (#134). Its work has landed, but the
+ * epic's own Done-when still wants one end-to-end pass (the close-epic skill) before it closes.
+ */
+function CloseOut() {
+  return (
+    <span
+      className="board-closeout"
+      title="Every sub-issue is closed. Check the epic's Done-when end to end, then close it: /close-epic"
+    >
+      {' '}
+      · ◈ ready to close out
+    </span>
   );
 }
 

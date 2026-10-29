@@ -12,6 +12,7 @@
 #   CLAUDE.md               the "Claiming issues" section, between claims:begin/end markers
 #                           (--no-claude-md: the repo documents claiming itself)
 #   .claude/skills/next-issue/SKILL.md   only when the repo has no next-issue skill
+#   .claude/skills/close-epic/SKILL.md   only when the repo has no close-epic skill
 #   .gitattributes          scripts/issue*.sh stay LF on Windows checkouts
 # It commits nothing.
 
@@ -119,19 +120,24 @@ const out = re.test(md) ? md.replace(re, () => sec) : md.replace(/\n*$/, md.trim
 fs.writeFileSync("CLAUDE.md", out);
 '; }
 
-# --- next-issue skill, unless the repo has its own
-if [ ! -e .claude/skills/next-issue ]; then
-  mkdir -p .claude/skills/next-issue
-  cp "$KIT/skills/next-issue/SKILL.md" .claude/skills/next-issue/SKILL.md
-  skill="added .claude/skills/next-issue"
-else
-  skill="kept the repo's own next-issue skill"
-fi
+# --- the next-issue and close-epic skills, unless the repo has its own
+added="" kept=""
+for s in next-issue close-epic; do
+  if [ ! -e ".claude/skills/$s" ]; then
+    mkdir -p ".claude/skills/$s"
+    cp "$KIT/skills/$s/SKILL.md" ".claude/skills/$s/SKILL.md"
+    added="$added $s"
+  else
+    kept="$kept $s"
+  fi
+done
+skill=${added:+added .claude/skills:$added}
+[ -z "$kept" ] || skill="${skill:+$skill; }kept the repo's own:$kept"
 
 # --- a repo that ignores .claude/ wholesale still has to ship the hooks and the skill
 if git check-ignore -q .claude/settings.json; then
   sed -i -E 's#^(/?\.claude)/?$#\1/*#' .gitignore
-  for keep in '!.claude/settings.json' '!.claude/skills/' '.claude/skills/*' '!.claude/skills/next-issue/'; do
+  for keep in '!.claude/settings.json' '!.claude/skills/' '.claude/skills/*' '!.claude/skills/next-issue/' '!.claude/skills/close-epic/'; do
     grep -qxF "$keep" .gitignore || printf '%s\n' "$keep" >>.gitignore
   done
   ! git check-ignore -q .claude/settings.json || die ".gitignore still hides .claude/settings.json; un-ignore it by hand"
