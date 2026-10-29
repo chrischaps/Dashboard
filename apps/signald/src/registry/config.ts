@@ -41,6 +41,12 @@ export interface RegistryConfig {
    * one is set up; the launch form only offers the laptop when this names one. Per machine.
    */
   laptop: string | null;
+  /**
+   * How many agent sessions may be live on this machine at once (#132): launches past it wait
+   * as `queued` runs and start by themselves as slots free. Null (the default) is unlimited.
+   * Per machine, and read per launch, so an edit takes without a restart.
+   */
+  agentBudget: number | null;
 }
 
 export interface ProjectConfig {
@@ -79,6 +85,7 @@ export const CONFIG_FIELDS: ConfigField[] = [
   'projects',
   'hydrateVault',
   'laptop',
+  'agentBudget',
 ];
 
 /** Where the merged config's values came from. */
@@ -93,6 +100,7 @@ export const BUILT_IN_CONFIG: RegistryConfig = {
   projects: {},
   hydrateVault: false,
   laptop: null,
+  agentBudget: null,
 };
 
 /** What a fresh machine's `config.local.json` starts as. */
@@ -152,6 +160,13 @@ export function validateConfigLayer(input: unknown): Validated {
     else if (typeof input.laptop !== 'string' || !/^\w[\w.@-]*$/.test(input.laptop))
       errors.push('laptop must be an SSH host, like "laptop", or null');
     else layer.laptop = input.laptop;
+  }
+  if (input.agentBudget !== undefined) {
+    const b = input.agentBudget;
+    if (b === null) layer.agentBudget = null;
+    else if (typeof b !== 'number' || !Number.isInteger(b) || b < 1)
+      errors.push('agentBudget must be a whole number of sessions, 1 or more, or null');
+    else layer.agentBudget = b;
   }
 
   if (input.links !== undefined) {
@@ -233,7 +248,15 @@ export function mergeConfig(
     ConfigField,
     ConfigSource
   >;
-  for (const field of ['roots', 'vault', 'hidden', 'links', 'hydrateVault', 'laptop'] as const) {
+  for (const field of [
+    'roots',
+    'vault',
+    'hidden',
+    'links',
+    'hydrateVault',
+    'laptop',
+    'agentBudget',
+  ] as const) {
     if (local[field] !== undefined) {
       Object.assign(config, { [field]: local[field] });
       sources[field] = 'local';

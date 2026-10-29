@@ -1,5 +1,5 @@
 import type { HandoffRoute, LaunchBody, PullRequest, SentReview } from '@signal/shared';
-import { reviewSessionName } from '@signal/shared';
+import { ordinal, reviewSessionName } from '@signal/shared';
 import type { RunResult } from '../run.js';
 import type { Claude } from './claude.js';
 import { findAgent, parseBackgrounded, plain, type Launcher, type Planned } from './launch.js';
@@ -164,9 +164,12 @@ export async function handOff(
         ok: out.ok,
         sessionId: out.run.sessionId,
         url: null,
-        message: out.ok
-          ? `A new session, "${p.name}", started ${route.cwd ? `in ${route.cwd}` : 'in a new worktree'} with the review.`
-          : (out.error ?? 'the launch failed'),
+        message: out.queued
+          ? `Every slot on this machine is taken (agentBudget), so "${p.name}" is queued, ` +
+            `${ordinal(out.queued.position)}; it starts with the review when a slot frees.`
+          : out.ok
+            ? `A new session, "${p.name}", started ${route.cwd ? `in ${route.cwd}` : 'in a new worktree'} with the review.`
+            : (out.error ?? 'the launch failed'),
         argv,
         exitCode: out.ok ? 0 : 1,
       };

@@ -13,8 +13,11 @@ import {
   type Project,
   type Run,
   type RunTarget,
+  type Session,
+  type SessionStatus,
   type Skill,
   type Snapshot,
+  isRunLive,
   sessionGroups,
   sessionName,
 } from '@signal/shared';
@@ -365,6 +368,72 @@ export function checkBody(input: unknown, state: Snapshot, targets: readonly Run
   };
 }
 
+// --- The budget (#132) -----------------------------------------------------------------------
+
+/**
+ * What holds one of this machine's slots (DESIGN.md §8, "The agent budget"):
+ *
+ * - a session `claude agents` lists as working or waiting (on a permission, on Chris), whoever
+ *   started it: Signal, a terminal or the desktop app. Idle, done and failed sessions free it;
+ * - a launch Signal has started (or is starting) whose session isn't listed yet. `link()` can
+ *   take 10 s to find it, and counting from spawn is what stops two launches in that gap from
+ *   both taking the last slot. One that never links stops counting after LINK_GRACE_MS, so a
+ *   lost link can't hold a slot for ever.
+ *
+ * Cloud and laptop sessions run elsewhere, so they neither count nor wait.
+ */
+const HOLDS_SLOT: ReadonlySet<SessionStatus> = new Set(['working', 'waiting']);
+export const LINK_GRACE_MS = 120_000;
+
+/** Runs that spawn here: `--bg` in a worktree or the checkout. */
+export const runsHere = (target: RunTarget | null): boolean =>
+  target === 'worktree' || target === 'checkout';
+
+/** A queued launch's place: when it joined, and what it needs to start without its request. */
+export interface QueuedPlace {
+  /** Epoch ms, strictly increasing within a signald, so the order is never a tie. */
+  at: number;
+  name: string;
+  /** `Planned.cwd`, for #81's review fixer; null starts in the project's checkout. */
+  cwd: string | null;
+  /** `Planned.worktree`, the `--worktree` name (already in `args`). */
+  worktree: string | null;
+}
+
+/** The run's place in the queue, or null when it isn't waiting for a slot. */
+export function queuedPlace(run: Run): QueuedPlace | null {
+  if (run.kind !== 'agent' || run.status !== 'queued') return null;
+  const r = run.result as { queued?: QueuedPlace } | null;
+  return r && typeof r === 'object' && r.queued && typeof r.queued.at === 'number'
+    ? r.queued
+    : null;
+}
+
+/** The queue, next to start first. */
+export const queueOf = (runs: readonly Run[]): Run[] =>
+  runs
+    .filter((r) => queuedPlace(r))
+    .sort((a, b) => queuedPlace(a)!.at - queuedPlace(b)!.at || a.id.localeCompare(b.id));
+
+/** What the budget counts against: the listed sessions and every live run. */
+export interface Occupancy {
+  sessions: readonly Session[];
+  /** Every `queued` or `running` run, however old (`Store.liveRuns`). */
+  runs: readonly Run[];
+}
+
+/** How many slots are held now (HOLDS_SLOT's note says what holds one). */
+export function slotsUsed(o: Occupancy, now: number): number {
+  const listed = new Set(o.sessions.map((s) => s.sessionId));
+  let used = o.sessions.filter((s) => HOLDS_SLOT.has(s.status)).length;
+  for (const r of o.runs) {
+    if (r.kind !== 'agent' || !runsHere(r.target) || !isRunLive(r) || queuedPlace(r)) continue;
+    if (r.sessionId && listed.has(r.sessionId)) continue; // its session counts, by its status
+    if (now - Date.parse(r.startedAt) < LINK_GRACE_MS) used++;
+  }
+  return used;
+}
+
 // --- The runner ------------------------------------------------------------------------------
 
 export interface LauncherDeps {
@@ -373,6 +442,13 @@ export interface LauncherDeps {
   snapshot: () => Snapshot;
   /** The laptop's SSH host, read per launch so an edit to `config.local.json` takes. */
   laptop: () => string | null;
+  /** This machine's `agentBudget` (#132), read per launch likewise. Unset: no limit. */
+  agentBudget?: () => number | null;
+  /**
+   * The sessions and live runs the budget counts (`Store.sessions`, `Store.liveRuns`). Defaults
+   * to the snapshot's, whose run list is only the latest few hundred.
+   */
+  occupancy?: () => Occupancy;
   /** Issue text for cloud prompts (Issue focus's fetcher and its cache). */
   issues?: Pick<IssueDetails, 'get'>;
   /** Other programs (`git`, `ssh`, `wt.exe`), argument arrays only. Tests pass a recorder. */
@@ -403,6 +479,12 @@ export interface Launcher {
    * new session to fix a PR, with the review as its brief). Recorded and linked like `launch`.
    */
   launchPlanned(body: LaunchBody, p: Planned): Promise<LaunchOutcome>;
+  /**
+   * Starts queued launches, oldest first, while the budget has room (#132); all of them once the
+   * budget is unset. Synchronous up to each spawn, so two drains can't start the same run.
+   * `runs` are the ones it took off the queue; `started` settles once each claude has answered.
+   */
+  drain(): { runs: Run[]; started: Promise<LaunchOutcome[]> };
 }
 
 export function launcher(deps: LauncherDeps): Launcher {
@@ -412,6 +494,40 @@ export function launcher(deps: LauncherDeps): Launcher {
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const pollMs = deps.pollMs ?? 250;
   const { claude, runs } = deps;
+  const budget = () => deps.agentBudget?.() ?? null;
+  const occupancy =
+    deps.occupancy ??
+    (() => {
+      const state = deps.snapshot();
+      return { sessions: Object.values(state.sessions), runs: Object.values(state.runs) };
+    });
+  let lastAt = 0;
+  const nextAt = () => (lastAt = Math.max(Date.now(), lastAt + 1));
+
+  /**
+   * Whether a launch to `target` may start now. Only a local one ever waits, and a new one never
+   * jumps the queue. The caller creates its run before its first await, so the next caller
+   * counts it.
+   */
+  const room = (target: RunTarget): boolean => {
+    const b = budget();
+    if (b === null || !runsHere(target)) return true;
+    const o = occupancy();
+    return queueOf(o.runs).length === 0 && slotsUsed(o, Date.now()) < b;
+  };
+
+  /** Puts a run in the queue: `queued`, its place on it, nothing spawned. */
+  const enqueue = (run: Run, p: Pick<Planned, 'name' | 'worktree' | 'cwd'>): LaunchOutcome => {
+    const place: QueuedPlace = {
+      at: nextAt(),
+      name: p.name,
+      cwd: p.cwd ?? null,
+      worktree: p.worktree,
+    };
+    const queued = runs.update(run.id, { result: { queued: place } });
+    const position = queueOf(occupancy().runs).findIndex((r) => r.id === run.id) + 1;
+    return { run: queued, name: p.name, ok: true, error: null, queued: { position } };
+  };
 
   /** stderr as claude wrote it; stdout when stderr is only the cold-start notice or empty. */
   const refusal = (r: RunResult) => {
@@ -444,22 +560,21 @@ export function launcher(deps: LauncherDeps): Launcher {
   };
 
   const launchBg = async (
-    body: LaunchBody,
+    args: readonly string[],
     project: Project,
-    p: Planned,
+    p: Pick<Planned, 'name' | 'worktree' | 'cwd'>,
     run: Run,
     host: string | null,
   ): Promise<LaunchOutcome> => {
-    const args = bgArgs(p, body);
     let r: RunResult;
     let list: () => Promise<RunResult>;
     if (host) {
       const dir = laptopDir(project.path);
       if (!dir) return failed(run, p, `${project.path} isn't under the home folder`);
-      r = await spawn('ssh', sshArgs(host, dir, args));
+      r = await spawn('ssh', sshArgs(host, dir, [...args]));
       list = () => spawn('ssh', [host, 'claude agents --json --all']);
     } else {
-      r = await claude(args, { cwd: p.cwd ?? project.path, handsOff: true });
+      r = await claude([...args], { cwd: p.cwd ?? project.path, handsOff: true });
       list = () => claude(['agents', '--json', '--all'], { cwd: project.path });
     }
     const bg = r.exitCode === 0 ? parseBackgrounded(r.stdout) : null;
@@ -468,9 +583,15 @@ export function launcher(deps: LauncherDeps): Launcher {
     const worktree = p.worktree
       ? join(project.path, '.claude', 'worktrees', p.worktree)
       : (p.cwd ?? null);
+    // A run that waited for a slot (#132) keeps when it joined the queue.
+    const queuedAt = (run.result as { queuedAt?: string } | null)?.queuedAt;
     const started = runs.update(run.id, {
       status: 'running',
-      result: { shortId: bg.shortId, ...(worktree ? { worktree } : {}) },
+      result: {
+        shortId: bg.shortId,
+        ...(worktree ? { worktree } : {}),
+        ...(queuedAt ? { queuedAt } : {}),
+      },
     });
     void link(run.id, bg.shortId, list, !host).then((linked) => deps.onLinked?.(linked));
     return { run: started, name: p.name, ok: true, error: null };
@@ -513,7 +634,7 @@ export function launcher(deps: LauncherDeps): Launcher {
     }
   };
 
-  const failed = (run: Run, p: Planned, error: string): LaunchOutcome => ({
+  const failed = (run: Run, p: Pick<Planned, 'name'>, error: string): LaunchOutcome => ({
     run: runs.finish(run.id, 'failed', { error }),
     name: p.name,
     ok: false,
@@ -570,15 +691,46 @@ export function launcher(deps: LauncherDeps): Launcher {
 
     async launchPlanned(body, p) {
       const project = deps.snapshot().projects[body.projectId]!;
+      const args = bgArgs(p, body);
+      const go = room(body.target);
       const run = runs.create({
         kind: 'agent',
-        args: bgArgs(p, body),
+        args,
         target: body.target,
         projectId: project.id,
         issueN: p.issues[0] ?? null,
         skillId: null,
       });
-      return launchBg(body, project, p, run, null);
+      if (!go) return enqueue(run, p);
+      return launchBg(args, project, p, run, null);
+    },
+
+    drain() {
+      const o = occupancy();
+      const queue = queueOf(o.runs);
+      if (queue.length === 0) return { runs: [], started: Promise.resolve([]) };
+      const b = budget();
+      const now = Date.now();
+      const free = b === null ? queue.length : b - slotsUsed(o, now);
+      const projects = deps.snapshot().projects;
+      const taken: Run[] = [];
+      const outcomes: Promise<LaunchOutcome>[] = [];
+      for (const run of queue.slice(0, Math.max(free, 0))) {
+        const place = queuedPlace(run)!;
+        const project = run.projectId ? projects[run.projectId] : undefined;
+        if (!project) {
+          runs.finish(run.id, 'failed', { error: `${run.projectId} is no longer a project here` });
+          continue;
+        }
+        // Off the queue before the first await: from here it holds a slot as a launch does.
+        const next = runs.update(run.id, {
+          startedAt: new Date(now).toISOString(),
+          result: { queuedAt: new Date(place.at).toISOString() },
+        });
+        taken.push(next);
+        outcomes.push(launchBg(run.args, project, place, next, null));
+      }
+      return { runs: taken, started: Promise.all(outcomes) };
     },
 
     async launch(body) {
@@ -597,6 +749,8 @@ export function launcher(deps: LauncherDeps): Launcher {
       const pushError = body.target === 'cloud' ? await syncFirst(project) : null;
 
       const one = async (p: Planned): Promise<LaunchOutcome> => {
+        // Decided and recorded with no await between, so each launch counts the one before it.
+        const go = room(body.target);
         const run = runs.create({
           kind: 'agent',
           args: body.target === 'cloud' ? ['--cloud', p.prompt] : bgArgs(p, body),
@@ -607,7 +761,8 @@ export function launcher(deps: LauncherDeps): Launcher {
         });
         if (pushError) return failed(run, p, pushError);
         if (body.target === 'cloud') return launchCloud(project, p, run, tmp);
-        return launchBg(body, project, p, run, host);
+        if (!go) return enqueue(run, p);
+        return launchBg(bgArgs(p, body), project, p, run, host);
       };
       // The first alone, since it may start claude's background service; the rest share it and
       // go together. Cloud launches open a terminal tab each, so those stay one at a time.

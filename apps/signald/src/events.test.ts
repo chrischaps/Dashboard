@@ -132,8 +132,11 @@ describe('GET /events', () => {
     const store = Store.open({ path: ':memory:' });
     const config = loadConfig(['--dev']);
     const app = createApp(config, { store });
+    // The routes' own subscriptions (the launch queue's, #132) stay; the client's must go.
+    const bus = (store as unknown as { bus: { size: number } }).bus;
+    const before = bus.size;
     await collect(app, config.token, {}, (f) => f.length >= 1);
     await new Promise((r) => setTimeout(r, 20));
-    expect((store as unknown as { bus: { size: number } }).bus.size).toBe(0);
+    expect(bus.size).toBe(before);
   });
 });

@@ -235,6 +235,17 @@ claude --bg -n "#557 Grass caps the faucet" --model opus \
 - **Open in desktop:** `--bg` sessions don't appear in the desktop app's sidebar. `claude stop <id>`, then open `claude://resume?session=<uuid>` hands the same conversation, with its name, to the app.
 - The `#N` in the session name links the session to the issue in the UI. That is the same convention Chris's sessions already follow.
 
+### The agent budget (#132)
+
+`"agentBudget": 5` in `config.local.json` caps how many agent sessions may be live on this machine at once. Launches past it wait as `queued` runs and start by themselves when a slot frees. Unset or `null` means no limit, exactly as before. It is read per launch, so an edit takes without a restart. A value that isn't a whole number of 1 or more is reported with its path (`agentBudget must be …`), and the file is skipped whole, as any invalid config file is.
+
+- **What holds a slot.** A session `claude agents` lists as `working` or `waiting` (on a permission, on Chris), whoever started it. `idle`, `done` and `failed` free it. So does a launch Signal has spawned (or is spawning) whose session isn't listed yet: `link()` can take 10 s to find a new session, and without this two launches in that gap could both take the last slot. A launch that never links stops counting after two minutes, so a lost link can't hold a slot for ever.
+- **What waits.** Every launch that spawns on this machine (a worktree or the checkout), from the launch form and from PR focus's review fixer (`launchPlanned`) alike. Cloud and laptop sessions run elsewhere, so they neither count nor wait. A new launch never jumps the queue: while anything is queued, new launches queue behind it.
+- **The queue is the `run` table.** A queued run is `status: queued` with `result.queued = { at, name, cwd, worktree }`, and its `args` are the full `--bg` argv, so it can start with no request in memory. A launch answer's outcome says `queued: { position }` ("queued, 2nd"). Nothing has been spawned for it, and it has no session.
+- **Draining.** The launch route drains the queue, oldest first, until the budget is full again, whenever a session changes or ends, or a local launch finishes (a refusal gives its slot back). Each run leaves the queue before its first await, so two drains can't start it twice. On starting, `startedAt` moves to the real start and `result.queuedAt` keeps when it joined. After a restart the queue is still in the table, and it drains once every collector has made its first pass (`RouteDeps.ready`). That way it counts what is live now, not what was live when signald went down.
+- **What Signal can't do.** It counts sessions Chris starts in a terminal or the desktop app, but it can't hold them back. A budget of 3 with three such sessions open queues every Signal launch until one of them goes idle. Skill runs (`claude -p`, #26) aren't sessions and don't count.
+- Showing the queue (slots on the Field, a queued state in the launch form, cancelling a queued run) is #133.
+
 ### Skills as buttons
 
 Any `SKILL.md` can opt in to being a dashboard button with a frontmatter block:

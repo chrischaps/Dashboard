@@ -45,8 +45,12 @@ const uploads = new Uploads(join(config.home, 'uploads'));
 void uploads.prune(namedByRuns(store.db)).then((gone) => {
   if (gone.length > 0) console.log(`uploads: pruned ${gone.length} no run has used in a week`);
 });
+// #132: the launch queue drains once the collectors' first pass says what's live now.
+let collectorsReady!: () => void;
+const ready = new Promise<void>((resolve) => (collectorsReady = resolve));
 const app = createApp(config, {
   store,
+  ready,
   // The demo has no GitHub; its issues are read from the fake (#68), so Issue focus opens.
   ...(config.fake ? { issues: fakeIssueDetails(() => store.snapshot()) } : {}),
   sizes: worktrees,
@@ -90,6 +94,7 @@ function retireAfter(projectId: string): number | null {
 }
 
 const stopCollectors = await startCollectors(store, collectors);
+collectorsReady();
 
 const server = serve(
   { fetch: app.fetch, hostname: config.host, port: config.port },
