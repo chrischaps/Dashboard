@@ -142,10 +142,11 @@ export function LaunchForm({ request, onClose }: { request: LaunchRequest; onClo
   };
 
   const onKey = (e: KeyboardEvent) => {
+    // Keys pressed in the form are the form's: the Issues tab under it listens on window for
+    // j, k and x, and the shell for Esc, which would close Issue focus or the project.
+    e.stopPropagation();
     if (e.key === 'Escape') {
-      // Ahead of the shell's own Esc, which would close Issue focus or the project under this.
       e.preventDefault();
-      e.stopPropagation();
       onClose();
     } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !sent) {
       e.preventDefault();
@@ -360,6 +361,14 @@ function Sent({
 
   const stages = sent.outcomes.map((o) => stageOf(o, runs[o.run.id], { sessions }, seen, sent.at));
   const settled = stages.every((s) => s.stage === 'board' || s.stage === 'cloud');
+  const refused = stages.filter((s) => s.stage === 'refused').length;
+  const note = settled
+    ? 'all on the Board · closing'
+    : refused === stages.length
+      ? 'nothing started'
+      : refused > 0
+        ? `${refused} refused · following the rest to the Board`
+        : 'following each session to the Board';
 
   // Everything reached the Board (or the cloud): leave it on screen a beat, then close.
   useEffect(() => {
@@ -376,9 +385,7 @@ function Sent({
         ))}
       </ol>
       <div className="lf-foot">
-        <span className="label">
-          {settled ? 'all on the Board · closing' : 'following each session to the Board'}
-        </span>
+        <span className="label">{note}</span>
         <Button variant="ghost" onClick={onClose}>
           done
         </Button>
