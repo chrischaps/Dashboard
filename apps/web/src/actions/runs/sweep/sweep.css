@@ -515,3 +515,115 @@
     padding-left: 4px;
   }
 }
+
+/* --- #29: the sweep itself, and its report ------------------------------------------------ */
+
+.sweep-pulse {
+  animation: run-pulse 1.1s var(--ease) infinite alternate;
+}
+
+.sweep-error {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: var(--fs-small);
+  color: var(--attention-ink);
+}
+
+.sweep-report {
+  border-color: var(--edge);
+  animation: sweep-report-in var(--t-settle) var(--ease) both;
+}
+.sweep-report[data-state='done'] {
+  border-left: 2px solid var(--live);
+}
+.sweep-report[data-state='dry'] {
+  border-left: 2px dashed var(--ice);
+}
+.sweep-report[data-state='failed'] {
+  border-left: 2px solid var(--attention);
+}
+
+@keyframes sweep-report-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+.sweep-outcomes,
+.sweep-kept {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--fs-small);
+}
+
+.sweep-outcomes li {
+  display: grid;
+  grid-template-columns: 92px minmax(120px, 1.2fr) 74px minmax(0, 3fr);
+  gap: 10px;
+  align-items: baseline;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--edge-faint);
+  color: var(--text-soft);
+}
+.sweep-outcomes b {
+  font-family: var(--face-display);
+  font-size: var(--fs-label);
+  font-weight: 600;
+  letter-spacing: var(--track-title);
+  text-transform: uppercase;
+}
+.sweep-outcomes [data-outcome='done'] b,
+.sweep-outcomes [data-outcome='would-run'] b {
+  color: var(--live);
+}
+.sweep-outcomes [data-outcome='skipped'] b {
+  color: var(--attention-ink);
+}
+.sweep-outcomes [data-outcome='failed'] b,
+.sweep-outcomes [data-outcome='refused'] b {
+  color: var(--attention);
+}
+.sweep-outcome-why {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.sweep-kept li {
+  padding: 3px 0;
+  color: var(--text-soft);
+}
+.sweep-kept li b {
+  color: var(--bright);
+  font-weight: 500;
+}
+.sweep-kept li[data-verdict='review'] b {
+  color: var(--attention-ink);
+}
+.sweep-kept small {
+  color: var(--muted);
+}
+
+.sweep-noted a {
+  color: var(--ice);
+  text-transform: none;
+}
+
+@media (max-width: 640px) {
+  .sweep-outcomes li {
+    grid-template-columns: 84px 1fr 64px;
+  }
+  .sweep-outcome-why {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sweep-pulse,
+  .sweep-report {
+    animation: none;
+  }
+}

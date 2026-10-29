@@ -1,7 +1,8 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import type { Run } from '@signal/shared';
-import { SweepPanel } from './SweepPanel';
+import type { Run, SweepExecuted, SweepReport } from '@signal/shared';
+import { executionsOf, summaryOf } from './execute';
+import { SweepPanel, SweepView } from './SweepPanel';
 import {
   asPlan,
   chipsFor,
@@ -227,5 +228,136 @@ describe('the Sweep panel (#28)', () => {
     expect(renderToStaticMarkup(<SweepPanel run={run} skill={null} result={[1]} />)).toContain(
       'raw result',
     );
+  });
+});
+
+describe('sweeping from the panel (#29)', () => {
+  const planRun = {
+    id: 'plan',
+    kind: 'skill',
+    skillId: 'global:sweep',
+    status: 'done',
+    result: plan,
+  } as unknown as Run;
+  const report = (dryRun: boolean): SweepReport => ({
+    schema: 'signal.sweep.report/1',
+    planHash: plan.planHash,
+    startedAt: '2026-10-29T08:00:00Z',
+    finishedAt: '2026-10-29T08:00:41Z',
+    durationMs: 41_000,
+    dryRun,
+    disk: {
+      before: plan.disk,
+      after: { ...plan.disk, freeBytes: plan.disk.freeBytes + (dryRun ? 0 : 18.4 * GB) },
+    },
+    freedBytes: dryRun ? 0 : 18.4 * GB,
+    plannedBytes: dryRun ? 0 : 18 * GB,
+    ramFreedBytes: 0,
+    counts: {},
+    results: [
+      {
+        id: 'worktree:/dev/TheCapitol-469',
+        kind: 'worktree',
+        label: 'TheCapitol-469',
+        outcome: dryRun ? 'would-run' : 'done',
+        reason: dryRun ? 'git worktree remove' : 'git worktree remove',
+        sizeBytes: 18 * GB,
+      },
+      {
+        id: 'worktree:/dev/TheCapitol-569',
+        kind: 'worktree',
+        label: 'TheCapitol-569',
+        outcome: 'skipped',
+        reason: 'Now keep: Issue #569 has a live claim (claim/issue-569).',
+        sizeBytes: 10 * GB,
+      },
+    ],
+    closeInApp: [],
+  });
+  const execution = (id: string, dryRun: boolean, at: string, over: Partial<Run> = {}): Run =>
+    ({
+      id,
+      kind: 'action',
+      skillId: 'global:sweep',
+      status: 'done',
+      startedAt: at,
+      args: ['-File', 'execute.ps1', '-PlanHash', plan.planHash, ...(dryRun ? ['-DryRun'] : [])],
+      result: {
+        planRunId: 'plan',
+        report: report(dryRun),
+        kept: [
+          {
+            verdict: 'review',
+            holdsWork: true,
+            why: 'uncommitted files',
+            count: 1,
+            bytes: GB,
+            labels: ['TheCapitol-216'],
+          },
+        ],
+        note: dryRun
+          ? null
+          : {
+              title: 'Sweep - reclaimed 18.4 GB, kept 1 with work in it - 2026-10-29',
+              path: 'C:/Vault/Sweep.md',
+              obsidian: 'obsidian://open?path=C%3A%2FVault%2FSweep.md',
+            },
+      } satisfies SweepExecuted,
+      ...over,
+    }) as unknown as Run;
+  const render = (...executions: Run[]) =>
+    renderToStaticMarkup(<SweepView plan={plan} run={planRun} executions={executions} />);
+
+  it("finds a plan's executions by the hash in their argv, newest first", () => {
+    const a = execution('a', true, '2026-10-29T08:00:00Z');
+    const b = execution('b', false, '2026-10-29T08:05:00Z');
+    const other = execution('c', false, '2026-10-29T08:09:00Z', {
+      args: ['-PlanHash', 'sha256:' + 'b'.repeat(64)],
+    });
+    const runs = { a, b, c: other };
+    expect(executionsOf(runs, 'global:sweep', plan.planHash).map((r) => r.id)).toEqual(['b', 'a']);
+    expect(executionsOf(runs, 'global:other', plan.planHash)).toEqual([]);
+  });
+
+  it('offers Sweep and a dry run before anything has run', () => {
+    const html = render();
+    expect(html).toContain('Sweep 3 items · 28.0 GB · 360 MB RAM');
+    expect(html).toContain('Dry run');
+    expect(html).toContain('only this plan, by its hash');
+  });
+
+  it('shows the report: freed as measured, what was skipped and why, and the Vault note', () => {
+    const html = render(execution('b', false, '2026-10-29T08:05:00Z'));
+    expect(html).toContain('Swept');
+    expect(html).toContain('freed, measured on the drive');
+    expect(html).toContain('18.4 <small>GB</small>');
+    expect(html).toContain('1 removed · 1 skipped · 0 failed · 1 kept because they hold work');
+    expect(html).toContain('Now keep: Issue #569 has a live claim');
+    expect(html).toContain('href="obsidian://open?path=C%3A%2FVault%2FSweep.md"');
+    // The plan is spent: no second sweep from it.
+    expect(html).toContain('this plan has been swept');
+    expect(html).not.toContain('Dry run</button>');
+  });
+
+  it('keeps Sweep on offer after a dry run, which lists what would run', () => {
+    const html = render(execution('a', true, '2026-10-29T08:00:00Z'));
+    expect(html).toContain('Dry run · nothing removed');
+    expect(html).toContain('1 would run · 1 would be skipped');
+    expect(html).toContain('Sweep 3 items');
+    expect(summaryOf(report(true)).wouldFreeBytes).toBe(18 * GB);
+  });
+
+  it('says so while it runs, and why when it fails', () => {
+    expect(
+      render(execution('b', false, '2026-10-29T08:05:00Z', { status: 'running', result: null })),
+    ).toContain('Sweeping · re-checking against live state');
+    const html = render(
+      execution('b', false, '2026-10-29T08:05:00Z', {
+        status: 'failed',
+        result: { error: 'execute.ps1 wrote no report (exit 1).' },
+      }),
+    );
+    expect(html).toContain('The sweep failed');
+    expect(html).toContain('execute.ps1 wrote no report');
   });
 });

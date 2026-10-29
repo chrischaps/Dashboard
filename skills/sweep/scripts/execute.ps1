@@ -11,13 +11,21 @@
   deleted in parallel. Desktop sessions are never touched; they're listed for the
   user to close. It never runs `claude purge`.
 
+  It executes a plan only by its hash (#29): -PlanHash must be the hash the user saw, and
+  the plan's items must still hash to it. A plan with one verdict or reason changed, by
+  hand or by a model retyping it, is refused whole, before anything is checked or run.
+
 .EXAMPLE
-  powershell -NoProfile -ExecutionPolicy Bypass -File execute.ps1 -Plan plan.json -AllSafe -Report report.json
-  powershell -NoProfile -ExecutionPolicy Bypass -File execute.ps1 -Plan plan.json -Ids 'cache:c:/users/chris/dev/target-45' -DryRun
+  powershell -NoProfile -ExecutionPolicy Bypass -File execute.ps1 -Plan plan.json -PlanHash sha256:... -AllSafe -Report report.json
+  powershell -NoProfile -ExecutionPolicy Bypass -File execute.ps1 -Plan plan.json -PlanHash sha256:... -Ids 'cache:c:/users/chris/dev/target-45' -DryRun
+  powershell -NoProfile -ExecutionPolicy Bypass -File execute.ps1 -Plan plan.json -PlanHash sha256:... -IdsFile ids.txt -Report report.json
 #>
 param(
     [Parameter(Mandatory = $true)][string]$Plan,
+    [Parameter(Mandatory = $true)][string]$PlanHash,
     [string[]]$Ids,
+    # One id per line: ids are paths, which may hold the commas -Ids splits on (Signal uses this).
+    [string]$IdsFile,
     [switch]$AllSafe,
     [string]$Report,
     [switch]$DryRun,
@@ -27,14 +35,20 @@ param(
 . (Join-Path $PSScriptRoot 'lib.ps1')
 $clock = [Diagnostics.Stopwatch]::StartNew()
 $startedAt = (Get-Date).ToString('o')
-$planObj = Get-Content -LiteralPath $Plan -Raw | ConvertFrom-Json
-if (-not $AllSafe -and -not $Ids) { throw 'Pass -AllSafe or -Ids.' }
+$planObj = [IO.File]::ReadAllText($Plan, [Text.Encoding]::UTF8) | ConvertFrom-Json
+if (-not $AllSafe -and -not $Ids -and -not $IdsFile) { throw 'Pass -AllSafe, -Ids or -IdsFile.' }
 $all = @($planObj.items | ForEach-Object { $_ })
 function Say([string]$m, [string]$c = 'Gray') { Write-Host $m -ForegroundColor $c }
 
+$recomputed = Get-PlanHash $all
+if ($PlanHash -ne $planObj.planHash -or $recomputed -ne $planObj.planHash) {
+    throw "Refusing the plan: asked for $PlanHash, the plan says $($planObj.planHash), and its items hash to $recomputed."
+}
+if ($env:SWEEP_TEST_AGENTS -or $env:SWEEP_TEST_ISSUES) { Say '  (test seams on: sessions and issue states come from SWEEP_TEST_* files)' 'Magenta' }
 
 # `-File` passes `-Ids a,b` as one string, so split on commas too.
 $Ids = @($Ids | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+if ($IdsFile) { $Ids += @([IO.File]::ReadAllLines($IdsFile, [Text.Encoding]::UTF8) | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
 $wanted = @($(if ($AllSafe) { $all | Where-Object { $_.verdict -eq 'safe' } } else { $all | Where-Object { $Ids -contains $_.id } }))
 if (-not $AllSafe) {
     foreach ($id in $Ids) { if (-not ($all | Where-Object { $_.id -eq $id })) { Say "  ! not in the plan: $id" 'Red' } }

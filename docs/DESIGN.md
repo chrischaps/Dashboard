@@ -289,6 +289,13 @@ Use `Bash(...)` rules for a script: the PowerShell tool refuses a nested `powers
 
 Interactive desktop sessions can't be stopped from outside safely. For those, Sweep lists them with "close in the Claude app" and doesn't act on them itself.
 
+### Executing a plan (#29)
+
+- **By its hash, from the daemon's copy.** `POST /api/sweep/execute { runId, planHash, ids, dryRun? }`. signald takes the plan from the finished `sweep` run in its store, never from the request. It recomputes `Get-PlanHash` (sha256 of each item's `id|verdict|reason`, `apps/signald/src/sweep/hash.ts`) and refuses the plan when its items don't hash to the hash it carries, or to the hash the panel showed. This matters because the plan comes back retyped by the model (#28's finding): a changed verdict with the old hash kept is refused whole. Every id must be a safe, non-manual worktree, cache or session item. `execute.ps1` checks the hash a second time, and it now requires `-PlanHash`.
+- **Live state decides.** Whatever the plan says, the executor re-derives each verdict from live state just before acting. The guarantee holds even for a plan that hashes correctly and is still wrong. `skills/sweep/scripts/execute.test.ps1` shows it against a throwaway repo (vitest runs it on Windows and in CI): an inventory, then a plan forged to call everything safe with a matching hash. The dirty worktree, the unmerged commit, the live claim and the busy session are all skipped. The clean worktree and the old cache, the controls, go.
+- **Sessions are stopped, not removed.** `claude stop` frees the RAM and keeps the conversation resumable, as the retirer does (#86). `claude rm` would also delete the session's worktree, which is a worktree decision, and those go through `git worktree remove`.
+- **The report is a note.** The run's result is `SweepExecuted`: the report, what was kept grouped by reason (`sweepKept`), and the note. The note, "Sweep - reclaimed 58.1 GB, kept 44 with work in them - 2026-10-29", goes into the configured Vault folder, and the Vault collector announces it as `note.added` in the Stream. A dry run writes no note.
+
 ## 10. Live updates and performance
 
 - Cold start paints from SQLite in under 500 ms, and collectors patch the screen as they finish.

@@ -1,0 +1,201 @@
+import { existsSync } from 'node:fs';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import {
+  SWEEP_EXECUTES,
+  asSweepPlan,
+  sweepKept,
+  sweepRuns,
+  type SweepExecuteRequest,
+  type SweepExecuteStarted,
+  type SweepExecuted,
+  type SweepPlan,
+  type SweepReport,
+} from '@signal/shared';
+import type { Runs } from '../actions/runs.js';
+import type { RunResult } from '../run.js';
+import { sweepPlanHash } from '../sweep/hash.js';
+import { sweepNote, writeSweepNote } from '../sweep/note.js';
+import type { RouteModule } from './index.js';
+
+/** How a sweep runs its executor and where it writes its note. */
+export interface SweepDeps {
+  /** `powershell.exe` with an argument array, never a shell. Tests pass a fake. */
+  powershell: (args: readonly string[]) => Promise<RunResult>;
+  /** The Vault folder, or null when there isn't one (then no note, and the run says so). */
+  vaultDir: () => string | null;
+  now?: () => Date;
+}
+
+/**
+ * Sweep's execution (#29, DESIGN.md §5 and §9).
+ *
+ *   POST /api/sweep/execute   `SweepExecuteRequest` → 202 `SweepExecuteStarted`. Token required.
+ *
+ * Only a plan by its hash. The request names a finished `sweep` run and the hash the panel
+ * showed; signald takes the plan from that run, never from the request, and recomputes the hash
+ * from its items. A plan whose items don't hash to what it says (a verdict changed by a model
+ * retyping it, say) is refused, and so is any id that isn't a safe item Sweep runs itself.
+ *
+ * Then `execute.ps1` from the skill's own folder, with the plan, the hash and the ids in files:
+ * it checks the hash again, re-derives every item's verdict from live state (claims, sessions,
+ * git status, unmerged commits, HEAD) and drops whatever changed, before `git worktree remove`,
+ * `claude stop` or deleting a cache. Its report becomes the run's result, `SweepExecuted`, and a
+ * note in the Vault, which the Stream shows as `note.added`. One sweep at a time.
+ */
+export const sweepRoutes: RouteModule = (api, { config, store, actions, sweep }) => {
+  let running: string | null = null;
+
+  api.post('/sweep/execute', async (c) => {
+    let body: SweepExecuteRequest;
+    try {
+      body = await c.req.json<SweepExecuteRequest>();
+    } catch {
+      return c.json({ error: 'the body is not JSON' }, 400);
+    }
+    if (typeof body?.runId !== 'string' || typeof body.planHash !== 'string')
+      return c.json({ error: 'runId and planHash are required' }, 400);
+    const ids = body.ids;
+    if (!Array.isArray(ids) || ids.length === 0 || !ids.every((i) => typeof i === 'string'))
+      return c.json({ error: 'ids must name at least one item' }, 400);
+    if (new Set(ids).size !== ids.length) return c.json({ error: 'ids repeat an item' }, 400);
+
+    const planRun = store.run(body.runId);
+    if (!planRun) return c.json({ error: 'no such run' }, 404);
+    const skill = planRun.skillId ? store.snapshot().skills[planRun.skillId] : undefined;
+    if (planRun.kind !== 'skill' || !skill || skill.name !== 'sweep')
+      return c.json({ error: 'that run is not a sweep' }, 400);
+    const plan = asSweepPlan(planRun.result);
+    if (planRun.status !== 'done' || !plan)
+      return c.json({ error: 'that run has no finished plan' }, 409);
+
+    const recomputed = sweepPlanHash(plan.items);
+    if (recomputed !== plan.planHash)
+      return c.json(
+        { error: `the plan's items hash to ${recomputed}, not the ${plan.planHash} it says` },
+        409,
+      );
+    if (body.planHash !== plan.planHash)
+      return c.json({ error: 'that is not the hash of the plan this run holds' }, 409);
+
+    const byId = new Map(plan.items.map((i) => [i.id, i]));
+    for (const id of ids) {
+      const item = byId.get(id);
+      if (!item) return c.json({ error: `the plan has no item ${id}` }, 400);
+      if (!sweepRuns(item) || !SWEEP_EXECUTES.includes(item.kind))
+        return c.json(
+          {
+            error: `${item.label} is ${item.verdict}${item.action.manual ? ', by hand' : ''}; Sweep runs only safe items itself`,
+          },
+          400,
+        );
+    }
+
+    const script = join(dirname(skill.path), 'scripts', 'execute.ps1');
+    if (!existsSync(script))
+      return c.json(
+        { error: `the sweep skill at ${dirname(skill.path)} has no scripts/execute.ps1` },
+        409,
+      );
+    if (running) return c.json({ error: 'a sweep is already running', runId: running }, 409);
+
+    const dir = join(config.home, 'sweep');
+    const stem = plan.planHash.slice('sha256:'.length, 'sha256:'.length + 16);
+    const files = {
+      plan: join(dir, `${stem}.plan.json`),
+      ids: join(dir, `${stem}.ids.txt`),
+      report: join(dir, `${stem}-${Date.now()}.report.json`),
+    };
+    await mkdir(dir, { recursive: true });
+    await writeFile(files.plan, JSON.stringify(plan), 'utf8');
+    await writeFile(files.ids, ids.join('\n'), 'utf8');
+
+    const args = [
+      '-NoProfile',
+      '-NonInteractive',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-File',
+      script,
+      '-Plan',
+      files.plan,
+      '-PlanHash',
+      plan.planHash,
+      '-IdsFile',
+      files.ids,
+      '-Report',
+      files.report,
+      ...(body.dryRun ? ['-DryRun'] : []),
+    ];
+    const run = actions.runs.create({ kind: 'action', args, status: 'running', skillId: skill.id });
+    running = run.id;
+    void execute(
+      { ...sweep, runs: actions.runs },
+      run.id,
+      planRun.id,
+      plan,
+      args,
+      files.report,
+      !!body.dryRun,
+    ).finally(() => (running = null));
+    return c.json<SweepExecuteStarted>({ run }, 202);
+  });
+};
+
+/** Runs the executor and ends the run with its report. Never throws: every end is a run update. */
+async function execute(
+  deps: SweepDeps & { runs: Runs },
+  id: string,
+  planRunId: string,
+  plan: SweepPlan,
+  args: string[],
+  reportPath: string,
+  dryRun: boolean,
+): Promise<void> {
+  const { runs } = deps;
+  try {
+    const out = await deps.powershell(args);
+    let report: SweepReport;
+    try {
+      report = JSON.parse(
+        (await readFile(reportPath, 'utf8')).replace(/^\uFEFF/, ''),
+      ) as SweepReport;
+      // Windows PowerShell writes a one-item array as the item itself.
+      report.results = [report.results ?? []].flat();
+      report.closeInApp = [report.closeInApp ?? []].flat();
+    } catch {
+      const said = (out.stderr || out.stdout).trim();
+      const stale = /PlanHash|IdsFile/.test(said)
+        ? ' The installed sweep skill predates #29: sync ~/.claude/skills/sweep from skills/sweep.'
+        : '';
+      runs.finish(id, 'failed', {
+        error:
+          `execute.ps1 wrote no report (exit ${out.exitCode}).${stale} ${said.slice(-1500)}`.trim(),
+      });
+      return;
+    }
+    const kept = sweepKept(plan);
+    const result: SweepExecuted = { planRunId, report, kept, note: null };
+    if (!dryRun) {
+      const dir = deps.vaultDir();
+      if (!dir) result.noteError = 'there is no Vault folder to write the note to';
+      else {
+        try {
+          const note = sweepNote({ plan, report, kept, date: deps.now?.() ?? new Date() });
+          const path = await writeSweepNote(dir, note);
+          const slashed = path.replace(/\\/g, '/');
+          result.note = {
+            title: note.title,
+            path: slashed,
+            obsidian: `obsidian://open?path=${encodeURIComponent(slashed)}`,
+          };
+        } catch (e) {
+          result.noteError = e instanceof Error ? e.message : String(e);
+        }
+      }
+    }
+    runs.finish(id, 'done', result);
+  } catch (e) {
+    runs.finish(id, 'failed', { error: e instanceof Error ? e.message : String(e) });
+  }
+}
