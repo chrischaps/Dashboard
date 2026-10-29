@@ -5,6 +5,8 @@ import { CommandBar, openCommandBar } from './command/CommandBar';
 import { SkillRunSlot } from './actions/runs/SkillRunSlot';
 import { RequestSlot } from './actions/request/RequestPane';
 import { connectEvents } from './store/connect';
+import { openKeysHelp } from './keys/help';
+import { HelpOverlay } from './keys/HelpOverlay';
 
 export function Shell() {
   // One live line to signald for the whole app; every screen reads the store.
@@ -19,6 +21,9 @@ export function Shell() {
         <button type="button" className="cmdbar-open" onClick={openCommandBar}>
           go anywhere <kbd>ctrl k</kbd>
         </button>
+        <button type="button" className="cmdbar-open" onClick={openKeysHelp}>
+          keys <kbd>?</kbd>
+        </button>
       </header>
       <main className="shell-main">
         <Outlet />
@@ -31,6 +36,8 @@ export function Shell() {
       <SkillRunSlot />
       {/* #107: Request Work, a request in a project, then its proposal. */}
       <RequestSlot />
+      {/* #30: every key binding, the ones that work here lit; opened with ?. */}
+      <HelpOverlay />
     </div>
   );
 }

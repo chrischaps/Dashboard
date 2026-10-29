@@ -19,6 +19,7 @@ import {
   type StateFilter,
 } from './model';
 import { getIssueView, useIssueSelection, useIssueView } from './selection';
+import { isTyping, within } from '../../../keys/typing';
 import './issues.css';
 
 const DAY = 86_400_000;
@@ -377,11 +378,3 @@ const Row = memo(function Row({
     </tr>
   );
 });
-
-const within = (t: EventTarget | null, selector: string) =>
-  t instanceof Element && t.closest(selector) !== null;
-
-const isTyping = (t: EventTarget | null) =>
-  t instanceof HTMLElement &&
-  (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName)) &&
-  !(t instanceof HTMLInputElement && t.type === 'checkbox');

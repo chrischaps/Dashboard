@@ -14,6 +14,7 @@ import {
   ProjectDockSlot,
   RequestWorkSlot,
 } from './seams';
+import { isTyping } from '../../keys/typing';
 
 /**
  * One project, pulled forward (DESIGN.md §4, mock-up `D-Project`): the header (name, branch,
@@ -208,7 +209,3 @@ export function ProjectShell({
     </div>
   );
 }
-
-const isTyping = (t: EventTarget | null) =>
-  t instanceof HTMLElement &&
-  (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName));
