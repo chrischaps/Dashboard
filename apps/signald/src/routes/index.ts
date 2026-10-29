@@ -17,6 +17,8 @@ import { skillRunRoutes } from './skill-runs.js';
 import { skillRoutes } from './skills.js';
 import { sweepRoutes, type SweepDeps } from './sweep.js';
 import { threadRoutes } from './threads.js';
+import { uploadRoutes } from './uploads.js';
+import type { Uploads } from '../uploads/uploads.js';
 import { vaultRoutes } from './vault.js';
 import { worktreeRoutes } from './worktrees.js';
 
@@ -55,6 +57,8 @@ export interface RouteDeps {
   mergePolicy: (projectId: string) => MergePolicy;
   /** Sweep (#29): its executor through `powershell.exe`, and the Vault folder for its note. */
   sweep: SweepDeps;
+  /** #104: pictures and long text for skill inputs, under `<home>/uploads`. */
+  uploads: Uploads;
 }
 
 export type RouteModule = (api: Hono, deps: RouteDeps) => void;
@@ -77,6 +81,8 @@ export const ROUTES: RouteModule[] = [
   sessionRoutes,
   /** #26 fills: POST /api/skills/run, a skill's JSON result into `run.result`. */
   skillRunRoutes,
+  /** #104: POST /api/uploads, a picture for a skill's `images` input, checked by its bytes. */
+  uploadRoutes,
   // --- M7 · Review ---
   /** #79: GET /api/pull/:owner/:repo/:n, one PR's body, checks, diff and conversation. */
   pullRoutes,

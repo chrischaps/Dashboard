@@ -1,5 +1,5 @@
 import { serve } from '@hono/node-server';
-import { basename } from 'node:path';
+import { basename, join } from 'node:path';
 import { claudeCli } from './actions/claude.js';
 import { retirer } from './actions/retire.js';
 import { runsOf } from './actions/runs.js';
@@ -17,6 +17,7 @@ import { worktreesCollector } from './collectors/worktrees.js';
 import { startCollectors, type Collector } from './collectors/collector.js';
 import { loadConfig } from './config.js';
 import { loadRegistryConfig, mergePolicyFor, projectConfigFor } from './registry/config.js';
+import { namedByRuns, Uploads } from './uploads/uploads.js';
 import { VaultIndex } from './vault/index.js';
 import { vaultQuery } from './vault/query.js';
 import { Store } from './store/store.js';
@@ -34,10 +35,16 @@ const vaultIndex = new VaultIndex(store.db);
 const registryConfig = loadRegistryConfig(config.home, config.sharedConfigPath).config;
 const { hydrateVault } = registryConfig;
 const vault = vaultQuery(store.db, { hydrate: hydrateVault });
+// #104: pictures and long text for skill runs; what no run has named for a week goes now.
+const uploads = new Uploads(join(config.home, 'uploads'));
+void uploads.prune(namedByRuns(store.db)).then((gone) => {
+  if (gone.length > 0) console.log(`uploads: pruned ${gone.length} no run has used in a week`);
+});
 const app = createApp(config, {
   store,
   sizes: worktrees,
   vault,
+  uploads,
   mergePolicy: (projectId) => mergePolicyFor(projectSettings(projectId)),
 });
 

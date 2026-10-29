@@ -20,12 +20,28 @@ export type SkillScope = 'global' | 'project' | 'issue';
 export interface SkillInput {
   name: string;
   label: string;
-  type: 'string' | 'number' | 'boolean' | 'issue' | 'choice';
+  type: SkillInputType;
   required: boolean;
   default?: string | number | boolean;
   /** For `choice`. */
   options?: string[];
+  /** For `text`: the most characters it takes (`TEXT_MAX_LENGTH` when not given). */
+  maxLength?: number;
+  /** For `images`: how many it takes (`IMAGES_MAX` when not given). */
+  max?: number;
+  /** For `images`: the most bytes each may be, at most `IMAGE_MAX_BYTES` (the default). */
+  maxBytes?: number;
 }
+
+/**
+ * `string` is one line; `text` is paragraphs, a textarea that grows (#104); `images` is zero or
+ * more pictures, uploaded first through `POST /api/uploads` and sent as their upload ids.
+ */
+export type SkillInputType =
+  'string' | 'number' | 'boolean' | 'issue' | 'choice' | 'text' | 'images';
+
+/** What an input's value can be in a `SkillRunRequest`: `images` sends a list of upload ids. */
+export type SkillInputValue = string | number | boolean | string[];
 
 /**
  * A skill's `dashboard:` frontmatter block (DESIGN.md §8), checked and filled with defaults.

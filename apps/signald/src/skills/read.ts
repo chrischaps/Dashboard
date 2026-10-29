@@ -1,7 +1,16 @@
 import { existsSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
-import type { Skill, SkillDashboard, SkillInput, SkillScope, SkillSource } from '@signal/shared';
+import {
+  IMAGE_MAX_BYTES,
+  TEXT_MAX_LENGTH_CAP,
+  type Skill,
+  type SkillDashboard,
+  type SkillInput,
+  type SkillInputType,
+  type SkillScope,
+  type SkillSource,
+} from '@signal/shared';
 import { parse as parseYaml } from 'yaml';
 
 /**
@@ -136,6 +145,8 @@ const INPUT_TYPES: readonly SkillInput['type'][] = [
   'boolean',
   'issue',
   'choice',
+  'text',
+  'images',
 ];
 
 /** The `dashboard:` block, with defaults for what it leaves out and a note for what's wrong. */
@@ -182,7 +193,10 @@ export function readDashboard(
   return { dashboard: { label, scope, icon, inputs, result, schema }, problems };
 }
 
-/** `- issue` or `- { name, label, type, required, default, options }`. */
+/**
+ * `- issue` or `- { name, label, type, required, default, options }`, plus `maxLength` for a
+ * `text` input and `max` and `maxBytes` for an `images` one (#104).
+ */
 function readInput(item: unknown): SkillInput | string {
   if (typeof item === 'string' && item.trim())
     return { name: item.trim(), label: item.trim(), type: 'string', required: false };
@@ -198,9 +212,27 @@ function readInput(item: unknown): SkillInput | string {
     required: item.required === true,
   };
   const d = item.default;
-  if (typeof d === 'string' || typeof d === 'number' || typeof d === 'boolean') input.default = d;
+  if (input.type === 'images') {
+    if (d !== undefined) return `dashboard.inputs.${input.name}: images can't have a default`;
+  } else if (typeof d === 'string' || typeof d === 'number' || typeof d === 'boolean')
+    input.default = d;
   if (Array.isArray(item.options)) input.options = item.options.map(String);
-  return input;
+
+  // Limits: a whole number in range, or the input is refused rather than run unbounded.
+  const limit = (key: 'maxLength' | 'max' | 'maxBytes', type: SkillInputType, top: number) => {
+    const v = item[key];
+    if (v === undefined) return null;
+    if (input.type !== type) return `dashboard.inputs.${input.name}: ${key} is for ${type} inputs`;
+    if (typeof v !== 'number' || !Number.isInteger(v) || v < 1 || v > top)
+      return `dashboard.inputs.${input.name}: ${key} must be a whole number from 1 to ${top}`;
+    input[key] = v;
+    return null;
+  };
+  const wrong =
+    limit('maxLength', 'text', TEXT_MAX_LENGTH_CAP) ??
+    limit('max', 'images', 20) ??
+    limit('maxBytes', 'images', IMAGE_MAX_BYTES);
+  return wrong ?? input;
 }
 
 // --- Plugins ------------------------------------------------------------------------------

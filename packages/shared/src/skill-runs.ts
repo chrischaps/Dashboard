@@ -4,7 +4,7 @@
 // --json-schema <schema>` (DESIGN.md §8), and its answer lands in `run.result`, where a panel
 // registered for that skill draws it. The run rides `state.runs` like every other run.
 
-import type { Run } from './actions.ts';
+import type { Run, SkillInputValue } from './actions.ts';
 
 /** Where the UI asks for a skill run (token required). */
 export const SKILL_RUN_PATH = '/api/skills/run';
@@ -15,8 +15,8 @@ export interface SkillRunRequest {
   skillId: string;
   /** The project to run in (its checkout is the cwd); a repo skill's own project if omitted. */
   projectId?: string | null;
-  /** By `SkillInput.name`; checked against the skill's inputs. */
-  inputs?: Record<string, string | number | boolean>;
+  /** By `SkillInput.name`; checked against the skill's inputs. An `images` input is upload ids. */
+  inputs?: Record<string, SkillInputValue>;
   /** `--model`, e.g. `haiku`. Claude's default when omitted. */
   model?: string;
 }

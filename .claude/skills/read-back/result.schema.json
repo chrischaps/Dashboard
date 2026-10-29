@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ReadBack",
+  "description": "A request read back: its paragraphs quoted exactly and what each picture shows. Signal's test skill for #104.",
+  "type": "object",
+  "required": ["paragraphs", "images", "heard"],
+  "additionalProperties": false,
+  "properties": {
+    "paragraphs": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "images": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["path", "shows"],
+        "additionalProperties": false,
+        "properties": {
+          "path": { "type": "string", "minLength": 1 },
+          "shows": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "heard": { "type": "string", "minLength": 1 }
+  }
+}

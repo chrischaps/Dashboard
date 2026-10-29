@@ -170,6 +170,58 @@ dashboard:
     expect(s.problem).toContain('result is json but has no schema');
   });
 
+  it('reads text and images inputs and their limits (#104)', () => {
+    const text = `---
+name: request
+dashboard:
+  inputs:
+    - { name: body, label: What you want, type: text, required: true, maxLength: 8000 }
+    - { name: shots, label: Screenshots, type: images, max: 2, maxBytes: 1048576 }
+    - { name: notes, type: text }
+---
+`;
+    const s = parseSkill('/x/request/SKILL.md', text, at, 'request');
+    expect(s.problem).toBeUndefined();
+    expect(s.dashboard?.inputs).toEqual([
+      { name: 'body', label: 'What you want', type: 'text', required: true, maxLength: 8000 },
+      {
+        name: 'shots',
+        label: 'Screenshots',
+        type: 'images',
+        required: false,
+        max: 2,
+        maxBytes: 1048576,
+      },
+      { name: 'notes', label: 'notes', type: 'text', required: false },
+    ]);
+  });
+
+  it('refuses a limit on the wrong type, out of range, or an images default', () => {
+    const text = `---
+dashboard:
+  inputs:
+    - { name: a, type: string, maxLength: 10 }
+    - { name: b, type: text, maxLength: 0 }
+    - { name: c, type: images, maxBytes: 99999999 }
+    - { name: d, type: images, max: 2.5 }
+    - { name: e, type: images, default: x.png }
+    - { name: f, type: text, max: 3 }
+---
+`;
+    const s = parseSkill('/x/r/SKILL.md', text, at, 'r');
+    expect(s.dashboard?.inputs).toEqual([]);
+    expect(s.problem).toContain('dashboard.inputs.a: maxLength is for text inputs');
+    expect(s.problem).toContain(
+      'dashboard.inputs.b: maxLength must be a whole number from 1 to 100000',
+    );
+    expect(s.problem).toContain(
+      'dashboard.inputs.c: maxBytes must be a whole number from 1 to 5242880',
+    );
+    expect(s.problem).toContain('dashboard.inputs.d: max must be a whole number from 1 to 20');
+    expect(s.problem).toContain("dashboard.inputs.e: images can't have a default");
+    expect(s.problem).toContain('dashboard.inputs.f: max is for images inputs');
+  });
+
   it('keeps project- and issue-scoped skills off the Field', () => {
     const scoped = parseSkill('/x/m/SKILL.md', '---\ndashboard:\n  scope: project\n---\n', at, 'm');
     expect(dockedSkills({ [scoped.id]: scoped }, null)).toEqual([]);

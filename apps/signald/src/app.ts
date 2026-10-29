@@ -15,6 +15,7 @@ import { expandRoot, loadRegistryConfig } from './registry/config.js';
 import { ROUTES, type RouteDeps } from './routes/index.js';
 import type { SweepDeps } from './routes/sweep.js';
 import { run } from './run.js';
+import { Uploads } from './uploads/uploads.js';
 import { vaultQuery, type VaultQuery } from './vault/query.js';
 import { guardHostAndOrigin, requireToken, requireTokenToAct, withoutToken } from './security.js';
 
@@ -51,6 +52,8 @@ export interface Services {
   mergePolicy?: (projectId: string) => MergePolicy;
   /** Sweep (#29). Defaults to the real powershell.exe and the configured Vault; tests pass both. */
   sweep?: Partial<SweepDeps>;
+  /** #104: where uploads live. Defaults to `<home>/uploads`. */
+  uploads?: Uploads;
 }
 
 export function createApp(config: Config, services: Services = {}): Hono {
@@ -92,6 +95,7 @@ export function createApp(config: Config, services: Services = {}): Hono {
       vaultDir: services.sweep?.vaultDir ?? (() => configuredVault(config)),
       now: services.sweep?.now,
     },
+    uploads: services.uploads ?? new Uploads(join(config.home, 'uploads')),
   };
   for (const mount of ROUTES) mount(api, deps);
   app.route('/api', api);
