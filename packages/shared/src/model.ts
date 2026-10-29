@@ -143,7 +143,7 @@ export interface PullRequest {
   closes: number[];
   /** Its issue: the first it closes, else the `issue-<n>` in its branch name. */
   issueN: number | null;
-  /** The presentation its body links to (presentations.ts). */
+  /** The first presentation its body links to (`findPresentations`, presentations.ts). */
   presentation: string | null;
   createdAt: string;
   updatedAt: string;

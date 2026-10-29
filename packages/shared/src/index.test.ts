@@ -39,17 +39,6 @@ describe('pull requests (#77)', () => {
     expect(branchIssue('main')).toBeNull();
   });
 
-  it('finds the presentation link, preferring the line that says so', async () => {
-    const { presentationIn } = await import('./index.js');
-    const one = 'https://claude.ai/artifact/AAA';
-    const two = 'https://claude.ai/code/artifact/0b2c-77';
-    expect(presentationIn(`See ${one} for the spike.\n\n**Presentation:** ${two}`)).toBe(two);
-    expect(presentationIn(`Presentation, with captures: [page](${one})`)).toBe(one);
-    expect(presentationIn(`Before: ${one}`)).toBe(one);
-    expect(presentationIn('Presentation: ~/OneDrive/Documents/Presentations/x.html')).toBeNull();
-    expect(presentationIn(null)).toBeNull();
-  });
-
   it('finds the session working on a PR: by #N in its name, else by its worktree', async () => {
     const { pullSession } = await import('./index.js');
     const session = (id: string, extra: object) => ({

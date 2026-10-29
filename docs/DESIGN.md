@@ -172,7 +172,7 @@ All of these were verified on Chris's machine on 2026-10-28.
 - **Per PR:** number, title, url, head branch and head SHA, base, draft, `mergeable` and `mergeStateStatus`, the head commit's `statusCheckRollup` state, additions/deletions/changed files, comment count, `updatedAt`, `mergedAt`, and the issues it closes. `reviewDecision` isn't fetched: every PR is opened by the same GitHub user who reviews it, so it is always empty.
 - **Its issue:** the first issue in the same repo that `closingIssuesReferences` names, else the `issue-<n>` in its branch name (`issue-582`, `claude/issue-77-6d7c41`).
 - **Its session:** worked out when asked, not stored (`pullSession` in `@signal/shared`): a session in the PR's project with the issue's `#N` in its name, else one running in a worktree on the PR's branch.
-- **Its presentation:** the claude.ai Artifact link in its body, preferring the line that says "presentation" (`presentationIn` in `@signal/shared/presentations.ts`).
+- **Its presentation:** the first claude.ai Artifact link in its body, read by `findPresentations` (`packages/shared/src/presentations.ts`, Issue focus's parser), which skips a link on a line about another issue.
 - **Stream:** `pr.opened` (a PR first seen, opened today), `pr.checks` (its checks settled: pending before, or a new head commit), `pr.merged`. Other changes are `pr.updated`, which the Stream leaves out, and `pr.removed`.
 - **Checked against `gh pr list`** on 2026-10-29 at 08:58 CDT (`pnpm --filter @signal/signald github chrischaps/dashboard chrischaps/thecapitol`): Dashboard open #76 and merged today #75, TheCapitol open #593–595 and merged today #588, #589, #591, #592. Both matched.
 

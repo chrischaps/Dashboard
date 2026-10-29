@@ -1,5 +1,5 @@
 import type { ChecksState, CiRun, CiStatus, Issue, Mergeable, PullRequest } from '@signal/shared';
-import { branchIssue, presentationIn } from '@signal/shared';
+import { branchIssue, findPresentations } from '@signal/shared';
 
 /** GitHub Actions' app id: its check suites are the ones with workflow runs. */
 const ACTIONS_APP_ID = 15368;
@@ -184,13 +184,15 @@ export function toIssue(projectId: string, node: IssueNode, state: Issue['state'
 
 /**
  * A PR as GitHub reports it. Its issue is the first one it closes in its own repo, else the
- * `issue-<n>` its branch is named for.
+ * `issue-<n>` its branch is named for. Its presentation is the first page its body links to,
+ * read by the parser Issue focus uses, which skips a link on a line about another issue.
  */
 export function toPullRequest(projectId: string, node: PullNode): PullRequest {
   const closes = (node.closingIssuesReferences?.nodes ?? [])
     .filter((i) => i.repository.nameWithOwner.toLowerCase() === projectId.toLowerCase())
     .map((i) => i.number);
   const rollup = node.commits.nodes[0]?.commit.statusCheckRollup?.state;
+  const issueN = closes[0] ?? branchIssue(node.headRefName);
   return {
     projectId,
     n: node.number,
@@ -209,8 +211,8 @@ export function toPullRequest(projectId: string, node: PullNode): PullRequest {
     changedFiles: node.changedFiles,
     comments: node.comments.totalCount,
     closes,
-    issueN: closes[0] ?? branchIssue(node.headRefName),
-    presentation: presentationIn(node.body),
+    issueN,
+    presentation: findPresentations(node.body ?? '', issueN ?? undefined)[0]?.url ?? null,
     createdAt: node.createdAt,
     updatedAt: node.updatedAt,
     mergedAt: node.mergedAt,
