@@ -48,6 +48,34 @@ export function isSkillRunInvalid(result: unknown): result is SkillRunInvalid {
   );
 }
 
+/** One tool call `claude -p` denied: nobody was there to approve it (#90). */
+export interface SkillRunDenial {
+  /** `Bash`, `PowerShell`, `Write`… */
+  tool: string;
+  /** What it tried: the command, the path, or the input as JSON. */
+  input: string;
+}
+
+/**
+ * A finished run's `result` when claude denied a tool the skill asked for (#90): the run is
+ * `failed` whatever the skill went on to answer, since an answer built without its tools (an
+ * empty plan, say) reads as "all clear". The grant belongs in the skill's `allowed-tools`.
+ */
+export interface SkillRunDenied {
+  error: string;
+  denials: SkillRunDenial[];
+  /** What the skill said, as text, when it said anything. */
+  said: string | null;
+}
+
+export function isSkillRunDenied(result: unknown): result is SkillRunDenied {
+  return (
+    typeof result === 'object' &&
+    result !== null &&
+    Array.isArray((result as SkillRunDenied).denials)
+  );
+}
+
 /** A failed run's reason, if its result says one. */
 export function runError(run: Pick<Run, 'status' | 'result'>): string | null {
   if (run.status !== 'failed') return null;

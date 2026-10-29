@@ -250,6 +250,16 @@ dashboard:
 
 Signal runs a skill with `claude -p "/<skill> <args>" --output-format json --json-schema <schema>` (or `--bg` for long ones). It stores the result in `run.result_json` and renders it with a panel registered for that skill. Skills without a `dashboard:` block still appear in the dock and the command bar. They run as plain sessions.
 
+**A skill that uses tools declares them** (#90). Nobody can approve a prompt under `-p`, so a tool call that isn't already allowed is denied, and the model answers anyway: Sweep printed an empty plan that read as "all clear". The grant goes in the skill's own `allowed-tools`, which `claude -p` honours for a slash command (checked on 2.1.312). Keep it to the skill's own scripts, by path, never `Bash(*)`:
+
+```yaml
+allowed-tools:
+  - Bash(powershell -NoProfile -ExecutionPolicy Bypass -File *\.claude\skills\sweep\scripts\inventory.ps1*)
+  - Bash(powershell -NoProfile -ExecutionPolicy Bypass -File */.claude/skills/sweep/scripts/inventory.ps1*)
+```
+
+Use `Bash(...)` rules for a script: the PowerShell tool refuses a nested `powershell -File` whatever the rule says. Signal passes no `--allowedTools` and no permission mode of its own. When the envelope still lists `permission_denials`, the run ends `failed` with a `SkillRunDenied` (`{ error, denials, said }`), and the panel lists each denied call, whatever the skill answered.
+
 ## 9. Sweep: the first one-off skill
 
 **Sweep** finds stale work and what it costs, shows it, and cleans up only what is provably safe. It is a real skill (`skills/sweep/SKILL.md`), so it also works from any Claude session. Signal adds the visual panel.

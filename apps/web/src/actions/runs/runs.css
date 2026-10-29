@@ -117,6 +117,25 @@
   color: var(--ice);
 }
 
+/* A denied command is a path-long line: let it wrap anywhere rather than widen the pane. */
+.run-denials li {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+}
+
+.run-problems .run-denied-input {
+  color: var(--text-soft);
+  overflow-wrap: anywhere;
+}
+
+.run-said {
+  margin: 8px 0 0;
+  font-size: var(--fs-small);
+  color: var(--muted);
+  white-space: pre-wrap;
+}
+
 .run-history {
   display: flex;
   flex-wrap: wrap;

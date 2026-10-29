@@ -5,6 +5,7 @@ import { commandsFor, skillPanelFor, type CommandContext } from '../seams';
 import { JsonPanel } from '../JsonPanel';
 import { HaikuPanel } from './HaikuPanel';
 import { SweepPanel } from './sweep/SweepPanel';
+import { RunFailure } from './SkillRunSlot';
 import { skillRunCommands } from './commands';
 import { runTime, runsAsPanel, runsOf, skillAsksFirst, useSkillRunStore } from './skillRun';
 
@@ -103,6 +104,28 @@ describe('skill runs (#26)', () => {
     ).toEqual(['b', 'a']);
     expect(runTime(run({}))).toBe('7.3 s');
     expect(runTime(run({ endedAt: '2026-10-28T20:01:05.000Z' }))).toBe('1 m 05 s');
+  });
+
+  it('lists the tool calls a failed run had denied, and what the skill said (#90)', () => {
+    const result = {
+      error:
+        "claude denied a tool call: nobody can approve a prompt in a skill run, so the skill's allowed-tools must grant it",
+      denials: [{ tool: 'Bash', input: 'powershell -File "C:\\x\\inventory.ps1" -Json' }],
+      said: 'INVENTORY DID NOT RUN',
+    };
+    const html = renderToStaticMarkup(
+      <RunFailure run={run({ status: 'failed', result })} skill={haiku} />,
+    );
+    expect(html).toContain('Tools denied');
+    expect(html).toContain('<code>Bash</code>');
+    expect(html).toContain('inventory.ps1&quot; -Json');
+    expect(html).toContain('<p class="run-said">INVENTORY DID NOT RUN</p>');
+    // A plain failure stays as it was.
+    const plainHtml = renderToStaticMarkup(
+      <RunFailure run={run({ status: 'failed', result: { error: 'boom' } })} skill={haiku} />,
+    );
+    expect(plainHtml).toContain('Failed');
+    expect(plainHtml).not.toContain('run-denials');
   });
 
   it('draws status-haiku in its own panel, and anything else as JSON', () => {

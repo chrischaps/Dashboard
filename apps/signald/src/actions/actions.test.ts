@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { RUN_WINDOW, emptySnapshot, reduce, type Patch } from '@signal/shared';
 import { SCHEMA_VERSION } from '../store/migrations.js';
 import { Store } from '../store/store.js';
-import { claudeCli, parseClaudeJson, slashPrompt } from './claude.js';
+import { claudeCli, parseClaudeJson, permissionDenials, slashPrompt } from './claude.js';
 import { runsOf } from './runs.js';
 
 describe('claude.ts', () => {
@@ -46,6 +46,29 @@ describe('claude.ts', () => {
       error: 'nope',
     });
     expect(parseClaudeJson('')).toMatchObject({ ok: false });
+  });
+
+  it('lists the tool calls an envelope says were denied (#90)', () => {
+    expect(permissionDenials('{"result":"x"}')).toEqual([]);
+    expect(permissionDenials('{"permission_denials":[]}')).toEqual([]);
+    expect(permissionDenials('not json')).toEqual([]);
+    expect(
+      permissionDenials(
+        JSON.stringify({
+          permission_denials: [
+            { tool_name: 'Bash', tool_input: { command: 'ls', description: 'list' } },
+            { tool_name: 'Edit', tool_input: { file_path: 'a.ts' } },
+            { tool_name: 'WebFetch', tool_input: { url: 'https://x' } },
+            {},
+          ],
+        }),
+      ),
+    ).toEqual([
+      { tool: 'Bash', input: 'ls' },
+      { tool: 'Edit', input: 'a.ts' },
+      { tool: 'WebFetch', input: '{"url":"https://x"}' },
+      { tool: 'a tool', input: 'null' },
+    ]);
   });
 });
 
