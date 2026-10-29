@@ -108,7 +108,8 @@ function SkillRunDialog({ skill }: { skill: Skill | null }) {
   const allRuns = useSignal((s) => s.state.runs);
   const runs = open ? runsOf(allRuns, open.skillId) : [];
   const run = open?.runId ? (runs.find((r) => r.id === open.runId) ?? null) : null;
-  const inputs = skill?.dashboard?.inputs ?? [];
+  // A hidden input is a panel's to send (#108), never asked for here.
+  const inputs = (skill?.dashboard?.inputs ?? []).filter((i) => !i.hidden);
   const [values, setValues] = useState<Values>(() => defaults(inputs));
   const [model, setModel] = useState('');
   // Images still uploading, by input (#104): the run waits for them.

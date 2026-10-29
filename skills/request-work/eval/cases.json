@@ -31,6 +31,14 @@
       "what": "A request for what an open issue already asks is found as its duplicate.",
       "request": "Add an overlay that lists every keyboard shortcut in Signal, opened with the ? key.",
       "expect": { "duplicateOf": "#30" }
+    },
+    {
+      "id": "ask-again",
+      "what": "Asked again from the proposal panel (#108): the note wins, and the four tickets become one.",
+      "request": "Let me snooze a project from the Field for a day or a week. While it's snoozed it drops to the back of the Field, it stops showing in Needs you, and on my phone it's hidden until the snooze ends. The snooze should survive a restart of signald and be the same on every machine I run Signal on.\n\nAlso: add an overlay that lists every keyboard shortcut in Signal, opened with the ? key, so I can find the snooze key.",
+      "previous": "../examples/snooze-four.json",
+      "note": "make it one ticket",
+      "expect": { "tickets": 1, "bodyOfWork": "not-new" }
     }
   ]
 }

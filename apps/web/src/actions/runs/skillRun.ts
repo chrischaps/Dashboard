@@ -108,7 +108,7 @@ export const runsAsPanel = (skill: Skill | null | undefined): boolean =>
  * dock ends the chip's label in `…` when it's true (#73).
  */
 export const skillAsksFirst = (skill: Skill): boolean =>
-  !runsAsPanel(skill) || (skill.dashboard?.inputs?.length ?? 0) > 0;
+  !runsAsPanel(skill) || (skill.dashboard?.inputs ?? []).some((i) => !i.hidden);
 
 /** A skill's runs from `state.runs`, newest first. */
 export function runsOf(runs: Record<string, Run>, skillId: string): Run[] {

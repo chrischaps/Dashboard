@@ -18,7 +18,7 @@ import { Button } from '../../ui/primitives';
 import { ImagesField, TextField } from '../runs/InputFields';
 import { RunFailure } from '../runs/SkillRunSlot';
 import { runTime, useSkillRunStore } from '../runs/skillRun';
-import { ProposalPreview } from './ProposalPreview';
+import { ProposalPanel } from '../runs/proposal/ProposalPanel';
 import { EMPTY_DRAFT, paneRun, pastRuns, useRequestStore, type RequestDraft } from './request';
 import '../runs/runs.css';
 import './request.css';
@@ -177,7 +177,8 @@ function RequestPane({ projectId }: { projectId: string }) {
 
         {run && run.status === 'done' && (
           <>
-            <ProposalPreview run={run} skill={skill} />
+            {/* The proposal panel (#108): review, edit, file, or ask again. */}
+            <ProposalPanel run={run} skill={skill} result={run.result} />
             <div className="req-go">
               <span className="label">took {runTime(run)}</span>
               <Button variant="ghost" onClick={() => edit(projectId, { runId: null })}>

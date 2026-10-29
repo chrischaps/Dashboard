@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   emptySnapshot,
@@ -219,7 +220,12 @@ describe('the pane', () => {
   const render = () => {
     for (const store of [useRequestStore, useSignal, useSkillRunStore] as const)
       Object.assign(store.getInitialState(), store.getState());
-    return renderToStaticMarkup(<RequestSlot />);
+    // The proposal panel (#108) navigates to Issue focus, so it wants a router.
+    return renderToStaticMarkup(
+      <MemoryRouter>
+        <RequestSlot />
+      </MemoryRouter>,
+    );
   };
 
   it('is one field with a quiet placeholder, the pictures, and the kind', () => {
@@ -258,7 +264,7 @@ describe('the pane', () => {
     expect(html).not.toContain('<textarea');
   });
 
-  it('when it’s back: the proposal, ticket by ticket, with nothing filed', () => {
+  it('when it’s back: the proposal panel, ticket by ticket, to review and file (#108)', () => {
     const done = run({
       id: 'r1',
       status: 'done',
@@ -270,7 +276,9 @@ describe('the pane', () => {
     const html = render();
     expect(html).toContain('A proposal for The Capitol');
     for (const t of EXAMPLE.tickets) expect(html).toContain(t.title.replace(/'/g, '&#x27;'));
-    expect(html).toContain('Nothing is filed');
+    expect(html).toContain('aria-label="Proposed tickets"');
+    expect(html).toContain('Nothing is filed until you press it');
+    expect(html).toContain('Ask again');
     expect(html).toContain('took 1 m 52 s');
   });
 

@@ -226,6 +226,11 @@ describe('the Vault collector', () => {
 
   it('watches the folder and publishes a new note as note.added', async () => {
     store.publish({ kind: 'project.upserted', project: SIGNAL });
+    // The first pass indexes what's there without announcing it, in the background. A note
+    // written while it's still scanning (a slow CI runner) is indexed silently, so the test
+    // waits for that pass, which always logs, before it writes.
+    let firstPassDone: () => void = () => {};
+    const firstPass = new Promise<void>((resolve) => (firstPassDone = resolve));
     const collector = vaultCollector({
       home: dir,
       config: { vault: dir, hydrateVault: false },
@@ -233,10 +238,11 @@ describe('the Vault collector', () => {
       attributes,
       read,
       debounceMs: 50,
-      log: () => {},
+      log: () => firstPassDone(),
     });
     const stop = await collector.start(contextFor(store, 'vault'));
     try {
+      await firstPass;
       const added = new Promise<Patch>((resolve) =>
         store.subscribe((p) => p.event.kind === 'note.added' && resolve(p)),
       );
