@@ -7,7 +7,7 @@ import { createApp } from '../app.js';
 import { loadConfig } from '../config.js';
 import type { RunResult } from '../run.js';
 import { Store } from '../store/store.js';
-import type { Claude } from './claude.js';
+import { claudeCli, type Claude } from './claude.js';
 import {
   bgArgs,
   checkBody,
@@ -96,11 +96,15 @@ function fakeClaude(refuse = false) {
       return Promise.resolve(
         ok(
           JSON.stringify(
-            ids.slice(0, launched).map((id) => ({
+            ids.slice(0, launched).map((id, i) => ({
+              pid: 4100 + i,
               id,
               sessionId: id === '84ee74f4' ? UUID : `${id}-0000-0000-0000-000000000000`,
-              cwd: 'C:/x',
+              cwd: 'C:/Users/chris/dev/TheCapitol/.claude/worktrees/x',
               kind: 'background',
+              name: i === 0 ? '#557 Grass caps the faucet' : '#558 Bots',
+              status: 'busy',
+              state: 'working',
             })),
           ),
         ),
@@ -118,6 +122,22 @@ function fakeClaude(refuse = false) {
   return { claude, calls };
 }
 
+describe('handsOff', () => {
+  it('reads a real process through files, without a shell', async () => {
+    const node = claudeCli({ bin: process.execPath });
+    const hostile = '#558 Bots & | "quotes"';
+    const res = await node(
+      [
+        '-e',
+        'console.log(process.argv[1]); console.error("Starting background service…")',
+        hostile,
+      ],
+      { handsOff: true },
+    );
+    expect(res).toEqual({ stdout: hostile, stderr: 'Starting background service…', exitCode: 0 });
+  });
+});
+
 describe('what claude prints', () => {
   it('reads the 8-hex id from --bg, and the uuid from agents --json', () => {
     expect(parseBackgrounded(bgOut('84ee74f4', '#21 spike probe A'))).toEqual({
@@ -125,6 +145,13 @@ describe('what claude prints', () => {
       name: '#21 spike probe A',
     });
     expect(parseBackgrounded('Starting background service…')).toBeNull();
+    // As claude really printed it to signald on 2026-10-28, with TERM set: coloured.
+    expect(
+      parseBackgrounded(
+        'backgrounded \u00b7 \u001b[36m68b2a81a\u001b[39m \u00b7 #31 Empty, error and stale states\n' +
+          '\u001b[2m  claude agents             list sessions\u001b[22m\n',
+      ),
+    ).toEqual({ shortId: '68b2a81a', name: '#31 Empty, error and stale states' });
     const rows = JSON.stringify([
       { pid: 1, cwd: 'C:/a', kind: 'interactive', sessionId: 'aaaa' },
       { id: '84ee74f4', cwd: 'C:/b', kind: 'background', sessionId: UUID, state: 'done' },
@@ -345,9 +372,17 @@ describe('POST /api/launch', () => {
     expect(answer.outcomes).toHaveLength(2);
     expect(answer.outcomes.every((o) => o.ok)).toBe(true);
 
-    // Once linked, a session that ends (stop, rm) finishes its run.
+    // Linked, and on the Board at once (not at the sessions collector's next poll).
     const id = answer.outcomes[0]!.run.id;
     await expect.poll(() => store.snapshot().runs[id]!.sessionId).toBe(UUID);
+    expect(store.snapshot().sessions[UUID]).toMatchObject({
+      projectId: CAP,
+      issueN: 557,
+      status: 'working',
+      kind: 'background',
+    });
+
+    // A session that ends (stop, rm) finishes its run.
     store.publish({ kind: 'session.ended', sessionId: UUID });
     expect(store.snapshot().runs[id]!.status).toBe('done');
     store.close();

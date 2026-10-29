@@ -1,5 +1,6 @@
 import type { LaunchAnswer, LaunchTargetInfo } from '@signal/shared';
 import { checkBody, finishEndedRuns, launcher, type LauncherDeps } from '../actions/launch.js';
+import { parseAgents, toSession } from '../collectors/sessions.js';
 import { loadRegistryConfig } from '../registry/config.js';
 import type { RouteModule } from './index.js';
 
@@ -24,6 +25,18 @@ export const launchRoutesWith =
       runs: actions.runs,
       snapshot: () => store.snapshot(),
       laptop: () => loadRegistryConfig(config.home, config.sharedConfigPath).config.laptop,
+      // The session's first row comes from the same reading of `claude agents` the sessions
+      // collector would make; the collector carries on from it (memory, status) as usual.
+      onListed: (agentsJson, sessionId) => {
+        const state = store.snapshot();
+        if (state.sessions[sessionId]) return;
+        const row = parseAgents(agentsJson)?.find((r) => r.sessionId === sessionId);
+        if (row)
+          store.publish({
+            kind: 'session.status',
+            session: toSession(row, state, undefined, undefined, new Date()),
+          });
+      },
       ...overrides,
     });
 
