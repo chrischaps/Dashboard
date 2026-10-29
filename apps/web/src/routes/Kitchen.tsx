@@ -222,8 +222,8 @@ export function Kitchen() {
                 citizen-hour, not 75
               </span>
               <span>
-                <Button variant="attention" onClick={press('Decide')}>
-                  Decide
+                <Button variant="attention" onClick={press('Decide…')}>
+                  Decide…
                 </Button>
               </span>
             </Pane>
@@ -310,11 +310,12 @@ export function Kitchen() {
             </span>
           </Pane>
 
-          <Pane title="Buttons">
+          <Pane title="Buttons" meta="… = a further step follows the click">
             <span className="kitchen-wrap">
               <Button onClick={press('Run')}>Run</Button>
-              <Button variant="attention" onClick={press('Decide')}>
-                Decide
+              <Button onClick={press('Send an agent…')}>Send an agent…</Button>
+              <Button variant="attention" onClick={press('Decide…')}>
+                Decide…
               </Button>
               <Button variant="ghost" onClick={press('Open in editor')}>
                 Open in editor

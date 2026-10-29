@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { emptySnapshot, type Session, type Worktree } from '@signal/shared';
 import { commandsFor, type CommandContext } from '../seams';
 import { sessionCommands } from './commands';
-import { isManaged, removePlan, useSessionConfirm } from './model';
+import { BUSY_LABEL, isManaged, removePlan, useSessionConfirm, verbButtonLabel } from './model';
 
 const session = (over: Partial<Session> & Pick<Session, 'sessionId' | 'kind'>): Session => ({
   pid: 1,
@@ -101,5 +101,18 @@ describe('sessionCommands (#25 lists them)', () => {
       sessionId: BG.sessionId,
       verb: 'remove',
     });
+  });
+});
+
+describe('verb buttons (#73)', () => {
+  it('end in … only for the verbs that open a confirmation', () => {
+    expect(verbButtonLabel('attach')).toBe('Attach');
+    expect(verbButtonLabel('desktop')).toBe('Open in desktop');
+    expect(verbButtonLabel('stop')).toBe('Stop…');
+    expect(verbButtonLabel('remove')).toBe('Remove…');
+  });
+
+  it('say what is happening while busy, never a bare …', () => {
+    for (const label of Object.values(BUSY_LABEL)) expect(label).toMatch(/^\w+ing…$/);
   });
 });

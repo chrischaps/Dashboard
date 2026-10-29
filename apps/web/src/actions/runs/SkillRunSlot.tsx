@@ -151,7 +151,7 @@ function SkillRunDialog({ skill }: { skill: Skill | null }) {
               onClick={() => (inputs.length > 0 ? show(null) : go())}
               disabled={busy}
             >
-              {inputs.length > 0 ? 'change inputs' : 'run again'}
+              {inputs.length > 0 ? 'change inputs…' : 'run again'}
             </Button>
           </div>
         )}

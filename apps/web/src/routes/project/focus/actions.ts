@@ -15,7 +15,10 @@ export interface IssueTarget {
  */
 export interface IssueAction {
   key: string;
+  /** Without the `…`: the command bar builds "Send an agent to #557" from it. */
   label: string;
+  /** The click opens a further step (a form) rather than acting: the button adds `…` (#73). */
+  asks: boolean;
   run: ((target: IssueTarget) => void) | null;
   pending: string;
 }
@@ -30,6 +33,7 @@ export const ISSUE_ACTIONS: IssueAction[] = [
   {
     key: 'send-agent',
     label: 'Send an agent',
+    asks: true,
     run: ({ projectId, issue }) =>
       openLaunch({ projectId, issues: [issue], skillId: null, from: 'focus' }),
     pending: '',
@@ -37,6 +41,8 @@ export const ISSUE_ACTIONS: IssueAction[] = [
   {
     key: 'memo',
     label: 'Draft a decision memo',
+    // Inert until #68 wires it; set `asks` then, by whether it opens a form or just runs.
+    asks: false,
     run: null,
     pending: 'Decision memos arrive with M4',
   },

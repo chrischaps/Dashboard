@@ -4,7 +4,7 @@ import { skillCommand, skillLabel, type Skill } from '@signal/shared';
 import { useSignal } from '../../store/signal';
 import { Pane } from '../../ui/Pane';
 import { LAUNCH_LIVE, openLaunch } from '../launch';
-import { openSkillRun, runsAsPanel } from '../runs/skillRun';
+import { openSkillRun, runsAsPanel, skillAsksFirst } from '../runs/skillRun';
 import { dockFor, skillGist, skillGlyph, skillOrigin } from './model';
 import '../actions.css';
 
@@ -137,6 +137,8 @@ function SkillButton({
       <span className="act-skill-label">
         {/* Under its plugin's heading, a plugin skill needs only its own name. */}
         {small && !skill.dashboard ? skill.name.split(':').pop() : skillLabel(skill)}
+        {/* A form follows this click, or the skill runs straight away (#73). */}
+        {skillAsksFirst(skill) && '…'}
       </span>
       {skill.source === 'repo' && <span className="act-skill-tag">repo</span>}
     </button>

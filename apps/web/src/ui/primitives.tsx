@@ -68,6 +68,16 @@ export function Chip({
   );
 }
 
+/**
+ * A button says what pressing it does (#73). One that opens a further step (a form, a confirm,
+ * a picker, Issue focus to decide in) and does nothing until a later click ends its label in
+ * `…`, one character, U+2026: `Send an agent…`, `Stop…`. One that acts at once (runs, sends,
+ * closes, navigates, toggles, shows more) doesn't, and neither does the go button inside the
+ * step. A button that only sometimes asks follows what this click will do. The ellipsis is
+ * "more input follows", not "working": a busy label is a gerund (`stopping…`), never a bare `…`.
+ */
+export const asksFirst = (label: string, asks = true): string => (asks ? `${label}…` : label);
+
 export function Button({
   variant = 'primary',
   className,

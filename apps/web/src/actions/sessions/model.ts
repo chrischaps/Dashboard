@@ -25,6 +25,22 @@ export const VERB_LABEL: Record<SessionVerb, string> = {
 /** Stop and Remove ask first, in the page; Attach and Open in desktop just go. */
 export const CONFIRMS: ReadonlySet<SessionVerb> = new Set(['stop', 'remove']);
 
+/**
+ * A row's verb button. Stop and Remove only open their confirmation, so they end in `…`
+ * (#73, the rule is beside `Button` in ui/primitives.tsx); the confirmation's own go button
+ * says the bare verb.
+ */
+export const verbButtonLabel = (verb: SessionVerb): string =>
+  CONFIRMS.has(verb) ? `${VERB_LABEL[verb]}…` : VERB_LABEL[verb];
+
+/** A verb's button while its request is out: a gerund, so it never reads as `Stop…`. */
+export const BUSY_LABEL: Record<SessionVerb, string> = {
+  attach: 'attaching…',
+  desktop: 'opening…',
+  stop: 'stopping…',
+  remove: 'removing…',
+};
+
 const pathKey = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
 const leaf = (p: string) =>
   p
