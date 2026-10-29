@@ -1,0 +1,36 @@
+{
+  "about": "Five saved requests against chrischaps/Dashboard and what a good proposal does with each (#105). run.mjs runs them as Signal does and checks every `expect`. The repo moves, so the duplicate names an issue that should stay open until its own work lands: if #30 closes, pick another open one.",
+  "cases": [
+    {
+      "id": "one-line-bug",
+      "what": "A one-line bug stays one ticket.",
+      "request": "On the Sessions tab, the age column says \"NaN min\" for a session that just started.",
+      "expect": { "tickets": 1, "kind": "bug", "bodyOfWork": "not-new" }
+    },
+    {
+      "id": "vague-idea",
+      "what": "A vague idea still gets a proposal, never zero tickets, and stays small.",
+      "request": "Signal should feel calmer at night.",
+      "expect": { "maxTickets": 3 }
+    },
+    {
+      "id": "screenshot-bug",
+      "what": "The screenshot is the bug report: the ticket carries the image and reads it as a bug.",
+      "request": "see screenshot",
+      "images": ["fixtures/overlap.png"],
+      "expect": { "tickets": 1, "kind": "bug", "imagesUsed": true }
+    },
+    {
+      "id": "cross-cutting",
+      "what": "A feature across daemon, UI and machines becomes an epic with dependencies.",
+      "request": "Let me snooze a project from the Field for a day or a week. While it's snoozed it drops to the back of the Field, it stops showing in Needs you, and on my phone it's hidden until the snooze ends. The snooze should survive a restart of signald and be the same on every machine I run Signal on.",
+      "expect": { "minTickets": 2, "epic": true, "minDependencies": 1 }
+    },
+    {
+      "id": "duplicate",
+      "what": "A request for what an open issue already asks is found as its duplicate.",
+      "request": "Add an overlay that lists every keyboard shortcut in Signal, opened with the ? key.",
+      "expect": { "duplicateOf": "#30" }
+    }
+  ]
+}

@@ -47,4 +47,12 @@ export default tseslint.config(
     languageOptions: { globals: globals.node },
   },
   { files: ['**/*.{js,mjs,ts,tsx}'], rules: noShellRules },
+  // A skill's scripts run from ~/.claude/skills, outside the workspace, where execa isn't
+  // installed. They use execFile/execFileSync with an argument array; the syntax rules above
+  // (no `shell`, no exec) still hold.
+  {
+    files: ['skills/**/*.{mjs,ts}'],
+    languageOptions: { globals: globals.node },
+    rules: { 'no-restricted-imports': 'off' },
+  },
 );
