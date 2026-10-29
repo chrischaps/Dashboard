@@ -34,5 +34,5 @@ export const useLaunchStore = create<LaunchStore>()((set) => ({
  */
 export const openLaunch = (request: LaunchRequest): void => useLaunchStore.getState().open(request);
 
-/** False until #22's form lands: callers say "arrives with #22" next to their button. */
-export const LAUNCH_LIVE = false;
+/** True since #22's form landed; callers drop their "arrives with #22" notes. */
+export const LAUNCH_LIVE = true;

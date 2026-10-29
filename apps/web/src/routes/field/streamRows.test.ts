@@ -110,6 +110,24 @@ describe('streamRows', () => {
     ]);
   });
 
+  it('shows a launch as it starts, fails or ends, skipping the moment it is queued', () => {
+    const rows = streamRows(
+      log(
+        entry('run.updated', 'r1', 'agent #22 · queued'),
+        entry('run.updated', 'r1', 'agent #22 · running'),
+        entry('run.updated', 'r1', 'agent #22 · running'),
+        entry('run.updated', 'r2', 'agent #23 · queued'),
+        entry('run.updated', 'r2', 'agent #23 · failed'),
+        entry('run.updated', 'r1', 'agent #22 · done'),
+      ),
+    );
+    expect(rows.map((r) => [r.kind, r.text, r.tone, r.glyph])).toEqual([
+      ['run', 'launch #22 · done', 'muted', '✓'],
+      ['run', 'launch #23 · failed', 'attention', '✗'],
+      ['run', 'launch #22 · running', 'live', '●'],
+    ]);
+  });
+
   it('keeps at most the limit', () => {
     const many = Array.from({ length: 10 }, (_, i) => entry('note.added', `n${i}`, `note: ${i}`));
     expect(streamRows(log(...many), 4).map((r) => r.text)).toEqual(['9', '8', '7', '6']);

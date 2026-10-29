@@ -1,0 +1,595 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { FormEvent, KeyboardEvent, MouseEvent } from 'react';
+import {
+  LAUNCH_MODELS,
+  LAUNCH_MODES,
+  LAUNCH_PATH,
+  LAUNCH_TARGETS_PATH,
+  dockedSkills,
+  skillCommand,
+  skillDocPath,
+  skillLabel,
+  type LaunchAnswer,
+  type LaunchBody,
+  type LaunchOutcome,
+  type LaunchTargetInfo,
+  type Skill,
+  type SkillDoc,
+} from '@signal/shared';
+import { Markdown } from '../../routes/project/focus/Markdown';
+import { useSelectionStore } from '../../routes/project/issues/selection';
+import { useSignal } from '../../store/signal';
+import { signalFetch } from '../../token';
+import { Pane } from '../../ui/Pane';
+import { Button } from '../../ui/primitives';
+import type { LaunchRequest } from '../launch';
+import { skillGist, skillOrigin } from '../skills/model';
+import {
+  launchBlocker,
+  parseIssueList,
+  previewSessions,
+  stageOf,
+  trustHint,
+  useLaunchPrefs,
+  type Stage,
+} from './model';
+import './launch.css';
+
+const FROM: Record<LaunchRequest['from'], string> = {
+  issues: 'the Issues tab',
+  focus: 'Issue focus',
+  dock: 'the skills dock',
+  command: 'the command bar',
+};
+
+const MODE_HINT: Record<LaunchBody['mode'], string> = {
+  auto: 'claude decides what needs asking',
+  acceptEdits: 'edits go ahead, commands ask',
+  dontAsk: 'only what settings allow; nothing waits on you',
+};
+
+/**
+ * The launch form (#22, DESIGN.md §8): issues, skill, brief, model, where, one session per issue,
+ * and the Vault note + presentation toggle. It posts to signald, which runs one `claude --bg` per
+ * session, then follows each one here until it's on the Board: refused (claude's own words),
+ * starting, linked to its session id, on the Board with the time it took.
+ */
+export function LaunchForm({ request, onClose }: { request: LaunchRequest; onClose: () => void }) {
+  const projects = useSignal((s) => s.state.projects);
+  const [projectId, setProjectId] = useState<string>(request.projectId ?? '');
+  const [issues, setIssues] = useState<number[]>([...request.issues]);
+  const [skillId, setSkillId] = useState<string | null>(request.skillId);
+  const [brief, setBrief] = useState('');
+  const [perIssue, setPerIssue] = useState(true);
+  const prefs = useLaunchPrefs();
+  const [targets, setTargets] = useState<LaunchTargetInfo[] | null>(null);
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [sent, setSent] = useState<{ at: number; outcomes: LaunchOutcome[] } | null>(null);
+
+  const skills = useSignal((s) => s.state.skills);
+  const issueState = useSignal((s) => s.state.issues);
+  const skill = skillId ? (skills[skillId] ?? null) : null;
+  const offered = useMemo(() => dockedSkills(skills, projectId || null), [skills, projectId]);
+  const preview = useMemo(
+    () =>
+      projectId
+        ? previewSessions({ issues: issueState }, projectId, issues, perIssue, skill?.name ?? null)
+        : [],
+    [issueState, projectId, issues, perIssue, skill],
+  );
+
+  const dialog = useRef<HTMLDivElement>(null);
+  useEffect(() => dialog.current?.focus(), []);
+
+  useEffect(() => {
+    const abort = new AbortController();
+    signalFetch(LAUNCH_TARGETS_PATH, { signal: abort.signal })
+      .then(async (res) => {
+        if (!res.ok) throw new Error(`signald answered ${res.status}`);
+        setTargets((await res.json()) as LaunchTargetInfo[]);
+      })
+      .catch((err: Error) => {
+        if (!abort.signal.aborted) setError(`Can't read the targets: ${err.message}`);
+      });
+    return () => abort.abort();
+  }, []);
+
+  // A remembered target that isn't offered here (no laptop configured) falls back to the first.
+  const target =
+    targets && !targets.some((t) => t.target === prefs.target)
+      ? (targets[0]?.target ?? prefs.target)
+      : prefs.target;
+
+  const body: LaunchBody = {
+    projectId,
+    issues,
+    skillId,
+    brief,
+    model: prefs.model,
+    mode: prefs.mode,
+    target,
+    perIssue,
+    present: prefs.present,
+  };
+  const blocker = launchBlocker(body);
+
+  const submit = async (e?: FormEvent) => {
+    e?.preventDefault();
+    if (blocker || sending) return;
+    setSending(true);
+    setError(null);
+    const at = performance.now();
+    try {
+      const res = await signalFetch(LAUNCH_PATH, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const answer = (await res.json()) as LaunchAnswer | { error: string };
+      if (!res.ok || 'error' in answer) {
+        setError('error' in answer ? answer.error : `signald answered ${res.status}`);
+        return;
+      }
+      setSent({ at, outcomes: answer.outcomes });
+      // Sessions are starting: the Issues tab's picks have been used.
+      if (answer.outcomes.some((o) => o.ok)) useSelectionStore.getState().clear(projectId);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const onKey = (e: KeyboardEvent) => {
+    // Keys pressed in the form are the form's: the Issues tab under it listens on window for
+    // j, k and x, and the shell for Esc, which would close Issue focus or the project.
+    e.stopPropagation();
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      onClose();
+    } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !sent) {
+      e.preventDefault();
+      void submit();
+    }
+  };
+  const backdrop = (e: MouseEvent) => {
+    if (e.target === e.currentTarget) onClose();
+  };
+
+  const count = preview.length;
+  const title = sent
+    ? count === 1
+      ? 'Sent'
+      : `Sent ${count}`
+    : skill
+      ? skillLabel(skill)
+      : count > 1
+        ? `Send ${count} agents`
+        : 'Send an agent';
+
+  return (
+    <div
+      className="act-launch"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="act-launch-title"
+      tabIndex={-1}
+      ref={dialog}
+      onKeyDown={onKey}
+      onClick={backdrop}
+    >
+      <Pane title="Launch" meta={`from ${FROM[request.from]}`} className="act-launch-pane">
+        <div className="act-launch-head">
+          <h2 id="act-launch-title" className="act-launch-title">
+            {title}
+          </h2>
+          <Button variant="ghost" onClick={onClose}>
+            close · esc
+          </Button>
+        </div>
+
+        {sent ? (
+          <Sent sent={sent} onClose={onClose} />
+        ) : (
+          <form className="lf" onSubmit={(e) => void submit(e)}>
+            {!request.projectId && (
+              <Field label="project">
+                <select
+                  className="lf-input"
+                  value={projectId}
+                  onChange={(e) => setProjectId(e.target.value)}
+                >
+                  <option value="">pick one…</option>
+                  {Object.values(projects)
+                    .filter((p) => !p.hidden)
+                    .sort((a, b) => a.name.localeCompare(b.name))
+                    .map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                </select>
+              </Field>
+            )}
+
+            <Field label="issues">
+              <IssuePicker
+                issues={issues}
+                titles={(n) => issueState[`${projectId}#${n}`]?.title}
+                onChange={setIssues}
+              />
+            </Field>
+
+            <Field label="skill">
+              <select
+                className="lf-input"
+                value={skillId ?? ''}
+                onChange={(e) => setSkillId(e.target.value || null)}
+              >
+                <option value="">none · a plain session</option>
+                {skill && !offered.includes(skill) && (
+                  <option value={skill.id}>{skillCommand(skill)}</option>
+                )}
+                {offered.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {skillCommand(s)} · {skillOrigin(s)}
+                  </option>
+                ))}
+              </select>
+              {skill && <SkillPeek skill={skill} />}
+            </Field>
+
+            <Field label="brief">
+              <textarea
+                className="lf-input lf-brief"
+                rows={3}
+                value={brief}
+                placeholder={
+                  issues.length > 0 ? 'optional: anything the issue doesn’t say' : 'what to do'
+                }
+                onChange={(e) => setBrief(e.target.value)}
+              />
+            </Field>
+
+            <Field label="model">
+              <Segmented
+                name="model"
+                value={prefs.model}
+                options={LAUNCH_MODELS}
+                onChange={(model) => prefs.set({ model })}
+              />
+            </Field>
+
+            <Field label="mode" hint={MODE_HINT[prefs.mode]}>
+              <Segmented
+                name="mode"
+                value={prefs.mode}
+                options={LAUNCH_MODES}
+                onChange={(mode) => prefs.set({ mode })}
+              />
+            </Field>
+
+            <Field label="where">
+              {targets ? (
+                <div className="lf-targets" role="radiogroup" aria-label="where">
+                  {targets.map((t) => (
+                    <label key={t.target} className="lf-target" data-on={t.target === target}>
+                      <input
+                        type="radio"
+                        name="target"
+                        value={t.target}
+                        checked={t.target === target}
+                        onChange={() => prefs.set({ target: t.target })}
+                      />
+                      <span className="lf-target-label">{t.label}</span>
+                      <span className="lf-target-note">{t.note}</span>
+                    </label>
+                  ))}
+                </div>
+              ) : (
+                <span className="label">reading…</span>
+              )}
+            </Field>
+
+            <div className="lf-toggles">
+              {issues.length > 1 && (
+                <Toggle on={perIssue} onChange={setPerIssue}>
+                  one session per issue
+                </Toggle>
+              )}
+              <Toggle on={prefs.present} onChange={(present) => prefs.set({ present })}>
+                Vault note + presentation
+              </Toggle>
+            </div>
+
+            {preview.length > 0 && (
+              <ol className="lf-preview" aria-label="what will start">
+                {preview.map((p) => (
+                  <li key={p.key} className="lf-trace">
+                    <span className="lf-trace-name">{p.name}</span>
+                    <span className="lf-trace-line" aria-hidden="true" />
+                    <span className="lf-trace-where">
+                      {prefs.model} · {target}
+                    </span>
+                  </li>
+                ))}
+              </ol>
+            )}
+
+            {error && (
+              <pre className="lf-error" role="alert">
+                {error}
+              </pre>
+            )}
+
+            <div className="lf-foot">
+              <span className="label">{blocker ?? 'ctrl enter'}</span>
+              <Button type="submit" disabled={!!blocker || sending || !targets}>
+                {sending ? 'starting…' : count > 1 ? `Launch ${count}` : 'Launch'}
+              </Button>
+            </div>
+          </form>
+        )}
+      </Pane>
+    </div>
+  );
+}
+
+// --- After Launch: each session, followed until it's on the Board ---------------------------
+
+function Sent({
+  sent,
+  onClose,
+}: {
+  sent: { at: number; outcomes: LaunchOutcome[] };
+  onClose: () => void;
+}) {
+  const runs = useSignal((s) => s.state.runs);
+  const sessions = useSignal((s) => s.state.sessions);
+  // When each session first showed up in the state, for "on the Board in 1.4 s". Marked as the
+  // patch lands (the store's subscribers run before React renders), not when it's painted.
+  const [seen] = useState(() => new Map<string, number>());
+  useEffect(() => {
+    const mark = (ids: string[]) => {
+      const now = performance.now();
+      for (const id of ids) if (!seen.has(id)) seen.set(id, now);
+    };
+    mark(Object.keys(useSignal.getState().state.sessions));
+    return useSignal.subscribe((s) => mark(Object.keys(s.state.sessions)));
+  }, [seen]);
+
+  const stages = sent.outcomes.map((o) => stageOf(o, runs[o.run.id], { sessions }, seen, sent.at));
+  const settled = stages.every((s) => s.stage === 'board' || s.stage === 'cloud');
+  const refused = stages.filter((s) => s.stage === 'refused').length;
+  const note = settled
+    ? 'all on the Board · closing'
+    : refused === stages.length
+      ? 'nothing started'
+      : refused > 0
+        ? `${refused} refused · following the rest to the Board`
+        : 'following each session to the Board';
+
+  // Everything reached the Board (or the cloud): leave it on screen a beat, then close.
+  useEffect(() => {
+    if (!settled) return;
+    const t = setTimeout(onClose, 2400);
+    return () => clearTimeout(t);
+  }, [settled, onClose]);
+
+  return (
+    <div className="lf">
+      <ol className="lf-preview" aria-live="polite">
+        {sent.outcomes.map((o, i) => (
+          <SentRow key={o.run.id} outcome={o} stage={stages[i]!} />
+        ))}
+      </ol>
+      <div className="lf-foot">
+        <span className="label">{note}</span>
+        <Button variant="ghost" onClick={onClose}>
+          done
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function SentRow({ outcome, stage }: { outcome: LaunchOutcome; stage: Stage }) {
+  return (
+    <li className="lf-trace" data-stage={stage.stage}>
+      <span className="lf-trace-name">{outcome.name}</span>
+      <span className="lf-trace-line" aria-hidden="true" />
+      <span className="lf-trace-where">{stageText(stage)}</span>
+      {stage.stage === 'refused' && (
+        <div className="lf-refusal">
+          <pre className="lf-error">{stage.error}</pre>
+          {trustHint(stage.error) && (
+            <p className="label">
+              Signal won&apos;t get round trust: open a terminal in that folder and run{' '}
+              <code className="act-cmd">claude</code> once.
+            </p>
+          )}
+        </div>
+      )}
+    </li>
+  );
+}
+
+function stageText(stage: Stage) {
+  switch (stage.stage) {
+    case 'refused':
+      return '✗ refused';
+    case 'starting':
+      return '… starting';
+    case 'linked':
+      return `◇ ${stage.sessionId.slice(0, 8)}`;
+    case 'board':
+      return `● on the Board${stage.ms !== null ? ` in ${(stage.ms / 1000).toFixed(1)} s` : ''}`;
+    case 'cloud':
+      return stage.url ? (
+        <a href={stage.url} target="_blank" rel="noreferrer">
+          ◇ open on claude.ai
+        </a>
+      ) : (
+        '◇ cloud'
+      );
+    case 'ended':
+      return `○ ${stage.status}`;
+  }
+}
+
+// --- Parts -----------------------------------------------------------------------------------
+
+function Field({
+  label,
+  hint,
+  children,
+}: {
+  label: string;
+  hint?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="lf-field">
+      <span className="lf-label label">{label}</span>
+      <div className="lf-control">
+        {children}
+        {hint && <span className="lf-hint">{hint}</span>}
+      </div>
+    </div>
+  );
+}
+
+function Segmented<T extends string>({
+  name,
+  value,
+  options,
+  onChange,
+}: {
+  name: string;
+  value: T;
+  options: readonly T[];
+  onChange: (value: T) => void;
+}) {
+  return (
+    <div className="lf-seg" role="radiogroup" aria-label={name}>
+      {options.map((o) => (
+        <label key={o} className="lf-seg-opt" data-on={o === value}>
+          <input
+            type="radio"
+            name={name}
+            value={o}
+            checked={o === value}
+            onChange={() => onChange(o)}
+          />
+          {o}
+        </label>
+      ))}
+    </div>
+  );
+}
+
+function Toggle({
+  on,
+  onChange,
+  children,
+}: {
+  on: boolean;
+  onChange: (on: boolean) => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <label className="lf-toggle" data-on={on}>
+      <input type="checkbox" checked={on} onChange={(e) => onChange(e.target.checked)} />
+      <span className="lf-toggle-mark" aria-hidden="true" />
+      {children}
+    </label>
+  );
+}
+
+function IssuePicker({
+  issues,
+  titles,
+  onChange,
+}: {
+  issues: number[];
+  titles: (n: number) => string | undefined;
+  onChange: (issues: number[]) => void;
+}) {
+  const [text, setText] = useState('');
+  const add = () => {
+    const more = parseIssueList(text);
+    if (more.length > 0) onChange([...new Set([...issues, ...more])]);
+    setText('');
+  };
+  return (
+    <div className="lf-issues">
+      {issues.map((n) => (
+        <button
+          key={n}
+          type="button"
+          className="lf-issue"
+          title={titles(n)}
+          aria-label={`Remove #${n}`}
+          onClick={() => onChange(issues.filter((x) => x !== n))}
+        >
+          #{n}
+          {titles(n) && <span className="lf-issue-title">{titles(n)}</span>}
+          <span aria-hidden="true">×</span>
+        </button>
+      ))}
+      <input
+        className="lf-input lf-issue-add"
+        value={text}
+        placeholder={issues.length ? 'add #' : '#557, #558'}
+        aria-label="Add issues by number"
+        onChange={(e) => setText(e.target.value)}
+        onBlur={add}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey) {
+            e.preventDefault();
+            add();
+          }
+        }}
+      />
+    </div>
+  );
+}
+
+type DocState =
+  { status: 'loading' } | { status: 'ok'; body: string } | { status: 'error'; error: string };
+
+/** The skill's SKILL.md, read from signald on open (bodies don't ride the snapshot). */
+function SkillPeek({ skill }: { skill: Skill }) {
+  const [doc, setDoc] = useState<{ id: string; state: DocState } | null>(null);
+  useEffect(() => {
+    const abort = new AbortController();
+    const settle = (state: DocState) => setDoc({ id: skill.id, state });
+    signalFetch(skillDocPath(skill.id), { signal: abort.signal })
+      .then(async (res) => {
+        if (res.ok) settle({ status: 'ok', body: ((await res.json()) as SkillDoc).body });
+        else settle({ status: 'error', error: `signald answered ${res.status}` });
+      })
+      .catch((err: Error) => {
+        if (!abort.signal.aborted) settle({ status: 'error', error: err.message });
+      });
+    return () => abort.abort();
+  }, [skill.id]);
+  const state: DocState = doc?.id === skill.id ? doc.state : { status: 'loading' };
+
+  return (
+    <details className="act-peek">
+      <summary>
+        <span className="label">SKILL.md</span> {skillGist(skill, 400)}
+        {skill.dashboard?.result === 'json' && ' · its JSON result becomes a panel with #26'}
+      </summary>
+      {state.status === 'ok' ? (
+        <div className="act-peek-body">
+          <Markdown source={state.body} />
+        </div>
+      ) : (
+        <p className="label">{state.status === 'loading' ? 'reading…' : state.error}</p>
+      )}
+    </details>
+  );
+}

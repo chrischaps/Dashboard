@@ -1,8 +1,9 @@
 import type { ComponentType } from 'react';
 import type { Run, Session, Skill, Snapshot } from '@signal/shared';
-import { LaunchPlaceholder } from './placeholders';
 import { JsonPanel } from './JsonPanel';
 import { useLaunchStore } from './launch';
+import { LaunchForm } from './launch/LaunchForm';
+import { launchCommands } from './launch/commands';
 import { sessionCommands } from './sessions/commands';
 import { SessionActions } from './sessions/SessionActions';
 import { skillCommands } from './skills/commands';
@@ -57,7 +58,8 @@ export const COMMAND_SOURCES: CommandSource[] = [
   skillCommands,
   /** #25: going places (the Field, projects, tabs, issues) and each Issue focus action. */
   goCommands,
-  // #22 adds: launchCommands (launch an agent on an issue, on the selection)
+  /** #22: send an agent; launch the Issues tab's picks. */
+  launchCommands,
   /** #23: Attach, Open in desktop, Stop and Remove for each background session here. */
   sessionCommands,
   /** #26: "run <skill>" for each docked skill with a JSON result, and its last result. */
@@ -85,7 +87,8 @@ export function LaunchSlot() {
   const request = useLaunchStore((s) => s.request);
   const close = useLaunchStore((s) => s.close);
   if (!request) return null;
-  return <LaunchPlaceholder request={request} onClose={close} />;
+  // Keyed by the request, so opening it again starts a fresh form.
+  return <LaunchForm key={JSON.stringify(request)} request={request} onClose={close} />;
 }
 
 // --- Session actions: the end of each Sessions tab row (#23) ------------------------------

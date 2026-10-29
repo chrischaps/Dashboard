@@ -1,5 +1,5 @@
 import type { IssueDetail } from '@signal/shared';
-import { LAUNCH_LIVE, openLaunch } from '../../../actions/launch';
+import { openLaunch } from '../../../actions/launch';
 
 /** The issue an action acts on: its project and number, and the detail once it's fetched. */
 export interface IssueTarget {
@@ -21,8 +21,8 @@ export interface IssueAction {
 }
 
 /**
- * The seams M4 fills. `send-agent` opens the launch slot with this issue picked (#24 wired it
- * to `openLaunch`; #22 puts its form in the slot and `LAUNCH_LIVE` drops the pending note).
+ * The seams M4 fills. `send-agent` opens the launch form with this issue picked (#24 wired it
+ * to `openLaunch`, #22 filled the form).
  * The decision-memo skill sets `run` on `memo`. Open in GitHub isn't here: it's a plain link
  * and works now.
  */
@@ -32,7 +32,7 @@ export const ISSUE_ACTIONS: IssueAction[] = [
     label: 'Send an agent',
     run: ({ projectId, issue }) =>
       openLaunch({ projectId, issues: [issue], skillId: null, from: 'focus' }),
-    pending: LAUNCH_LIVE ? '' : 'Launching agents arrives with #22 (M4)',
+    pending: '',
   },
   {
     key: 'memo',

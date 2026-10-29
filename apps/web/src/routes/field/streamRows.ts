@@ -9,7 +9,7 @@ export interface StreamRow {
   /** The event id, so rows and pulses can tell what's new. */
   id: number;
   at: string;
-  kind: 'claim' | 'release' | 'session' | 'ended' | 'note' | 'ci';
+  kind: 'claim' | 'release' | 'session' | 'ended' | 'note' | 'ci' | 'run';
   projectId: string | null;
   ref: string;
   glyph: string;
@@ -24,6 +24,8 @@ const KINDS: Record<string, StreamRow['kind']> = {
   'session.ended': 'ended',
   'note.added': 'note',
   'ci.runs': 'ci',
+  // M4 (#22): a launch, a skill run or an action, each time it moves.
+  'run.updated': 'run',
 };
 
 /** How many rows the Stream keeps; the window behind it (`STREAM_WINDOW`) is wider. */
@@ -46,6 +48,8 @@ export function streamRows(entries: readonly StreamEntry[], limit = STREAM_ROWS)
     const e = entries[i]!;
     const kind = KINDS[e.kind];
     if (!kind) continue;
+    // A run is queued for a moment before it starts or fails; that's the row worth a line.
+    if (kind === 'run' && e.summary.endsWith(' · queued')) continue;
     const thread = `${threadOf(kind)}:${kind === 'ci' ? e.projectId : e.ref}`;
     const before = last.get(thread);
     last.set(thread, e.summary);
@@ -103,6 +107,15 @@ function look(
       if (result === 'success') return { glyph: '✓', tone: 'live', text };
       if (result === 'failure' || result === 'timed_out')
         return { glyph: '✗', tone: 'attention', text };
+      return { glyph: '…', tone: 'muted', text };
+    }
+    case 'run': {
+      // signald's summary is `<kind> <#N or skill> · <status>` (describe.ts).
+      const status = /· (\w+)$/.exec(e.summary)?.[1];
+      const text = e.summary.replace(/^agent /, 'launch ');
+      if (status === 'running') return { glyph: '●', tone: 'live', text };
+      if (status === 'failed') return { glyph: '✗', tone: 'attention', text };
+      if (status === 'done') return { glyph: '✓', tone: 'muted', text };
       return { glyph: '…', tone: 'muted', text };
     }
   }
