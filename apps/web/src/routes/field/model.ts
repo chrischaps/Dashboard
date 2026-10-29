@@ -1,5 +1,6 @@
 import type { CiRun, Snapshot } from '@signal/shared';
 import { depthForDays, sizeForOpen, type PaneDepth, type PaneSize } from '../../ui/encodings';
+import { readyByProject } from './pulls';
 
 /** Each size's box in px. Keep in step with `.pane[data-size]` in ui/Pane.css. */
 export const PANE_PX: Record<PaneSize, { w: number; h: number }> = {
@@ -19,6 +20,8 @@ export interface FieldProject {
   open: number;
   /** Open issues labelled `needs-decision`. */
   needs: number;
+  /** Open PRs ready for review (#78): its pane's badge. */
+  review: number;
   branch: string | null;
   ci: CiRun | null;
   weekly: number[];
@@ -48,6 +51,7 @@ export function fieldProjects(state: Snapshot, now = Date.now()): FieldProject[]
     if (issue.labels.includes('needs-decision'))
       needs.set(issue.projectId, (needs.get(issue.projectId) ?? 0) + 1);
   }
+  const review = readyByProject(state);
   const touched = new Map<string, string>();
   const bump = (id: string | null, at: string) => {
     if (id) touched.set(id, latest(touched.get(id), at)!);
@@ -72,6 +76,7 @@ export function fieldProjects(state: Snapshot, now = Date.now()): FieldProject[]
         href: webUrl(p.remote),
         open: n,
         needs: needs.get(p.id) ?? 0,
+        review: review.get(p.id) ?? 0,
         branch: git?.branch ?? null,
         ci: state.ci[p.id]?.[0] ?? null,
         weekly: git?.weekly ?? [],

@@ -3,15 +3,18 @@ import { Link } from 'react-router';
 import { useSignal } from '../../../store/signal';
 import { Pane } from '../../../ui/Pane';
 import { waited } from '../../field/needs';
+import { prFocusPath } from '../../field/pr-focus';
+import { blocker, checksLabel, mergeLabel, sizeLabel, type PullStatus } from '../../field/pulls';
 import { projectPath } from '../route';
 import { board, type WorkingCard } from './lanes';
 import './Board.css';
 
-type Tone = 'live' | 'idle' | 'signal' | 'landed' | 'attention';
+type Tone = 'live' | 'idle' | 'signal' | 'review' | 'landed' | 'attention';
 
 /**
- * The Board tab (#14): five lanes side by side, Working · Idle · Claimed · Landed today · Decide.
- * Every card that names an issue opens Issue focus over the Board.
+ * The Board tab (#14): six lanes side by side, Working · Idle · Claimed · Review · Landed
+ * today · Decide. Every card that names an issue opens Issue focus over the Board; a Review
+ * card opens PR focus (#79, `?pr=N`).
  */
 export function Board({ projectId }: { projectId: string }) {
   const state = useSignal((s) => s.state);
@@ -53,6 +56,9 @@ export function Board({ projectId }: { projectId: string }) {
       flagged={unclaimed}
     />
   );
+  const prFocus = (n: number) => prFocusPath(projectId, n);
+  const ready = lanes.review.filter((c) => c.status === 'ready').length;
+  const fix = lanes.review.filter((c) => c.status === 'fix').length;
 
   return (
     <div className="board">
@@ -109,22 +115,74 @@ export function Board({ projectId }: { projectId: string }) {
       </Lane>
 
       <Lane
+        title="review"
+        tone="review"
+        count={lanes.review.length}
+        meta={
+          lanes.review.length
+            ? [`${ready} ready`, fix ? `${fix} need a fix` : null].filter(Boolean).join(' · ')
+            : 'open PRs'
+        }
+        empty="no open PRs"
+      >
+        {lanes.review.map(({ pr, status, issue, session }) => {
+          const checks = checksLabel(pr);
+          const merge = mergeLabel(pr);
+          const why = blocker(pr);
+          return (
+            <Card
+              key={pr.n}
+              tone="review"
+              status={status}
+              n={pr.n}
+              to={prFocus(pr.n)}
+              title={pr.title}
+              note={
+                <>
+                  <span className="board-pr-status" data-status={status}>
+                    {STATUS_GLYPH[status]} {why ?? 'ready'}
+                  </span>
+                  {pr.issueN != null && (
+                    <span className="board-pr-issue">
+                      {' '}
+                      · #{pr.issueN}
+                      {issue?.state === 'closed' ? ' closed' : ''}
+                    </span>
+                  )}
+                  {session && <span className="board-here"> · ● {session.status}</span>}
+                </>
+              }
+              facts={
+                <>
+                  <span data-tone={checks.tone}>{checks.text}</span>
+                  <span data-tone={merge.tone}>{merge.text}</span>
+                  <span>{sizeLabel(pr)}</span>
+                </>
+              }
+              hint={`${pr.headRef} → ${pr.baseRef}`}
+            />
+          );
+        })}
+      </Lane>
+
+      <Lane
         title="landed today"
         tone="landed"
         count={lanes.landed.length}
-        meta={lingering ? `${lingering} still open` : 'closed since midnight'}
-        empty="nothing closed yet today"
+        meta={lingering ? `${lingering} still open` : 'closed or merged since midnight'}
+        empty="nothing landed yet today"
       >
-        {lanes.landed.map(({ issue, closedAt, earlier, lingering }) => (
+        {lanes.landed.map(({ issue, pr, closedAt, earlier, lingering }) => (
           <Card
-            key={issue.n}
+            key={issue ? `i${issue.n}` : `p${pr!.n}`}
             tone="landed"
-            n={issue.n}
-            to={focus(issue.n)}
-            title={issue.title}
+            n={issue?.n ?? pr!.n}
+            to={issue ? focus(issue.n) : prFocus(pr!.n)}
+            title={issue?.title ?? pr!.title}
             note={
               <>
                 ✓ {earlier ? day(closedAt) : clock(closedAt)}
+                {pr && (issue ? ` · ⤵ PR #${pr.n} merged` : ' · ⤵ PR merged')}
                 {lingering.length > 0 && (
                   <span className="board-lingering">
                     {' '}
@@ -203,18 +261,24 @@ function Lane({
 
 function Card({
   tone,
+  status,
   n,
   to,
   title,
   note,
+  facts,
   hint,
   flagged,
 }: {
   tone: Tone;
+  /** A Review card's state, which colours its edge. */
+  status?: PullStatus;
   n: number | null;
   to?: string;
   title: string;
   note: ReactNode;
+  /** A second, smaller line: a PR's checks, mergeability and size. */
+  facts?: ReactNode;
   hint?: string;
   flagged?: boolean;
 }) {
@@ -225,10 +289,17 @@ function Card({
         <span className="board-card-title">{title}</span>
       </span>
       <span className="board-card-note">{note}</span>
+      {facts && <span className="board-card-facts">{facts}</span>}
     </>
   );
   return (
-    <li className="board-card" data-tone={tone} data-flagged={flagged || undefined} title={hint}>
+    <li
+      className="board-card"
+      data-tone={tone}
+      data-status={status}
+      data-flagged={flagged || undefined}
+      title={hint}
+    >
       {to ? (
         <Link className="board-card-body" to={to} replace>
           {body}
@@ -239,6 +310,13 @@ function Card({
     </li>
   );
 }
+
+const STATUS_GLYPH: Record<PullStatus, string> = {
+  ready: '◆',
+  fix: '✗',
+  running: '◌',
+  draft: '○',
+};
 
 const glyph = (status: string) => (status === 'working' ? '●' : status === 'waiting' ? '◆' : '○');
 

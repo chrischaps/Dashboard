@@ -8,6 +8,7 @@ import { sessionCommands } from './sessions/commands';
 import { SessionActions } from './sessions/SessionActions';
 import { skillCommands } from './skills/commands';
 import { goCommands } from '../command/goCommands';
+import { reviewCommands } from '../command/reviewCommands';
 import { skillRunCommands } from './runs/commands';
 import { HaikuPanel } from './runs/HaikuPanel';
 import { SweepPanel } from './runs/sweep/SweepPanel';
@@ -65,6 +66,8 @@ export const COMMAND_SOURCES: CommandSource[] = [
   sessionCommands,
   /** #26: "run <skill>" for each docked skill with a JSON result, and its last result. */
   skillRunCommands,
+  /** #78: "review #N" (PR focus) for each open PR, "open PRs" for each project with any. */
+  reviewCommands,
 ];
 
 /** Every command for this context, in COMMAND_SOURCES order. The bar (#25) ranks them. */
