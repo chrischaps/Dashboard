@@ -1,0 +1,517 @@
+/* --- Sweep: what the clutter costs, drawn (#28, the D-Sweep mock-up) -------------------- */
+
+/* A Sweep run needs the room the mock-up has; the overlay is narrower for other skills. */
+.act-launch > .pane.run-pane:has(.sweep) {
+  width: min(1240px, 100%);
+}
+
+.sweep {
+  --safe: var(--live);
+  --review: var(--attention);
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+
+.sweep-meta {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.sweep-top {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+
+.sweep-card {
+  position: relative;
+  display: grid;
+  align-content: start;
+  gap: 10px;
+  min-width: 0;
+  padding: 14px 16px;
+  background: var(--glass);
+  border: 1px solid var(--edge-faint);
+}
+
+.sweep-card p {
+  margin: 0;
+}
+
+.sweep-disk {
+  flex: 999 1 560px;
+}
+.sweep-ram {
+  flex: 1 1 300px;
+}
+
+.sweep-card-title {
+  font-family: var(--face-display);
+  font-weight: 600;
+  font-size: var(--fs-title);
+  letter-spacing: var(--track-title);
+  text-transform: uppercase;
+  color: var(--ice);
+}
+
+/* The headline numbers. */
+.sweep-stats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px 28px;
+}
+
+.sweep-stat {
+  display: grid;
+  gap: 4px;
+}
+
+.sweep-num {
+  font-family: var(--face-display);
+  font-weight: 300;
+  font-size: 28px;
+  line-height: 1;
+  color: var(--bright);
+  font-variant-numeric: tabular-nums;
+}
+.sweep-num small {
+  font-size: 13px;
+}
+.sweep-stat[data-big] .sweep-num {
+  font-size: 44px;
+}
+.sweep-stat[data-big] .sweep-num small {
+  font-size: 18px;
+}
+.sweep-stat[data-tone='live'] .sweep-num {
+  color: var(--live);
+}
+.sweep-stat[data-tone='attention'] .sweep-num {
+  color: var(--attention-ink);
+}
+.sweep-after {
+  font-weight: 400;
+  color: var(--live);
+}
+
+/* The drive, as one bar: used · ticked · review · free. */
+.sweep-drive {
+  display: flex;
+  height: 16px;
+  border: 1px solid var(--edge);
+}
+
+.sweep-drive i {
+  min-width: 0;
+  transition: flex-grow var(--t-settle) var(--ease);
+}
+.sweep-drive [data-seg='used'] {
+  background: rgb(92 225 255 / 0.25);
+}
+.sweep-drive [data-seg='ticked'] {
+  background: var(--safe);
+  box-shadow: 0 0 14px rgb(182 255 92 / 0.45);
+}
+.sweep-drive [data-seg='review'] {
+  background: var(--review);
+}
+
+.sweep-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+}
+.sweep-legend span::before {
+  content: '▮ ';
+}
+.sweep-legend span:last-child:not([data-seg], [data-state])::before {
+  content: '';
+}
+.sweep-legend [data-seg='ticked'],
+.sweep-legend [data-state='working'] {
+  color: var(--live);
+}
+.sweep-legend [data-seg='review'],
+.sweep-legend [data-state='closed'] {
+  color: var(--attention-ink);
+}
+.sweep-legend [data-seg='free']::before,
+.sweep-legend [data-state='closed']::before {
+  content: '▯ ';
+}
+
+/* Reclaimable bytes by kind: each group as wide as its bytes, each item a strip in it. */
+.sweep-kinds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  min-height: 180px;
+}
+
+.sweep-kind {
+  flex-shrink: 1;
+  flex-basis: 200px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.sweep-kind-head {
+  font-size: var(--fs-small);
+  color: var(--text-soft);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sweep-kind-head b {
+  color: var(--ice);
+  font-weight: 500;
+}
+
+.sweep-strips {
+  flex: 1;
+  display: flex;
+  min-height: 150px;
+  border: 1px solid var(--edge-faint);
+}
+
+.sweep-strip {
+  position: relative;
+  flex-basis: 0;
+  min-width: 2px;
+  box-sizing: border-box;
+  overflow: hidden;
+  border-right: 1px solid var(--ground);
+  transform-origin: bottom;
+  animation: sweep-grow var(--t-settle) var(--ease) backwards;
+  transition:
+    background-color var(--t-hover) var(--ease),
+    opacity var(--t-hover) var(--ease);
+}
+
+/* Safe and ticked: solid lime. Safe but unticked: the lime let go. Review: amber hatching. */
+.sweep-strip[data-verdict='safe'] {
+  background-color: rgb(182 255 92 / 0.16);
+  box-shadow: inset 0 0 0 1px rgb(182 255 92 / 0.35);
+}
+.sweep-strip[data-verdict='safe'][data-ticked] {
+  background-color: var(--safe);
+}
+.sweep-strip[data-verdict='review'] {
+  background: repeating-linear-gradient(
+    135deg,
+    rgb(255 159 67 / 0.4) 0 4px,
+    rgb(255 159 67 / 0.14) 4px 8px
+  );
+}
+.sweep-strip[data-hot] {
+  outline: 2px solid var(--ice);
+  outline-offset: -2px;
+  z-index: 1;
+}
+
+.sweep-strip span {
+  position: absolute;
+  left: 4px;
+  bottom: 6px;
+  font-size: 10px;
+  font-style: normal;
+  white-space: nowrap;
+  color: var(--text);
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+}
+.sweep-strip[data-ticked] span {
+  color: var(--on-accent);
+}
+
+@keyframes sweep-grow {
+  from {
+    transform: scaleY(0);
+    opacity: 0;
+  }
+}
+
+/* RAM, one bar per session. */
+.sweep-bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  height: 120px;
+  padding-bottom: 1px;
+  border-bottom: 1px solid var(--edge-faint);
+}
+
+.sweep-bars i {
+  flex: 1 1 0;
+  min-width: 3px;
+  min-height: 2px;
+  box-sizing: border-box;
+  transform-origin: bottom;
+  animation: sweep-grow var(--t-settle) var(--ease) backwards;
+}
+.sweep-bars [data-state='working'] {
+  background: var(--live);
+}
+.sweep-bars [data-state='closed'] {
+  border: 1px solid var(--attention);
+  background: rgb(255 159 67 / 0.18);
+}
+.sweep-bars [data-state='closed'][data-ticked] {
+  background: rgb(255 159 67 / 0.6);
+}
+.sweep-bars [data-state='idle'] {
+  background: rgb(92 225 255 / 0.35);
+}
+.sweep-bars [data-hot] {
+  outline: 2px solid var(--ice);
+}
+
+.sweep-note {
+  font-size: var(--fs-small);
+  line-height: 1.5;
+  color: var(--text-soft);
+}
+.sweep-note code {
+  color: var(--ice);
+}
+
+/* The plan. */
+.sweep-plan-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+}
+.sweep-grow {
+  flex: 1;
+}
+
+.sweep-v[data-verdict='safe'] {
+  color: var(--live);
+}
+.sweep-v[data-verdict='review'] {
+  color: var(--attention-ink);
+}
+
+.sweep-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.sweep-filter {
+  font: inherit;
+  font-size: var(--fs-label);
+  letter-spacing: 0.04em;
+  min-height: 32px;
+  padding: 4px 10px;
+  color: var(--text-soft);
+  background: none;
+  border: 1px solid var(--edge-faint);
+  cursor: pointer;
+}
+.sweep-filter:hover {
+  border-color: var(--edge);
+}
+.sweep-filter[aria-pressed='true'] {
+  color: var(--ice);
+  border-color: var(--edge-lit);
+  background: rgb(92 225 255 / 0.12);
+}
+.sweep-filter:focus-visible,
+.sweep-verdict:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.sweep-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sweep-row {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1.3fr) 76px minmax(0, 2fr) 128px;
+  gap: 10px;
+  align-items: center;
+  padding: 7px 4px;
+  font-size: 12.5px;
+}
+
+.sweep-row-head {
+  padding-top: 0;
+  padding-bottom: 4px;
+}
+
+.sweep-item {
+  border-top: 1px solid var(--edge-faint);
+  transition: background-color var(--t-hover) var(--ease);
+}
+.sweep-item[data-hot] {
+  background: rgb(92 225 255 / 0.06);
+}
+.sweep-item[data-verdict='keep'] .sweep-row {
+  opacity: 0.55;
+}
+
+.sweep-row input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--live);
+}
+.sweep-item[data-verdict='review'] input {
+  outline: 1px solid var(--attention);
+  outline-offset: 1px;
+}
+
+.sweep-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+.sweep-name small {
+  font-size: var(--fs-label);
+  color: var(--muted);
+}
+
+.sweep-size {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-soft);
+}
+.sweep-size[data-ram] {
+  color: var(--muted);
+}
+
+.sweep-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 4px;
+  min-width: 0;
+}
+
+.sweep-chip {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  white-space: nowrap;
+  color: var(--text-soft);
+  border: 1px solid var(--edge-faint);
+}
+.sweep-chip[data-tone='ok'] {
+  color: var(--live);
+  border-color: rgb(182 255 92 / 0.45);
+}
+.sweep-chip[data-tone='warn'] {
+  color: var(--attention-ink);
+  border-color: var(--attention-edge);
+}
+
+.sweep-verdict {
+  font: inherit;
+  font-size: var(--fs-small);
+  text-align: left;
+  padding: 4px 0;
+  color: var(--muted);
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+.sweep-verdict[data-verdict='safe'] {
+  color: var(--live);
+}
+.sweep-verdict[data-verdict='review'] {
+  color: var(--attention-ink);
+}
+.sweep-verdict span {
+  color: var(--muted);
+}
+
+.sweep-why {
+  display: grid;
+  gap: 6px;
+  padding: 2px 4px 12px 38px;
+  font-size: var(--fs-small);
+  color: var(--text-soft);
+  animation: act-fade var(--t-hover) var(--ease);
+}
+.sweep-why p {
+  margin: 0;
+}
+.sweep-why code {
+  /* A command is copied as written: the label's uppercase would change its paths. */
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--ice);
+  overflow-wrap: anywhere;
+}
+
+.sweep-dirty {
+  margin: 0;
+  padding: 8px 10px;
+  font-size: var(--fs-label);
+  color: var(--attention-ink);
+  background: rgb(255 159 67 / 0.06);
+  border-left: 2px solid var(--attention);
+  white-space: pre-wrap;
+}
+
+.sweep-empty {
+  padding: 14px 4px;
+}
+
+.sweep-go {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+}
+
+.sweep-warnings {
+  margin: 0;
+  padding: 8px 12px;
+  list-style: none;
+  font-size: var(--fs-small);
+  color: var(--attention-ink);
+  border-left: 2px solid var(--attention);
+}
+
+/* A phone: the name gets the row; its size, then its evidence, go under it. */
+@media (max-width: 760px) {
+  .sweep-row {
+    grid-template-columns: 24px minmax(0, 1fr) auto;
+    grid-template-areas:
+      'box name verdict'
+      '. size size'
+      '. chips chips';
+    row-gap: 4px;
+  }
+  .sweep-row > input {
+    grid-area: box;
+  }
+  .sweep-name {
+    grid-area: name;
+  }
+  .sweep-verdict {
+    grid-area: verdict;
+  }
+  .sweep-size {
+    grid-area: size;
+    text-align: left;
+  }
+  .sweep-chips {
+    grid-area: chips;
+  }
+  .sweep-row-head {
+    display: none;
+  }
+  .sweep-why {
+    padding-left: 4px;
+  }
+}
