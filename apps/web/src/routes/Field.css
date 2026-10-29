@@ -180,7 +180,8 @@
   overflow: hidden;
 }
 
-.pane[data-size='s'] .field-subject {
+/* The traces slot says how many lines of room are left for it (#130). */
+.field-subject[data-lines='1'] {
   -webkit-line-clamp: 1;
   line-clamp: 1;
 }

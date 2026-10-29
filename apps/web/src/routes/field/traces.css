@@ -11,11 +11,24 @@
   flex-basis: 40px;
 }
 
+/* The count line stays one line at every size (#130): short words, gaps instead of dots. */
 .pane-traces-more {
+  display: flex;
+  gap: 10px;
+  overflow: hidden;
+  white-space: nowrap;
   font-size: var(--fs-label);
   letter-spacing: var(--track-label);
   text-transform: uppercase;
   color: var(--muted);
+}
+
+.pane-count-live {
+  color: var(--live);
+}
+.pane-traces-more .claim-tick {
+  color: var(--signal);
+  letter-spacing: 0;
 }
 
 .claim-ticks {

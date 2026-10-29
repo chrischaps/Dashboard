@@ -218,6 +218,11 @@ button.pane:hover .pane-frame,
   line-height: 1.4;
 }
 
+/* A sized pane fits its content to its room (#130); clipping is only the backstop. */
+.pane:not([data-size='fill']) .pane-content {
+  overflow: hidden;
+}
+
 .pane-footer {
   display: flex;
   flex-wrap: wrap;
