@@ -13,6 +13,7 @@ import { needsYou, type Decision } from '../../field/needs';
  */
 export interface Board {
   working: WorkingCard[];
+  idle: WorkingCard[];
   claimed: ClaimCard[];
   landed: LandedCard[];
   decide: Decision[];
@@ -22,15 +23,18 @@ export interface WorkingCard {
   session: Session;
   /** The issue its name points at, when the snapshot has it. */
   issue: Issue | null;
+  /** On an open issue nobody has claimed: the claim rule was skipped. */
+  unclaimed: boolean;
 }
 
 export interface ClaimCard {
   issue: Issue;
-  /** The local session working the claim, if any. */
-  session: Session | null;
-  /** No session on this machine has it: another machine or the cloud holds the branch. */
-  elsewhere: boolean;
+  /** Held past the 24 hours a claim lasts (CLAUDE.md): another agent may `--steal` it. */
+  stale: boolean;
 }
+
+/** How long a claim lasts before it can be stolen. */
+export const CLAIM_TTL_MS = 24 * 3_600_000;
 
 export interface LandedCard {
   issue: Issue;
@@ -63,21 +67,30 @@ export function board(state: Snapshot, projectId: string, now = Date.now()): Boa
   const issueOf = (n: number | null) =>
     n == null ? null : (state.issues[issueKey(projectId, n)] ?? null);
 
-  const working = sessions
-    .map((session) => ({ session, issue: issueOf(session.issueN) }))
+  const cards = sessions
+    .map((session) => {
+      const issue = issueOf(session.issueN);
+      // Only an issue the snapshot knows is open can be called unclaimed; an unknown one isn't evidence.
+      const unclaimed = issue != null && issue.state === 'open' && issue.claimedBy == null;
+      return { session, issue, unclaimed };
+    })
     .sort(
       (a, b) =>
         STATUS_ORDER[a.session.status] - STATUS_ORDER[b.session.status] ||
         b.session.startedAt.localeCompare(a.session.startedAt) ||
         a.session.sessionId.localeCompare(b.session.sessionId),
     );
+  const working = cards.filter((c) => c.session.status !== 'idle');
+  const idle = cards.filter((c) => c.session.status === 'idle');
 
+  // A claim a live session here is on already shows on that session's card.
+  const onHand = new Set(sessions.map((s) => s.issueN));
   const claimed = issues
-    .filter((i) => i.claimedBy != null)
-    .map((issue) => {
-      const session = sessions.find((s) => s.issueN === issue.n) ?? null;
-      return { issue, session, elsewhere: session == null };
-    })
+    .filter((i) => i.claimedBy != null && !onHand.has(i.n))
+    .map((issue) => ({
+      issue,
+      stale: !!issue.claimedAt && now - Date.parse(issue.claimedAt) > CLAIM_TTL_MS,
+    }))
     .sort(
       (a, b) =>
         (b.issue.claimedAt ?? '').localeCompare(a.issue.claimedAt ?? '') || a.issue.n - b.issue.n,
@@ -95,5 +108,5 @@ export function board(state: Snapshot, projectId: string, now = Date.now()): Boa
   // The same selector as the Field's Needs you, so the two can never disagree.
   const decide = needsYou(state, now).filter((d) => d.issue.projectId === projectId);
 
-  return { working, claimed, landed, decide };
+  return { working, idle, claimed, landed, decide };
 }

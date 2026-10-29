@@ -4,13 +4,13 @@ import { useSignal } from '../../../store/signal';
 import { Pane } from '../../../ui/Pane';
 import { waited } from '../../field/needs';
 import { projectPath } from '../route';
-import { board } from './lanes';
+import { board, type WorkingCard } from './lanes';
 import './Board.css';
 
-type Tone = 'live' | 'signal' | 'landed' | 'attention';
+type Tone = 'live' | 'idle' | 'signal' | 'landed' | 'attention';
 
 /**
- * The Board tab (#14): four lanes side by side, Working · Claimed · Landed today · Decide.
+ * The Board tab (#14): five lanes side by side, Working · Idle · Claimed · Landed today · Decide.
  * Every card that names an issue opens Issue focus over the Board.
  */
 export function Board({ projectId }: { projectId: string }) {
@@ -25,8 +25,33 @@ export function Board({ projectId }: { projectId: string }) {
   }, []);
 
   const focus = (n: number) => projectPath(projectId, 'board', { issue: n });
-  const elsewhere = lanes.claimed.filter((c) => c.elsewhere).length;
-  const busy = lanes.working.filter((c) => c.session.status === 'working').length;
+  const waiting = lanes.working.filter((c) => c.session.status === 'waiting').length;
+  const stale = lanes.claimed.filter((c) => c.stale).length;
+
+  const sessionCard = ({ session, issue, unclaimed }: WorkingCard) => (
+    <Card
+      key={session.sessionId}
+      tone={session.status === 'idle' ? 'idle' : 'live'}
+      n={session.issueN}
+      to={session.issueN != null ? focus(session.issueN) : undefined}
+      title={issue?.title ?? session.name}
+      note={
+        <>
+          {glyph(session.status)} {session.status} · {session.kind}
+          {unclaimed && (
+            <span
+              className="board-unclaimed"
+              title={`No claim/issue-${session.issueN} branch on origin`}
+            >
+              {' '}
+              · ⚑ unclaimed
+            </span>
+          )}
+        </>
+      }
+      flagged={unclaimed}
+    />
+  );
 
   return (
     <div className="board">
@@ -34,30 +59,30 @@ export function Board({ projectId }: { projectId: string }) {
         title="working"
         tone="live"
         count={lanes.working.length}
-        meta={`${busy} working · ${lanes.working.length - busy} waiting or idle`}
-        empty="no sessions here"
+        meta={waiting ? `${waiting} waiting on you` : 'sessions in flight'}
+        empty="nothing in flight"
       >
-        {lanes.working.map(({ session, issue }) => (
-          <Card
-            key={session.sessionId}
-            tone="live"
-            n={session.issueN}
-            to={session.issueN != null ? focus(session.issueN) : undefined}
-            title={issue?.title ?? session.name}
-            note={`${glyph(session.status)} ${session.status} · ${session.kind}`}
-            quiet={session.status !== 'working'}
-          />
-        ))}
+        {lanes.working.map(sessionCard)}
+      </Lane>
+
+      <Lane
+        title="idle"
+        tone="idle"
+        count={lanes.idle.length}
+        meta="live, sitting still"
+        empty="no idle sessions"
+      >
+        {lanes.idle.map(sessionCard)}
       </Lane>
 
       <Lane
         title="claimed"
         tone="signal"
         count={lanes.claimed.length}
-        meta={elsewhere ? `${elsewhere} held elsewhere` : 'claim/* branches'}
-        empty="no claim branches"
+        meta={stale ? `${stale} past 24h` : 'no session here'}
+        empty="every claim has a session"
       >
-        {lanes.claimed.map(({ issue, session, elsewhere }) => (
+        {lanes.claimed.map(({ issue, stale }) => (
           <Card
             key={issue.n}
             tone="signal"
@@ -66,12 +91,14 @@ export function Board({ projectId }: { projectId: string }) {
             title={issue.title}
             note={
               <>
-                {elsewhere ? (
-                  <span className="board-elsewhere">◇ held elsewhere</span>
-                ) : (
-                  <span className="board-here">● here · {session!.status}</span>
+                <span className="board-elsewhere">◇ held elsewhere</span>
+                {issue.claimedAt && (
+                  <span className={stale ? 'board-stale' : undefined}>
+                    {' '}
+                    · {ago(now - Date.parse(issue.claimedAt))}
+                    {stale && ' · stale'}
+                  </span>
                 )}
-                {issue.claimedAt && ` · ${ago(now - Date.parse(issue.claimedAt))}`}
                 {issue.state === 'closed' && ' · closed'}
               </>
             }
@@ -164,7 +191,7 @@ function Card({
   title,
   note,
   hint,
-  quiet,
+  flagged,
 }: {
   tone: Tone;
   n: number | null;
@@ -172,7 +199,7 @@ function Card({
   title: string;
   note: ReactNode;
   hint?: string;
-  quiet?: boolean;
+  flagged?: boolean;
 }) {
   const body = (
     <>
@@ -184,7 +211,7 @@ function Card({
     </>
   );
   return (
-    <li className="board-card" data-tone={tone} data-quiet={quiet || undefined} title={hint}>
+    <li className="board-card" data-tone={tone} data-flagged={flagged || undefined} title={hint}>
       {to ? (
         <Link className="board-card-body" to={to} replace>
           {body}
