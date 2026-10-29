@@ -1,7 +1,14 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import type { Project, Run, Skill, SkillRunInvalid } from '@signal/shared';
+import {
+  isSkillRunDenied,
+  type Project,
+  type Run,
+  type Skill,
+  type SkillRunDenied,
+  type SkillRunInvalid,
+} from '@signal/shared';
 import type { Claude } from '../actions/claude.js';
 import { checkSchema } from '../actions/schema.js';
 import { createApp } from '../app.js';
@@ -316,6 +323,64 @@ describe('POST /api/skills/run', () => {
       problems: ['$.lines: has 2 items, fewer than 3'],
       value: wrong,
     });
+  });
+
+  // The shape `claude -p` 2.1.312 printed when it denied the probe's script (#90, 2026-10-29).
+  const deniedEnvelope = (result: string) =>
+    JSON.stringify({
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      result,
+      permission_denials: [
+        {
+          tool_name: 'Bash',
+          tool_use_id: 'toolu_01EWRasfWWvVSAJM1mbPNBag',
+          tool_input: {
+            command:
+              'powershell -NoProfile -ExecutionPolicy Bypass -File "C:\\Users\\chris\\.claude\\skills\\sweep\\scripts\\inventory.ps1" -Json',
+            description: 'Run the inventory',
+          },
+        },
+        { tool_name: 'Write', tool_input: { file_path: 'C:\\tmp\\plan.json', content: '{}' } },
+      ],
+    });
+
+  it('fails a run that had a tool denied, even when the answer fits the schema', async () => {
+    // What #90 saw: the inventory was denied and the model answered anyway.
+    const { post, ended } = setup(deniedEnvelope(JSON.stringify(GOOD)));
+    const { run } = (await (await post({ skillId: haiku.id })).json()) as { run: Run };
+    const end = await ended(run.id);
+    expect(end.status).toBe('failed');
+    expect(isSkillRunDenied(end.result)).toBe(true);
+    const denied = end.result as SkillRunDenied;
+    expect(denied.error).toMatch(/^claude denied 2 tool calls: .*allowed-tools must grant them$/);
+    expect(denied.denials).toEqual([
+      {
+        tool: 'Bash',
+        input:
+          'powershell -NoProfile -ExecutionPolicy Bypass -File "C:\\Users\\chris\\.claude\\skills\\sweep\\scripts\\inventory.ps1" -Json',
+      },
+      { tool: 'Write', input: 'C:\\tmp\\plan.json' },
+    ]);
+    expect(denied.said).toBeNull();
+  });
+
+  it('keeps what the skill said about a denial', async () => {
+    const said = 'INVENTORY DID NOT RUN: every attempt needed permission approval.';
+    const { post, ended } = setup(deniedEnvelope(said));
+    const { run } = (await (await post({ skillId: haiku.id })).json()) as { run: Run };
+    const end = await ended(run.id);
+    expect(end).toMatchObject({ status: 'failed', result: { said } });
+    expect((end.result as SkillRunDenied).error).toMatch(/^claude denied 2 tool calls/);
+  });
+
+  it('passes a run whose denials list is empty', async () => {
+    const { post, ended } = setup(
+      JSON.stringify({ is_error: false, structured_output: GOOD, permission_denials: [] }),
+    );
+    const { run } = (await (await post({ skillId: haiku.id })).json()) as { run: Run };
+    expect(await ended(run.id)).toMatchObject({ status: 'done', result: GOOD });
   });
 
   it("fails with claude's own error", async () => {

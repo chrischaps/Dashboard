@@ -1,7 +1,13 @@
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import type { Skill, SkillRunInvalid, SkillRunRequest, SkillRunStarted } from '@signal/shared';
-import { parseClaudeJson, slashPrompt, type Claude } from '../actions/claude.js';
+import type {
+  Skill,
+  SkillRunDenied,
+  SkillRunInvalid,
+  SkillRunRequest,
+  SkillRunStarted,
+} from '@signal/shared';
+import { parseClaudeJson, permissionDenials, slashPrompt, type Claude } from '../actions/claude.js';
 import type { Runs } from '../actions/runs.js';
 import { checkSchema } from '../actions/schema.js';
 import type { RouteModule } from './index.js';
@@ -18,8 +24,13 @@ import type { RouteModule } from './index.js';
  * route answers at once with the run, `running`; the end arrives as `run.updated`:
  *
  *   done     `run.result` is the skill's answer, checked against its schema;
- *   failed   `{ error }`, or `SkillRunInvalid` (`{ error, problems, value }`) when the skill
- *            answered something its schema doesn't allow.
+ *   failed   `{ error }`; `SkillRunDenied` (`{ error, denials, said }`) when claude denied a
+ *            tool call, whatever the skill answered after (#90); or `SkillRunInvalid`
+ *            (`{ error, problems, value }`) when the skill answered something its schema
+ *            doesn't allow.
+ *
+ * No `--allowedTools` and no permission mode: what a skill may run is its own `allowed-tools`
+ * frontmatter, which `-p` honours, so the grant stays narrow and travels with the skill.
  *
  * Not `--bg`: a background session has no `--output-format json` result to collect (#21), and
  * a skill with a JSON answer is a short, read-only job. A long one still runs here, just with
@@ -95,6 +106,19 @@ async function finish(
   try {
     // An empty, closed stdin: with an open one, `claude -p` waits 3 s for input first.
     const out = await claude(args, { cwd, input: '' });
+    const denials = permissionDenials(out.stdout);
+    if (denials.length > 0) {
+      const parsed = parseClaudeJson(out.stdout);
+      const value = parsed.ok ? parsed.value : parsed.error;
+      const one = denials.length === 1;
+      const denied: SkillRunDenied = {
+        error: `claude denied ${one ? 'a tool call' : `${denials.length} tool calls`}: nobody can approve a prompt in a skill run, so the skill's allowed-tools must grant ${one ? 'it' : 'them'}`,
+        denials,
+        said: typeof value === 'string' ? value.slice(0, 2000) : null,
+      };
+      runs.finish(id, 'failed', denied);
+      return;
+    }
     const parsed = parseClaudeJson(out.stdout);
     if (!parsed.ok) {
       const why = out.exitCode !== 0 && out.stderr.trim() ? out.stderr.trim() : parsed.error;

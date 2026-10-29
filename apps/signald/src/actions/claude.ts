@@ -2,6 +2,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execa } from 'execa';
+import type { SkillRunDenial } from '@signal/shared';
 import { run, type RunResult } from '../run.js';
 
 /**
@@ -118,4 +119,34 @@ export function parseClaudeJson(
     }
   }
   return { ok: true, value: envelope };
+}
+
+/**
+ * The tool calls the envelope says were denied (`permission_denials`, #90). Under `-p` nobody
+ * can approve a prompt, so a tool the skill's `allowed-tools` doesn't grant is denied, and the
+ * model carries on and answers anyway. Empty when there were none, or stdout isn't an envelope.
+ */
+export function permissionDenials(stdout: string): SkillRunDenial[] {
+  let envelope: unknown;
+  try {
+    envelope = JSON.parse(stdout.trim());
+  } catch {
+    return [];
+  }
+  const list = (envelope as { permission_denials?: unknown } | null)?.permission_denials;
+  if (!Array.isArray(list)) return [];
+  return list.map((d: unknown) => {
+    const { tool_name, tool_input } = (d ?? {}) as { tool_name?: unknown; tool_input?: unknown };
+    const input = (tool_input ?? {}) as Record<string, unknown>;
+    const what =
+      typeof input.command === 'string'
+        ? input.command
+        : typeof input.file_path === 'string'
+          ? input.file_path
+          : JSON.stringify(tool_input ?? null);
+    return {
+      tool: typeof tool_name === 'string' ? tool_name : 'a tool',
+      input: what.slice(0, 1000),
+    };
+  });
 }

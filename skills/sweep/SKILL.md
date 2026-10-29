@@ -8,6 +8,11 @@ dashboard:
   inputs: []
   result: json
   schema: ./result.schema.json
+# The inventory only, by path (#90): `claude -p` can't ask, so without these it is denied.
+# Bash, not PowerShell: the PowerShell tool refuses a nested `powershell -File`.
+allowed-tools:
+  - Bash(powershell -NoProfile -ExecutionPolicy Bypass -File *\.claude\skills\sweep\scripts\inventory.ps1*)
+  - Bash(powershell -NoProfile -ExecutionPolicy Bypass -File */.claude/skills/sweep/scripts/inventory.ps1*)
 ---
 
 # Sweep
@@ -22,7 +27,7 @@ It runs on Windows (it uses `robocopy`, `Get-CimInstance` and Windows PowerShell
 | `scripts/execute.ps1`   | Takes a plan and runs only its `safe`, non-manual items, after re-checking each. Writes a `SweepReport`.                                         |
 | `scripts/lib.ps1`       | The probes and verdict rules both share.                                                                                                         |
 
-Run them with `powershell -NoProfile -ExecutionPolicy Bypass -File "<this folder>\scripts\<script>.ps1" ...`.
+Run them with the **Bash tool**, as `powershell -NoProfile -ExecutionPolicy Bypass -File "<this folder>\scripts\<script>.ps1" ...`, with the full path. The skill's `allowed-tools` grants exactly that command for `inventory.ps1`, so the inventory runs without a prompt, even under `claude -p`. Anything else, `execute.ps1` included, still asks.
 
 ## What it looks at
 
@@ -58,7 +63,7 @@ Write the plan to the session's scratchpad (or a temp folder):
 powershell -NoProfile -ExecutionPolicy Bypass -File "<skill>\scripts\inventory.ps1" -Out "<scratch>\sweep-plan.json"
 ```
 
-**If you're running non-interactively** (`claude -p`, the Signal dashboard, or the arguments include `--json`), run it with `-Json` instead, print exactly the JSON object it outputs, and stop. Signal renders it.
+**If you're running non-interactively** (`claude -p`, the Signal dashboard, or the arguments include `--json`), run it with `-Json` instead, print exactly the JSON object it outputs, and stop. Signal renders it. If the command is denied, say so and stop. Don't try another way to run it, and don't print an empty plan: Signal fails a run that had a tool denied (#90).
 
 ### 2. Summarize
 

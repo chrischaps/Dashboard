@@ -2,6 +2,7 @@ import { createElement, useEffect, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent, MouseEvent } from 'react';
 import {
   isRunLive,
+  isSkillRunDenied,
   isSkillRunInvalid,
   runError,
   skillCommand,
@@ -213,13 +214,27 @@ function RunView({ run, skill }: { run: Run; skill: Skill | null }) {
     );
   }
 
-  const invalid = isSkillRunInvalid(run.result) ? run.result : null;
   return (
     <div className="run-view">
       {head}
+      <RunFailure run={run} skill={skill} />
+    </div>
+  );
+}
+
+/**
+ * Why a run failed: the tool calls claude denied (#90), the schema problems with what came
+ * back, or the error alone.
+ */
+export function RunFailure({ run, skill }: { run: Run; skill: Skill | null }) {
+  const invalid = isSkillRunInvalid(run.result) ? run.result : null;
+  const denied = isSkillRunDenied(run.result) ? run.result : null;
+  return (
+    <>
       <div className="run-invalid" role="alert">
         <p className="run-invalid-title">
-          {invalid ? 'Invalid result' : 'Failed'} · <span>{runError(run)}</span>
+          {denied ? 'Tools denied' : invalid ? 'Invalid result' : 'Failed'} ·{' '}
+          <span>{runError(run)}</span>
         </p>
         {invalid && (
           <ul className="run-problems">
@@ -231,9 +246,19 @@ function RunView({ run, skill }: { run: Run; skill: Skill | null }) {
             ))}
           </ul>
         )}
+        {denied && (
+          <ul className="run-problems run-denials">
+            {denied.denials.map((d, i) => (
+              <li key={i}>
+                <code>{d.tool}</code> <code className="run-denied-input">{d.input}</code>
+              </li>
+            ))}
+          </ul>
+        )}
+        {denied?.said && <p className="run-said">{denied.said}</p>}
       </div>
       {invalid && <JsonPanel run={run} skill={skill} result={invalid.value} />}
-    </div>
+    </>
   );
 }
 
