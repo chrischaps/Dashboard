@@ -9,6 +9,7 @@ import type { Collector } from './collector.js';
 
 /** One row of `claude agents --json`, as Claude Code 2.1 prints it. */
 export interface CliSession {
+  /** 0 for a background session whose process hasn't started yet (see `parseAgents`). */
   pid: number;
   cwd: string;
   /** `interactive` or `background`. */
@@ -73,7 +74,8 @@ export function sessionsCollector(options: SessionsOptions = {}): Collector {
               continue;
             }
             failing = false;
-            const rss = await memory(cli.map((s) => s.pid)).catch(() => new Map<number, number>());
+            const pids = cli.map((s) => s.pid).filter((pid) => pid > 0);
+            const rss = await memory(pids).catch(() => new Map<number, number>());
             if (stopped) return;
             const events = diffSessions(ctx.snapshot(), cli, rss, new Date());
             if (events.length > 0) ctx.publish(...events);
@@ -228,11 +230,30 @@ export function parseAgents(stdout: string): CliSession[] | null {
       (r): r is CliSession =>
         typeof r === 'object' &&
         r !== null &&
-        typeof r.pid === 'number' &&
+        (typeof r.pid === 'number' || isStarting(r)) &&
         typeof r.sessionId === 'string' &&
         typeof r.cwd === 'string',
     )
-    .map((r) => ({ ...r, kind: r.kind ?? 'interactive', name: r.name ?? r.sessionId }));
+    .map((r) => ({
+      ...r,
+      pid: r.pid ?? 0,
+      kind: r.kind ?? 'interactive',
+      name: r.name ?? r.sessionId,
+      status: r.status ?? (r as { state?: string }).state,
+    }));
+}
+
+/**
+ * A background session in its first second or so (#22 measured it): listed, `state: working`,
+ * but with no process yet, so no pid and no status. It counts, with pid 0 until its process
+ * shows up; otherwise a just-launched session would flicker off the Board and back.
+ */
+function isStarting(r: { kind?: unknown; pid?: unknown; state?: unknown }): boolean {
+  return (
+    r.kind === 'background' &&
+    r.pid === undefined &&
+    (r.state === 'working' || r.state === 'blocked')
+  );
 }
 
 /**

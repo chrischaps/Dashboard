@@ -353,18 +353,16 @@ export function launcher(deps: LauncherDeps): Launcher {
     local: boolean,
   ) => {
     const until = Date.now() + (deps.linkTimeoutMs ?? 10_000);
-    let linked: Run | null = null;
     for (;;) {
       const r = await list().catch(() => null);
       const found = r && r.exitCode === 0 ? findAgent(r.stdout, shortId) : null;
-      if (found && !linked) linked = runs.update(runId, { sessionId: found.sessionId });
-      // The row comes before its process (no pid for the first second or so). Put it on the
-      // Board once it has one: the sessions collector reads a row without a pid as ended.
-      if (found?.pid || (linked && !local)) {
-        if (local) deps.onListed?.(r!.stdout, found!.sessionId);
-        return linked!;
+      if (found) {
+        // Listed, maybe still without a pid (its process takes a second or more to start); the
+        // sessions collector counts such a row too (`parseAgents`), so it stays on the Board.
+        if (local) deps.onListed?.(r!.stdout, found.sessionId);
+        return runs.update(runId, { sessionId: found.sessionId });
       }
-      if (Date.now() >= until) return linked ?? runs.get(runId)!;
+      if (Date.now() >= until) return runs.get(runId)!;
       await sleep(pollMs);
     }
   };

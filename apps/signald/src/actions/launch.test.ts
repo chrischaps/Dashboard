@@ -391,43 +391,39 @@ describe('POST /api/launch', () => {
 });
 
 describe('putting a launched session on the Board', () => {
-  it('links at once, but waits for a pid before handing the row over', async () => {
+  it('as soon as claude lists it, before its process (and pid) is up', async () => {
     const store = seeded();
-    const row = (pid?: number) =>
-      JSON.stringify([
-        {
-          id: '84ee74f4',
-          sessionId: UUID,
-          cwd: 'C:/x',
-          kind: 'background',
-          name: '#557 Grass caps the faucet',
-          state: 'working',
-          ...(pid ? { pid, status: 'busy' } : {}),
-        },
-      ]);
-    let lists = 0;
-    const listed: string[] = [];
-    const linked = new Promise<void>((resolve) => {
-      const l = launcher({
-        claude: (args) =>
-          Promise.resolve(
-            args[0] === 'agents'
-              ? ok(row(++lists >= 3 ? 4242 : undefined))
-              : ok(bgOut('84ee74f4', '#557 Grass caps the faucet')),
-          ),
-        runs: runsOf(store),
-        snapshot: () => store.snapshot(),
-        laptop: () => null,
-        sleep: () => Promise.resolve(),
-        onListed: (json) => listed.push(json),
-        onLinked: () => resolve(),
-      });
-      void l.launch(body({ issues: [557] }));
+    // As claude really lists a session for its first second: state, no pid, no status.
+    const starting = JSON.stringify([
+      {
+        id: '84ee74f4',
+        sessionId: UUID,
+        cwd: 'C:/Users/chris/dev/TheCapitol/.claude/worktrees/signal-557-ab12',
+        kind: 'background',
+        name: '#557 Grass caps the faucet',
+        state: 'working',
+      },
+    ]);
+    const claude: Claude = (args) =>
+      Promise.resolve(
+        args[0] === 'agents' ? ok(starting) : ok(bgOut('84ee74f4', '#557 Grass caps the faucet')),
+      );
+    const home = mkdtempSync(join(tmpdir(), 'signal-launch-'));
+    const config = { ...loadConfig(['--port', '4349'], { SIGNAL_HOME: home }), port: 4349 };
+    const app = createApp(config, { store, claude });
+    const res = await app.request('http://127.0.0.1:4349/api/launch', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-signal-token': config.token },
+      body: JSON.stringify(body({ issues: [557] })),
     });
-    await linked;
-    expect(lists).toBe(3);
-    expect(listed).toHaveLength(1);
-    expect(listed[0]).toContain('"pid":4242');
+    expect(res.status).toBe(200);
+    await expect.poll(() => store.snapshot().sessions[UUID]).toBeDefined();
+    expect(store.snapshot().sessions[UUID]).toMatchObject({
+      pid: 0,
+      projectId: CAP,
+      issueN: 557,
+      status: 'working',
+    });
     store.close();
   });
 });
