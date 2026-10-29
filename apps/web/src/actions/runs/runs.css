@@ -1,0 +1,291 @@
+/* --- Skill runs and their panels (#26) --------------------------------------------------- */
+/* The overlay reuses the launch slot's frame (.act-launch, .act-launch-pane: actions.css). */
+
+.run-form {
+  display: grid;
+  gap: 12px;
+}
+
+.run-field {
+  display: grid;
+  gap: 6px;
+}
+
+.run-field-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.run-field input[type='text'],
+.run-field input[type='number'],
+.run-field select,
+.run-model {
+  font: inherit;
+  font-size: var(--fs-small);
+  color: var(--text);
+  padding: 7px 10px;
+  background: rgb(3 6 11 / 0.6);
+  border: 1px solid var(--edge-faint);
+  outline: none;
+}
+
+.run-field input:focus-visible,
+.run-field select:focus-visible,
+.run-model:focus-visible {
+  border-color: var(--signal);
+}
+
+.run-form-go,
+.run-again {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+.run-error {
+  margin: 0;
+}
+
+.run-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--text-soft);
+}
+
+.run-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+
+.run-status[data-status='running'] .run-dot,
+.run-status[data-status='queued'] .run-dot {
+  background: var(--live);
+  box-shadow: 0 0 8px var(--live);
+  animation: run-pulse 1.1s var(--ease) infinite alternate;
+}
+.run-status[data-status='done'] .run-dot {
+  background: var(--signal);
+}
+.run-status[data-status='failed'] .run-dot {
+  background: var(--attention);
+}
+
+@keyframes run-pulse {
+  to {
+    opacity: 0.3;
+  }
+}
+
+.run-view {
+  display: grid;
+  gap: 12px;
+}
+
+.run-invalid {
+  padding: 10px 12px;
+  border-left: 2px solid var(--attention);
+  background: rgb(255 170 60 / 0.06);
+}
+
+.run-invalid-title {
+  margin: 0;
+  color: var(--attention-ink);
+  font-size: var(--fs-small);
+}
+
+.run-invalid-title span {
+  color: var(--text-soft);
+}
+
+.run-problems {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 4px;
+  font-size: var(--fs-small);
+  color: var(--text-soft);
+}
+
+.run-problems code {
+  color: var(--ice);
+}
+
+.run-history {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-top: 10px;
+  border-top: 1px solid var(--edge-faint);
+}
+
+.run-history .label {
+  color: var(--muted);
+  margin-right: 4px;
+}
+
+.run-chip {
+  font: inherit;
+  font-size: var(--fs-label);
+  padding: 2px 8px;
+  color: var(--text-soft);
+  background: none;
+  border: 1px solid var(--edge-faint);
+  cursor: pointer;
+}
+
+.run-chip[data-status='failed'] {
+  color: var(--attention-ink);
+}
+
+.run-chip[aria-current] {
+  color: var(--bright);
+  border-color: var(--signal);
+}
+
+/* --- status-haiku: the test skill's panel ----------------------------------------------- */
+
+.haiku {
+  --tint: var(--signal);
+  margin: 0;
+  padding: 26px 28px 18px;
+  background:
+    radial-gradient(
+      120% 90% at 0% 0%,
+      color-mix(in srgb, var(--tint) 14%, transparent),
+      transparent 60%
+    ),
+    rgb(3 6 11 / 0.55);
+  border: 1px solid var(--edge-faint);
+  border-left: 2px solid var(--tint);
+}
+
+.haiku[data-mood='bright'] {
+  --tint: var(--live);
+}
+.haiku[data-mood='stormy'] {
+  --tint: var(--attention);
+}
+.haiku[data-mood='hushed'] {
+  --tint: var(--ice);
+}
+
+.haiku-title {
+  font-size: var(--fs-label);
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
+  color: var(--tint);
+  margin-bottom: 18px;
+}
+
+.haiku-lines {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 12px;
+}
+
+.haiku-line {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 20px;
+  animation: haiku-in 700ms var(--ease) both;
+}
+
+/* The second line sits in, the way haiku are often set. */
+.haiku-line:nth-child(2) {
+  padding-left: 1.6em;
+}
+
+.haiku-text {
+  font-family: var(--face-display);
+  font-size: 22px;
+  line-height: 1.3;
+  color: var(--bright);
+}
+
+.haiku-text mark,
+.haiku-kigo {
+  color: var(--tint);
+  background: none;
+  text-shadow: 0 0 12px color-mix(in srgb, var(--tint) 55%, transparent);
+}
+
+.haiku-beads {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.haiku-beads i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--tint);
+  opacity: 0.85;
+}
+
+.haiku-beads i[data-kind='missing'] {
+  background: none;
+  border: 1px solid var(--muted);
+  opacity: 0.7;
+}
+
+.haiku-beads i[data-kind='over'] {
+  background: var(--attention);
+}
+
+.haiku-beads b {
+  margin-left: 6px;
+  font-weight: 400;
+  font-size: var(--fs-label);
+  color: var(--muted);
+  min-width: 1.2em;
+}
+
+.haiku-beads[data-off] b {
+  color: var(--attention-ink);
+}
+
+.haiku-foot {
+  margin: 20px 0 0;
+  color: var(--muted);
+}
+
+@keyframes haiku-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+    filter: blur(3px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .haiku-line,
+  .run-status .run-dot {
+    animation: none;
+  }
+}
+
+@media (max-width: 760px) {
+  .haiku {
+    padding: 18px 16px 14px;
+  }
+  .haiku-line {
+    flex-direction: column;
+    gap: 4px;
+  }
+  .haiku-text {
+    font-size: 18px;
+  }
+}

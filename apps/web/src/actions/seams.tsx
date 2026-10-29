@@ -7,6 +7,8 @@ import { sessionCommands } from './sessions/commands';
 import { SessionActions } from './sessions/SessionActions';
 import { skillCommands } from './skills/commands';
 import { goCommands } from '../command/goCommands';
+import { skillRunCommands } from './runs/commands';
+import { HaikuPanel } from './runs/HaikuPanel';
 
 // Where M4 (Actions) plugs into the UI without tickets touching each other's files (#24).
 // Each wave-2 ticket changes its own lines here and adds its own files:
@@ -58,7 +60,8 @@ export const COMMAND_SOURCES: CommandSource[] = [
   // #22 adds: launchCommands (launch an agent on an issue, on the selection)
   /** #23: Attach, Open in desktop, Stop and Remove for each background session here. */
   sessionCommands,
-  // #26 adds: skillRunCommands (run a skill with a JSON result, open its last result)
+  /** #26: "run <skill>" for each docked skill with a JSON result, and its last result. */
+  skillRunCommands,
 ];
 
 /** Every command for this context, in COMMAND_SOURCES order. The bar (#25) ranks them. */
@@ -111,7 +114,10 @@ export interface SkillPanelProps {
  * `sweep: SweepPanel` (the treemap, the RAM bar, the rows with evidence chips, DESIGN.md §9)
  * and the panel host that shows a run's result.
  */
-export const SKILL_PANELS: Record<string, ComponentType<SkillPanelProps>> = {};
+export const SKILL_PANELS: Record<string, ComponentType<SkillPanelProps>> = {
+  /** #26's test skill, `.claude/skills/status-haiku` in this repo. `sweep` waits for #28. */
+  'status-haiku': HaikuPanel,
+};
 
 /** The panel for a skill's result: its own, else the generic JSON view. */
 export function skillPanelFor(

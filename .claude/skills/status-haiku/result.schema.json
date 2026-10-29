@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "StatusHaiku",
+  "description": "A haiku about a subject: three lines (5, 7, 5 syllables), a season word and a mood. Signal's test skill for #26.",
+  "type": "object",
+  "required": ["title", "lines", "kigo", "mood"],
+  "additionalProperties": false,
+  "properties": {
+    "title": { "type": "string", "minLength": 1, "maxLength": 60 },
+    "lines": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "items": { "$ref": "#/$defs/Line" }
+    },
+    "kigo": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The season word the haiku leans on, e.g. 'first frost'."
+    },
+    "mood": { "enum": ["calm", "bright", "stormy", "hushed"] }
+  },
+  "$defs": {
+    "Line": {
+      "type": "object",
+      "required": ["text", "syllables"],
+      "additionalProperties": false,
+      "properties": {
+        "text": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "syllables": { "type": "integer", "minimum": 1, "maximum": 12 }
+      }
+    }
+  }
+}

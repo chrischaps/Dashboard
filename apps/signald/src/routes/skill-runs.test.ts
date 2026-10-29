@@ -1,0 +1,261 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import type { Project, Run, Skill, SkillRunInvalid } from '@signal/shared';
+import type { Claude } from '../actions/claude.js';
+import { checkSchema } from '../actions/schema.js';
+import { createApp } from '../app.js';
+import { loadConfig } from '../config.js';
+import { Store } from '../store/store.js';
+import { forClaude, inputText } from './skill-runs.js';
+
+// The repo's own test skill (#26), read as the registry would resolve it.
+const FIXTURE = fileURLToPath(
+  new URL('../../../../.claude/skills/status-haiku/result.schema.json', import.meta.url),
+);
+const SCHEMA = JSON.parse(readFileSync(FIXTURE, 'utf8')) as unknown;
+
+const GOOD = {
+  title: 'Night build',
+  lines: [
+    { text: 'green checks in the dark', syllables: 5 },
+    { text: 'a branch waits for morning light', syllables: 7 },
+    { text: 'first frost on the glass', syllables: 5 },
+  ],
+  kigo: 'first frost',
+  mood: 'hushed',
+};
+
+describe('checkSchema', () => {
+  it('passes a result that matches, through $refs', () => {
+    expect(checkSchema(GOOD, SCHEMA)).toEqual([]);
+  });
+
+  it('says where and why a result breaks it', () => {
+    const bad = {
+      ...GOOD,
+      lines: [{ text: '', syllables: 5.5 }, GOOD.lines[1]],
+      mood: 'grumpy',
+      extra: 1,
+    };
+    expect(checkSchema(bad, SCHEMA)).toEqual([
+      '$.lines: has 2 items, fewer than 3',
+      '$.lines[0].text: is shorter than 1',
+      '$.lines[0].syllables: is a number, not integer',
+      '$.mood: is "grumpy", not one of "calm", "bright", "stormy", "hushed"',
+      '$: has no field extra',
+    ]);
+    expect(checkSchema('a haiku', SCHEMA)).toEqual(['$: is a string, not object']);
+  });
+
+  it('handles const, pattern, anyOf and oneOf, and ignores what it does not know', () => {
+    const s = {
+      type: 'object',
+      properties: {
+        v: { const: 'signal.sweep.plan/1' },
+        h: { type: 'string', pattern: '^sha256:[0-9a-f]{4}$', format: 'whatever' },
+        n: { anyOf: [{ type: 'null' }, { type: 'integer', minimum: 0 }] },
+        o: { oneOf: [{ type: 'number' }, { type: 'integer' }] },
+      },
+    };
+    expect(checkSchema({ v: 'signal.sweep.plan/1', h: 'sha256:00af', n: null, o: 1.5 }, s)).toEqual(
+      [],
+    );
+    expect(checkSchema({ v: 'x', h: 'md5', n: -1, o: 2 }, s)).toEqual([
+      '$.v: is "x", not "signal.sweep.plan/1"',
+      '$.h: does not match ^sha256:[0-9a-f]{4}$',
+      '$.n: matches none of its anyOf choices',
+      '$.o: matches 2 of its oneOf choices, not exactly 1',
+    ]);
+  });
+});
+
+describe('inputText', () => {
+  const skill = {
+    name: 'status-haiku',
+    dashboard: {
+      label: 'x',
+      scope: 'project' as const,
+      icon: null,
+      result: 'json' as const,
+      schema: null,
+      inputs: [
+        { name: 'subject', label: 'Subject', type: 'string' as const, required: false },
+        { name: 'n', label: 'Issue', type: 'issue' as const, required: true },
+        {
+          name: 'tone',
+          label: 'Tone',
+          type: 'choice' as const,
+          required: false,
+          options: ['dry', 'warm'],
+          default: 'dry',
+        },
+      ],
+    },
+  };
+
+  it('writes name=value in the skill order, quoting what needs it', () => {
+    expect(inputText(skill, { n: 26, subject: 'skill panels && "more"' })).toBe(
+      'subject="skill panels && \\"more\\"" n=26 tone=dry',
+    );
+    expect(inputText(skill, { n: 3, subject: 'plain' })).toBe('subject=plain n=3 tone=dry');
+  });
+
+  it('refuses a missing, unknown or mistyped input', () => {
+    expect(inputText(skill, {})).toEqual({ error: 'Issue is required' });
+    expect(inputText(skill, { n: 1, who: 'x' })).toEqual({
+      error: 'status-haiku has no input who',
+    });
+    expect(inputText(skill, { n: '1' })).toEqual({ error: 'Issue is not a valid issue' });
+    expect(inputText(skill, { n: 1, tone: 'loud' })).toEqual({
+      error: 'Tone is not one of its options',
+    });
+  });
+});
+
+describe('POST /api/skills/run', () => {
+  const config = loadConfig(['--dev']);
+  const at = `http://127.0.0.1:${config.port}/api/skills/run`;
+  const project: Project = {
+    id: 'chrischaps/dashboard',
+    name: 'Dashboard',
+    path: '/dev/Dashboard',
+    remote: null,
+    aliases: [],
+    hidden: false,
+    links: [],
+  };
+  const haiku: Skill = {
+    id: 'repo:chrischaps/dashboard:status-haiku',
+    name: 'status-haiku',
+    source: 'repo',
+    projectId: project.id,
+    path: '/dev/Dashboard/.claude/skills/status-haiku/SKILL.md',
+    description: null,
+    dashboard: {
+      label: 'Status haiku',
+      scope: 'project',
+      icon: 'feather',
+      inputs: [
+        {
+          name: 'subject',
+          label: 'Subject',
+          type: 'string',
+          required: false,
+          default: 'this dashboard',
+        },
+      ],
+      result: 'json',
+      schema: FIXTURE,
+    },
+  };
+  const plain: Skill = {
+    ...haiku,
+    id: 'global:plain',
+    name: 'plain',
+    source: 'global',
+    dashboard: null,
+  };
+
+  /** An app whose claude prints `stdout`; it records each call. */
+  const setup = (stdout: string, exitCode = 0) => {
+    const store = Store.open({ path: ':memory:' });
+    store.publish({ kind: 'project.upserted', project });
+    store.publish({ kind: 'skills.synced', upserted: [haiku, plain], removed: [] });
+    const calls: { args: readonly string[]; cwd?: string; input?: string }[] = [];
+    let settle!: () => void;
+    const settled = new Promise<void>((r) => (settle = r));
+    const claude: Claude = async (args, opts) => {
+      calls.push({ args, cwd: opts?.cwd, input: opts?.input });
+      setTimeout(settle, 0);
+      return { stdout, stderr: exitCode ? 'boom' : '', exitCode };
+    };
+    const app = createApp(config, { store, claude });
+    const post = (body: unknown, token: string | null = config.token) =>
+      app.request(at, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          ...(token ? { 'x-signal-token': token } : {}),
+        },
+        body: JSON.stringify(body),
+      });
+    const ended = async (id: string) => {
+      await settled;
+      return store.run(id)!;
+    };
+    return { post, calls, ended };
+  };
+
+  it('needs the token', async () => {
+    const { post, calls } = setup('{}');
+    expect((await post({ skillId: haiku.id }, null)).status).toBe(403);
+    expect(calls).toEqual([]);
+  });
+
+  it('runs claude -p with the schema, in the project, and stores the checked result', async () => {
+    const { post, calls, ended } = setup(
+      JSON.stringify({ type: 'result', is_error: false, structured_output: GOOD, result: '' }),
+    );
+    const res = await post({
+      skillId: haiku.id,
+      inputs: { subject: 'skill panels' },
+      model: 'haiku',
+    });
+    expect(res.status).toBe(202);
+    const { run } = (await res.json()) as { run: Run };
+    expect(run).toMatchObject({ kind: 'skill', status: 'running', skillId: haiku.id });
+    expect(run.projectId).toBe(project.id);
+
+    const done = await ended(run.id);
+    expect(done.status).toBe('done');
+    expect(done.result).toEqual(GOOD);
+    expect(done.endedAt).not.toBeNull();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.cwd).toBe(project.path);
+    expect(calls[0]!.input).toBe('');
+    expect(calls[0]!.args).toEqual([
+      '-p',
+      '/status-haiku subject="skill panels"',
+      '--output-format',
+      'json',
+      '--json-schema',
+      JSON.stringify(forClaude(SCHEMA)),
+      '--model',
+      'haiku',
+    ]);
+  });
+
+  it('hands claude the schema without the $schema URI its validator refuses', () => {
+    expect(forClaude({ $schema: 'x', $id: 'y', type: 'object' })).toEqual({ type: 'object' });
+    expect(JSON.stringify(forClaude(SCHEMA))).not.toContain('2020-12');
+  });
+
+  it('fails a result that breaks the schema, keeping what came back and why', async () => {
+    const wrong = { ...GOOD, lines: GOOD.lines.slice(0, 2) };
+    const { post, ended } = setup(JSON.stringify({ result: JSON.stringify(wrong) }));
+    const { run } = (await (await post({ skillId: haiku.id })).json()) as { run: Run };
+    const end = await ended(run.id);
+    expect(end.status).toBe('failed');
+    expect(end.result as SkillRunInvalid).toEqual({
+      error: 'the result does not match its schema',
+      problems: ['$.lines: has 2 items, fewer than 3'],
+      value: wrong,
+    });
+  });
+
+  it("fails with claude's own error", async () => {
+    const { post, ended } = setup('', 1);
+    const { run } = (await (await post({ skillId: haiku.id })).json()) as { run: Run };
+    expect(await ended(run.id)).toMatchObject({ status: 'failed', result: { error: 'boom' } });
+  });
+
+  it('refuses what it cannot run, before spawning anything', async () => {
+    const { post, calls } = setup('{}');
+    expect((await post({ skillId: 'global:nope' })).status).toBe(404);
+    expect((await post({ skillId: plain.id })).status).toBe(400);
+    expect((await post({ skillId: haiku.id, model: 'haiku; rm' })).status).toBe(400);
+    expect((await post({ skillId: haiku.id, inputs: { other: 1 } })).status).toBe(400);
+    expect(calls).toEqual([]);
+  });
+});

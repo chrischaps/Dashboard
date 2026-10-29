@@ -1,10 +1,181 @@
+import { readFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import type { Skill, SkillRunInvalid, SkillRunRequest, SkillRunStarted } from '@signal/shared';
+import { parseClaudeJson, slashPrompt, type Claude } from '../actions/claude.js';
+import type { Runs } from '../actions/runs.js';
+import { checkSchema } from '../actions/schema.js';
 import type { RouteModule } from './index.js';
 
 /**
- * #26 fills: skill runs with structured results (DESIGN.md §8). Planned: `POST /api/skills/run`
- * with a skill id and its inputs: `claude -p "/<skill> <args>" --output-format json
- * --json-schema <schema>` through `deps.actions.claude` (`slashPrompt`, `parseClaudeJson` in
- * actions/claude.ts), recorded with `deps.actions.runs` (kind `skill`, `skillId`), the parsed
- * result in `run.result`. Empty until then.
+ * Skill runs with a structured result (#26, DESIGN.md §8).
+ *
+ *   POST /api/skills/run   `SkillRunRequest` → 202 `SkillRunStarted`. Token required (it's a
+ *                          POST). Only a skill whose `dashboard.result` is `json`, with a
+ *                          schema; anything else runs as a session (#22's launch).
+ *
+ * The run is `claude -p "/<skill> <inputs>" --output-format json --json-schema <schema>`,
+ * an argument array through `actions.claude` (no shell), in the project's checkout. The
+ * route answers at once with the run, `running`; the end arrives as `run.updated`:
+ *
+ *   done     `run.result` is the skill's answer, checked against its schema;
+ *   failed   `{ error }`, or `SkillRunInvalid` (`{ error, problems, value }`) when the skill
+ *            answered something its schema doesn't allow.
+ *
+ * Not `--bg`: a background session has no `--output-format json` result to collect (#21), and
+ * a skill with a JSON answer is a short, read-only job. A long one still runs here, just with
+ * the run showing `running` for longer.
  */
-export const skillRunRoutes: RouteModule = () => {};
+export const skillRunRoutes: RouteModule = (api, { store, actions }) => {
+  api.post('/skills/run', async (c) => {
+    let body: SkillRunRequest;
+    try {
+      body = await c.req.json<SkillRunRequest>();
+    } catch {
+      return c.json({ error: 'the body is not JSON' }, 400);
+    }
+    if (typeof body?.skillId !== 'string') return c.json({ error: 'skillId is required' }, 400);
+
+    const state = store.snapshot();
+    const skill = state.skills[body.skillId];
+    if (!skill) return c.json({ error: 'no such skill' }, 404);
+    const dashboard = skill.dashboard;
+    if (dashboard?.result !== 'json')
+      return c.json({ error: `${skill.name} has no JSON result; launch it as a session` }, 400);
+    if (!dashboard.schema) return c.json({ error: `${skill.name} has no schema` }, 400);
+
+    const projectId = skill.source === 'repo' ? skill.projectId : (body.projectId ?? null);
+    const project = projectId ? state.projects[projectId] : null;
+    if (projectId && !project) return c.json({ error: 'no such project' }, 404);
+
+    if (body.model !== undefined && !/^[\w.[\]-]{1,64}$/.test(String(body.model)))
+      return c.json({ error: 'not a model name' }, 400);
+
+    const text = inputText(skill, body.inputs ?? {});
+    if (typeof text !== 'string') return c.json({ error: text.error }, 400);
+
+    let schemaText: string;
+    let schema: unknown;
+    try {
+      schema = JSON.parse(await readFile(dashboard.schema, 'utf8')) as unknown;
+      schemaText = JSON.stringify(forClaude(schema));
+    } catch {
+      return c.json({ error: `${skill.name}'s schema is missing or not JSON` }, 400);
+    }
+
+    const args = [
+      '-p',
+      slashPrompt(skill.name, text),
+      '--output-format',
+      'json',
+      '--json-schema',
+      schemaText,
+      ...(body.model ? ['--model', body.model] : []),
+    ];
+    const run = actions.runs.create({
+      kind: 'skill',
+      args,
+      status: 'running',
+      skillId: skill.id,
+      projectId,
+    });
+    void finish(actions.claude, actions.runs, run.id, args, project?.path ?? homedir(), schema);
+    return c.json<SkillRunStarted>({ run }, 202);
+  });
+};
+
+/** Runs claude and ends the run with what it said. Never throws: every end is a run update. */
+async function finish(
+  claude: Claude,
+  runs: Runs,
+  id: string,
+  args: string[],
+  cwd: string,
+  schema: unknown,
+): Promise<void> {
+  try {
+    // An empty, closed stdin: with an open one, `claude -p` waits 3 s for input first.
+    const out = await claude(args, { cwd, input: '' });
+    const parsed = parseClaudeJson(out.stdout);
+    if (!parsed.ok) {
+      const why = out.exitCode !== 0 && out.stderr.trim() ? out.stderr.trim() : parsed.error;
+      runs.finish(id, 'failed', { error: why.slice(0, 2000) });
+      return;
+    }
+    const problems = checkSchema(parsed.value, schema);
+    if (problems.length > 0) {
+      const invalid: SkillRunInvalid = {
+        error: 'the result does not match its schema',
+        problems,
+        value: parsed.value,
+      };
+      runs.finish(id, 'failed', invalid);
+      return;
+    }
+    runs.finish(id, 'done', parsed.value);
+  } catch (e) {
+    runs.finish(id, 'failed', { error: e instanceof Error ? e.message : String(e) });
+  }
+}
+
+/**
+ * The schema as claude's `--json-schema` takes it: without `$schema` and `$id`. Claude's
+ * validator refuses a draft 2020-12 `$schema` URI ("no schema with key or ref"), which
+ * `sweep`'s schema and most hand-written ones carry; the keywords themselves it reads fine.
+ * The daemon still checks the answer against the file as written.
+ */
+export function forClaude(schema: unknown): unknown {
+  if (typeof schema !== 'object' || schema === null || Array.isArray(schema)) return schema;
+  const rest = { ...(schema as Record<string, unknown>) };
+  delete rest.$schema;
+  delete rest.$id;
+  return rest;
+}
+
+/**
+ * The text after `/<skill>`: each input as `name=value`, in the order the skill lists them,
+ * strings with spaces or quotes JSON-quoted. Checked against the skill's inputs: a missing
+ * required one, an unknown one or a wrong type is a 400, not a confused run.
+ */
+export function inputText(
+  skill: Pick<Skill, 'name' | 'dashboard'>,
+  given: Record<string, unknown>,
+): string | { error: string } {
+  const inputs = skill.dashboard?.inputs ?? [];
+  if (typeof given !== 'object' || given === null || Array.isArray(given))
+    return { error: 'inputs is not an object' };
+  for (const key of Object.keys(given))
+    if (!inputs.some((i) => i.name === key)) return { error: `${skill.name} has no input ${key}` };
+  const parts: string[] = [];
+  for (const input of inputs) {
+    const raw = Object.hasOwn(given, input.name) ? given[input.name] : input.default;
+    if (raw === undefined || raw === '') {
+      if (input.required) return { error: `${input.label} is required` };
+      continue;
+    }
+    const bad = { error: `${input.label} is not a valid ${input.type}` };
+    let value: string;
+    switch (input.type) {
+      case 'number':
+      case 'issue':
+        if (typeof raw !== 'number' || !Number.isFinite(raw)) return bad;
+        if (input.type === 'issue' && (!Number.isInteger(raw) || raw < 1)) return bad;
+        value = String(raw);
+        break;
+      case 'boolean':
+        if (typeof raw !== 'boolean') return bad;
+        value = String(raw);
+        break;
+      case 'choice':
+        if (typeof raw !== 'string' || !(input.options ?? []).includes(raw))
+          return { error: `${input.label} is not one of its options` };
+        value = raw;
+        break;
+      default:
+        if (typeof raw !== 'string') return bad;
+        if (raw.length > 2000) return { error: `${input.label} is too long` };
+        value = /^[^\s"'\\]+$/.test(raw) ? raw : JSON.stringify(raw);
+    }
+    parts.push(`${input.name}=${value}`);
+  }
+  return parts.join(' ');
+}

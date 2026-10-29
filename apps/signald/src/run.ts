@@ -13,12 +13,14 @@ export interface RunResult {
 export async function run(
   file: string,
   args: readonly string[],
-  options: { cwd?: string; env?: Record<string, string> } = {},
+  options: { cwd?: string; env?: Record<string, string>; input?: string } = {},
 ): Promise<RunResult> {
   const { stdout, stderr, exitCode } = await execa(file, args, {
     cwd: options.cwd,
     // Added to the inherited environment, e.g. GIT_COMMITTER_DATE in tests.
     env: options.env,
+    // Given, it's written to stdin and stdin closes: `claude -p` waits 3 s for stdin otherwise.
+    ...(options.input !== undefined ? { input: options.input } : {}),
     shell: false,
     reject: false,
   });

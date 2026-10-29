@@ -4,6 +4,7 @@ import { skillCommand, skillLabel, type Skill } from '@signal/shared';
 import { useSignal } from '../../store/signal';
 import { Pane } from '../../ui/Pane';
 import { LAUNCH_LIVE, openLaunch } from '../launch';
+import { openSkillRun, runsAsPanel } from '../runs/skillRun';
 import { dockFor, skillGist, skillGlyph, skillOrigin } from './model';
 import '../actions.css';
 
@@ -25,7 +26,9 @@ export function SkillDock({ projectId }: { projectId: string | null }) {
   const bar = useRef<HTMLDivElement>(null);
   const total = dock.featured.length + dock.more.length;
   const launch = (skill: Skill) =>
-    openLaunch({ projectId, issues: [], skillId: skill.id, from: 'dock' });
+    runsAsPanel(skill) // #26: a JSON result runs here and comes back as its panel.
+      ? openSkillRun({ skillId: skill.id, projectId, runId: null })
+      : openLaunch({ projectId, issues: [], skillId: skill.id, from: 'dock' });
 
   const buttons = (
     <>
