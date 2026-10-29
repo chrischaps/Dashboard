@@ -72,9 +72,10 @@ export const requestRoutes: RouteModule = (api, deps) => {
         409,
       );
 
-    const projectId = proposal.request.project;
-    if (!githubProjects(deps.store.snapshot()).includes(projectId))
-      return c.json({ error: `${projectId} isn't a GitHub project Signal polls` }, 404);
+    // Signal's ids are lowercase (`repoId`); the skill writes the repo as `gh` spells it.
+    const repo = proposal.request.project;
+    const projectId = githubProjects(deps.store.snapshot()).find((id) => id === repo.toLowerCase());
+    if (!projectId) return c.json({ error: `${repo} isn't a GitHub project Signal polls` }, 404);
     if (filing.has(hash)) return c.json({ error: 'that proposal is being filed now' }, 409);
 
     const held = records.get(hash);
@@ -104,7 +105,9 @@ export const requestRoutes: RouteModule = (api, deps) => {
     });
     const row = records.begin(hash, proposal, held?.filed ?? filer.freshRecord(), run.id);
     filing.add(hash);
-    void file(deps, filer, records, run.id, hash, row.filed).finally(() => filing.delete(hash));
+    void file(deps, filer, records, projectId, run.id, hash, row.filed).finally(() =>
+      filing.delete(hash),
+    );
     return c.json<RequestFileStarted>({ runId: run.id, hash, resumed: !!held }, 202);
   });
 };
@@ -114,15 +117,15 @@ async function file(
   deps: RouteDeps,
   filer: Filer,
   records: RequestRecords,
+  projectId: string,
   runId: string,
   hash: string,
   record: ReturnType<Filer['freshRecord']>,
 ): Promise<void> {
   const { runs } = deps.actions;
   const proposal = records.get(hash)!.proposal;
-  const projectId = proposal.request.project;
   const progress = (): RequestFiling => ({
-    repo: projectId,
+    repo: proposal.request.project,
     hash,
     done: false,
     epic: record.epic && { key: 'epic', ...pick(record.epic) },
