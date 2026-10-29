@@ -7,8 +7,7 @@ import { layoutField, pinFor, type Pin, type Rect } from './field/layout';
 import { fieldProjects, PANE_PX, type FieldProject } from './field/model';
 import { loadPins, loadView, savePins, saveView, type FieldView } from './field/prefs';
 import { ProjectPane } from './field/ProjectPane';
-import { needsYou } from './field/needs';
-import { reviewQueue } from './field/pulls';
+import { fieldCounts } from './field/counts';
 import { FIELD_SIDE } from './field/seams';
 import { UsageMeter } from './field/UsageMeter';
 import { isTyping } from '../keys/typing';
@@ -71,21 +70,8 @@ export function Field() {
       return next;
     });
 
-  const counts = useMemo(() => {
-    const issues = Object.values(state.issues).filter((i) => i.state === 'open');
-    const sessions = Object.values(state.sessions).filter(
-      (s) => s.status !== 'done' && s.status !== 'failed',
-    );
-    return {
-      open: issues.length,
-      sessions: sessions.length,
-      working: sessions.filter((s) => s.status === 'working').length,
-      claims: issues.filter((i) => i.claimedBy).length,
-      // The same selectors as the Needs you pane, so the header and the pane always agree:
-      // decisions plus PRs ready for review (#78).
-      needs: needsYou(state).length + reviewQueue(state).ready.length,
-    };
-  }, [state]);
+  // The same selectors as the Needs you pane and the tray (#32), so they always agree.
+  const counts = useMemo(() => fieldCounts(state), [state]);
 
   const list = narrow || view === 'list';
 

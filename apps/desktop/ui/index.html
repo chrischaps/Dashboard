@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Signal</title>
+    <link rel="stylesheet" href="splash.css" />
+  </head>
+  <body>
+    <!-- Shown while the shell finds or starts signald (#32); then the window goes to it. -->
+    <main class="splash">
+      <svg class="beacon" viewBox="0 0 100 100" aria-hidden="true">
+        <path class="arc outer" d="M 23.5 53.4 A 33.5 33.5 0 0 1 76.5 53.4" />
+        <path class="arc inner" d="M 34.9 54.5 A 19 19 0 0 1 65.1 54.5" />
+        <circle class="dot" cx="50" cy="64" r="8.5" />
+      </svg>
+      <h1>SIGNAL</h1>
+      <p id="status" role="status">finding signald</p>
+    </main>
+    <script src="splash.js"></script>
+  </body>
+</html>

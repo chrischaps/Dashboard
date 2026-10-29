@@ -5,12 +5,15 @@ import { CommandBar, openCommandBar } from './command/CommandBar';
 import { SkillRunSlot } from './actions/runs/SkillRunSlot';
 import { RequestSlot } from './actions/request/RequestPane';
 import { connectEvents } from './store/connect';
+import { reportToTray } from './desktop/tray';
 import { openKeysHelp } from './keys/help';
 import { HelpOverlay } from './keys/HelpOverlay';
 
 export function Shell() {
   // One live line to signald for the whole app; every screen reads the store.
   useEffect(() => connectEvents(), []);
+  // #32: inside the desktop shell, keep its tray icon's counts current. A no-op in a browser.
+  useEffect(() => reportToTray(), []);
 
   return (
     <div className="shell">
