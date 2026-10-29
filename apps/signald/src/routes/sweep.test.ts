@@ -291,9 +291,12 @@ describe('POST /api/sweep/execute', () => {
         },
         body: JSON.stringify(body),
       });
+    // After execute.ps1 settles, the route still reads the report and writes the Vault note: a
+    // fixed pause lost that race on a slow CI runner, so wait for the run to leave `running`.
     const ended = async (id: string) => {
       await settled;
-      await new Promise((r) => setTimeout(r, 20));
+      for (let waited = 0; store.run(id)?.status === 'running' && waited < 5000; waited += 10)
+        await new Promise((r) => setTimeout(r, 10));
       return store.run(id)!;
     };
     return { post, calls, ended, plan, vault, home };
