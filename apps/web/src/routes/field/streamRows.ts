@@ -4,12 +4,15 @@ import { useSignal } from '../../store/signal';
 /** The color a Stream row (and the pane edge it pulses) takes: what changed, never decoration. */
 export type StreamTone = 'signal' | 'live' | 'attention' | 'muted';
 
-/** One line of the Stream pane (DESIGN.md §4): a claim, a session's state, a note, a CI result. */
+/**
+ * One line of the Stream pane (DESIGN.md §4): a claim, a session's state, a note, a CI result,
+ * a pull request.
+ */
 export interface StreamRow {
   /** The event id, so rows and pulses can tell what's new. */
   id: number;
   at: string;
-  kind: 'claim' | 'release' | 'session' | 'ended' | 'note' | 'ci' | 'run';
+  kind: 'claim' | 'release' | 'session' | 'ended' | 'note' | 'ci' | 'run' | 'pr';
   projectId: string | null;
   ref: string;
   glyph: string;
@@ -26,6 +29,10 @@ const KINDS: Record<string, StreamRow['kind']> = {
   'ci.runs': 'ci',
   // M4 (#22): a launch, a skill run or an action, each time it moves.
   'run.updated': 'run',
+  // M7 (#77): a PR opened, its checks finished, merged. Other PR changes stay out.
+  'pr.opened': 'pr',
+  'pr.checks': 'pr',
+  'pr.merged': 'pr',
 };
 
 /** How many rows the Stream keeps; the window behind it (`STREAM_WINDOW`) is wider. */
@@ -108,6 +115,16 @@ function look(
       if (result === 'failure' || result === 'timed_out')
         return { glyph: '✗', tone: 'attention', text };
       return { glyph: '…', tone: 'muted', text };
+    }
+    case 'pr': {
+      // signald's summaries are `PR #N opened · <title>`, `PR #N checks · <state>` and
+      // `PR #N merged · <title>` (describe.ts).
+      const text = e.summary.replace(/^PR /, '');
+      if (e.kind === 'pr.merged') return { glyph: '⤵', tone: 'live', text };
+      if (e.kind === 'pr.opened') return { glyph: '↗', tone: 'signal', text };
+      const result = /· (\w+)$/.exec(e.summary)?.[1];
+      if (result === 'success') return { glyph: '✓', tone: 'live', text };
+      return { glyph: '✗', tone: 'attention', text };
     }
     case 'run': {
       // signald's summary is `<kind> <#N or skill> · <status>` (describe.ts).

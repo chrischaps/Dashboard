@@ -153,3 +153,24 @@ describe('rowsFor', () => {
     ]);
   });
 });
+
+describe('streamRows: pull requests (#77)', () => {
+  it('shows a PR opened, its checks finishing and its merge, and leaves other PR changes out', () => {
+    const rows = streamRows(
+      log(
+        entry('pr.opened', 'a/b#76', 'PR #76 opened · Sweep panel'),
+        entry('pr.updated', 'a/b#76', 'PR #76 Sweep panel · open'),
+        entry('pr.checks', 'a/b#76', 'PR #76 checks · failure'),
+        entry('pr.checks', 'a/b#76', 'PR #76 checks · success'),
+        entry('pr.merged', 'a/b#76', 'PR #76 merged · Sweep panel'),
+        entry('pr.removed', 'a/b#76', 'PR #76 is off the list'),
+      ),
+    );
+    expect(rows.map((r) => [r.kind, r.tone, r.glyph, r.text])).toEqual([
+      ['pr', 'live', '⤵', '#76 merged · Sweep panel'],
+      ['pr', 'live', '✓', '#76 checks · success'],
+      ['pr', 'attention', '✗', '#76 checks · failure'],
+      ['pr', 'signal', '↗', '#76 opened · Sweep panel'],
+    ]);
+  });
+});

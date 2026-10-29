@@ -1,5 +1,5 @@
-import type { CiRun, Issue, Project, SignalEvent, Snapshot } from '@signal/shared';
-import { issueKey } from '@signal/shared';
+import type { CiRun, Issue, Project, PullRequest, SignalEvent, Snapshot } from '@signal/shared';
+import { issueKey, pullKey } from '@signal/shared';
 import { run, type RunResult } from '../run.js';
 import type { Collector, CollectorContext } from './collector.js';
 import {
@@ -7,6 +7,7 @@ import {
   REPO_QUERY,
   toCiRuns,
   toIssue,
+  toPullRequest,
   type IssuePage,
   type RepoData,
 } from './github/query.js';
@@ -40,7 +41,7 @@ interface RepoState {
 }
 
 /**
- * GitHub issues, labels and CI (#7, DESIGN.md §6). One GraphQL query per repo through the
+ * GitHub issues, labels, CI (#7, DESIGN.md §6) and pull requests (#77). One GraphQL query per repo through the
  * user's own `gh` sign-in, for every tracked project with a GitHub remote. Active repos are
  * polled every minute; a repo that stays quiet doubles its wait up to 15 minutes. When GitHub
  * says to wait (Retry-After, or the hourly budget nearly spent) every repo waits.
@@ -163,11 +164,12 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
       page = more;
     }
 
-    const events = diffGithub(ctx.snapshot(), id, repo, open, complete);
+    const events = diffGithub(ctx.snapshot(), id, repo, open, complete, startOfDay(now()));
     if (events.length > 0) ctx.publish(...events);
 
     const at = now().getTime();
-    const active = events.length > 0 || recentlyActive(repo, open, at - activeWindowMs);
+    const active =
+      events.length > 0 || recentlyActive(id, repo, open, at - activeWindowMs, startOfDay(now()));
     state.intervalMs = active
       ? activeMs
       : Math.min(Math.max(state.intervalMs, activeMs) * 2, quietMs);
@@ -225,7 +227,8 @@ export function githubProjects(state: Snapshot): string[] {
  * The events that bring the store in line with what GitHub said about one repo. Claims are
  * #8's, so an issue keeps the claim the store already has. An open issue that's no longer
  * open on GitHub and wasn't in the recently-closed list (closed long ago, transferred,
- * deleted) is marked closed, but only when the open list is known to be complete.
+ * deleted) is marked closed, but only when the open list is known to be complete. PRs are
+ * `diffPulls`'.
  */
 export function diffGithub(
   state: Snapshot,
@@ -233,6 +236,7 @@ export function diffGithub(
   repo: RepoData,
   open: RepoData['open']['nodes'],
   complete: boolean,
+  midnight: Date = startOfDay(new Date()),
 ): SignalEvent[] {
   const events: SignalEvent[] = [];
   const seen = new Set<number>();
@@ -256,13 +260,100 @@ export function diffGithub(
 
   const runs = toCiRuns(projectId, repo);
   if (!sameRuns(state.ci[projectId] ?? [], runs)) events.push({ kind: 'ci.runs', projectId, runs });
+  events.push(...diffPulls(state, projectId, repo, midnight));
   return events;
 }
 
-function recentlyActive(repo: RepoData, open: RepoData['open']['nodes'], sinceMs: number): boolean {
+/**
+ * The PR events for one repo (#77). The list is the open PRs and those merged since `midnight`
+ * (local). Each change is one event, and its kind is what the Stream says:
+ *   pr.opened   a PR the store hasn't seen, opened today. One opened earlier (the first poll
+ *               after a restart, a PR from yesterday) comes in quietly as pr.updated.
+ *   pr.checks   an open PR's checks finished: pending before and settled now, or settled on a
+ *               new head commit without being seen pending.
+ *   pr.merged   a PR merged today that the store didn't have as merged.
+ *   pr.updated  anything else that changed.
+ *   pr.removed  a stored PR that's off the list: closed unmerged, or merged before today. Only
+ *               when the open list is complete (30 or fewer), so a PR isn't dropped for falling
+ *               off the page.
+ * The query brings 20 merged PRs, so if more than 20 merged today the oldest of them drop out.
+ */
+export function diffPulls(
+  state: Snapshot,
+  projectId: string,
+  repo: RepoData,
+  midnight: Date,
+): PullEvent[] {
+  if (!repo.openPulls) return [];
+  const events: PullEvent[] = [];
+  const since = midnight.getTime();
+  const fresh = [
+    ...(repo.mergedPulls?.nodes ?? []).filter((p) => p.mergedAt && Date.parse(p.mergedAt) >= since),
+    ...repo.openPulls.nodes,
+  ].map((node) => toPullRequest(projectId, node));
+
+  const seen = new Set<number>();
+  for (const pr of fresh) {
+    seen.add(pr.n);
+    const current = state.pulls[pullKey(projectId, pr.n)];
+    if (samePull(current, pr)) continue;
+    let kind: 'pr.opened' | 'pr.checks' | 'pr.merged' | 'pr.updated' = 'pr.updated';
+    if (pr.state === 'merged' && current?.state !== 'merged') kind = 'pr.merged';
+    else if (!current && Date.parse(pr.createdAt) >= since) kind = 'pr.opened';
+    else if (current && pr.state === 'open' && checksFinished(current, pr)) kind = 'pr.checks';
+    events.push({ kind, pr });
+  }
+
+  const complete = repo.openPulls.totalCount <= repo.openPulls.nodes.length;
+  if (complete)
+    for (const pr of Object.values(state.pulls))
+      if (pr.projectId === projectId && !seen.has(pr.n))
+        events.push({ kind: 'pr.removed', projectId, n: pr.n });
+  return events;
+}
+
+type PullEvent = Extract<SignalEvent, { kind: `pr.${string}` }>;
+
+const SETTLED = new Set(['success', 'failure', 'error']);
+
+function checksFinished(before: PullRequest, after: PullRequest): boolean {
+  if (!after.checks || !SETTLED.has(after.checks)) return false;
+  if (before.headSha !== after.headSha) return true;
+  return before.checks === null || !SETTLED.has(before.checks);
+}
+
+function samePull(a: PullRequest | undefined, b: PullRequest): boolean {
+  return a !== undefined && JSON.stringify(a) === JSON.stringify(b);
+}
+
+/** 00:00 local time on the day of `at`: where "merged today" starts. */
+export function startOfDay(at: Date): Date {
+  return new Date(at.getFullYear(), at.getMonth(), at.getDate());
+}
+
+function recentlyActive(
+  projectId: string,
+  repo: RepoData,
+  open: RepoData['open']['nodes'],
+  sinceMs: number,
+  midnight: Date,
+): boolean {
   const runs = toCiRuns('', repo);
   if (runs.some((r) => r.status !== 'completed')) return true;
+  // A PR whose checks are running, or whose mergeability GitHub is still working out, is about
+  // to change: keep polling every minute until it settles.
+  const pulls = (repo.openPulls?.nodes ?? []).map((p) => toPullRequest(projectId, p));
+  if (
+    pulls.some(
+      (p) => p.mergeable === 'unknown' || p.checks === 'pending' || p.checks === 'expected',
+    )
+  )
+    return true;
   const times = [
+    ...pulls.map((p) => p.updatedAt),
+    ...(repo.mergedPulls?.nodes ?? [])
+      .filter((p) => p.mergedAt && Date.parse(p.mergedAt) >= midnight.getTime())
+      .map((p) => p.updatedAt),
     ...open.map((i) => i.updatedAt),
     ...(repo.closed?.nodes ?? []).map((i) => i.updatedAt),
     ...runs.map((r) => r.updatedAt),

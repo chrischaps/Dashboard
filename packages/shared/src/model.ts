@@ -104,6 +104,52 @@ export interface CiRun {
   updatedAt: string;
 }
 
+/**
+ * What GitHub's `statusCheckRollup` says about a commit's checks, lower-cased. `expected` is a
+ * required check that hasn't reported yet; a PR whose head has no checks at all has null.
+ */
+export type ChecksState = 'success' | 'failure' | 'error' | 'pending' | 'expected';
+
+/** `mergeable`, lower-cased. GitHub works it out in the background, so a new PR starts unknown. */
+export type Mergeable = 'mergeable' | 'conflicting' | 'unknown';
+
+/**
+ * One pull request (#77): every open one, and the ones merged since local midnight. Agents open
+ * PRs as the same GitHub user Chris reviews as, so there's no review decision to keep: it would
+ * always be empty.
+ */
+export interface PullRequest {
+  projectId: string;
+  n: number;
+  title: string;
+  url: string;
+  state: 'open' | 'merged';
+  isDraft: boolean;
+  headRef: string;
+  /** The head commit; what a merge must be pinned to. */
+  headSha: string;
+  baseRef: string;
+  mergeable: Mergeable;
+  /** `mergeStateStatus` lower-cased: clean, blocked, behind, dirty, draft, has_hooks, unstable, unknown. */
+  mergeState: string;
+  /** The head commit's checks; null when it has none. */
+  checks: ChecksState | null;
+  additions: number;
+  deletions: number;
+  changedFiles: number;
+  /** Conversation comments, not review threads. */
+  comments: number;
+  /** The issues in this repo it closes (`closingIssuesReferences`). */
+  closes: number[];
+  /** Its issue: the first it closes, else the `issue-<n>` in its branch name. */
+  issueN: number | null;
+  /** The first presentation its body links to (`findPresentations`, presentations.ts). */
+  presentation: string | null;
+  createdAt: string;
+  updatedAt: string;
+  mergedAt: string | null;
+}
+
 /** One row of the `event` table: the Stream, and the log `/events` resumes from. */
 export interface StreamEntry {
   id: number;
@@ -116,6 +162,42 @@ export interface StreamEntry {
 
 /** Issues are keyed by project and number, e.g. `dashboard#3`. */
 export const issueKey = (projectId: string, n: number): string => `${projectId}#${n}`;
+
+/** Pull requests too: GitHub numbers issues and PRs from one sequence, so keys never collide. */
+export const pullKey = issueKey;
+
+/**
+ * The issue a branch is named for: `issue-582` (Soba, the Capitol), `claude/issue-77-6d7c41`
+ * (a desktop-app worktree). Null for any other name.
+ */
+export function branchIssue(branch: string): number | null {
+  const m = /(?:^|[/_-])issue-(\d+)(?=$|[/_-])/.exec(branch);
+  return m ? Number(m[1]) : null;
+}
+
+/**
+ * The session working on a PR: one in the PR's project whose name carries its issue's `#N`
+ * (DESIGN.md §6), else one running in a worktree on its branch. The newest wins. Sessions come
+ * and go every few seconds, so this is worked out when it's asked, never stored on the PR.
+ */
+export function pullSession(
+  pr: PullRequest,
+  sessions: Record<string, Session>,
+  worktrees: Record<string, Worktree>,
+): Session | null {
+  const all = Object.values(sessions).filter((s) => s.projectId === pr.projectId);
+  const onBranch = new Set(
+    Object.values(worktrees)
+      .filter((w) => w.projectId === pr.projectId && w.branch === pr.headRef)
+      .map((w) => w.path.replace(/\\/g, '/').toLowerCase()),
+  );
+  const newest = (list: Session[]) =>
+    list.sort((a, b) => b.startedAt.localeCompare(a.startedAt))[0] ?? null;
+  return (
+    (pr.issueN !== null ? newest(all.filter((s) => s.issueN === pr.issueN)) : null) ??
+    newest(all.filter((s) => onBranch.has(s.cwd.replace(/\\/g, '/').toLowerCase())))
+  );
+}
 
 // --- Issue focus (#17) ---------------------------------------------------------------------
 
