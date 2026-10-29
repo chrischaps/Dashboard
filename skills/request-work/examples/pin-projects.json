@@ -1,0 +1,87 @@
+{
+  "schema": "signal.request-work.proposal/1",
+  "request": {
+    "text": "Let me pin a project so it stays at the front of the Field even when it's quiet.\nOn my phone the pinned ones should come first in the list too.",
+    "images": ["img-field-1"],
+    "project": "chrischaps/Dashboard"
+  },
+  "summary": "A pin per project, stored by the daemon, that the Field and its phone list both honour.",
+  "kind": "feature",
+  "bodyOfWork": {
+    "new": {
+      "title": "Pinned projects on the Field",
+      "why": "The Field sets quiet projects back by recency, which is right for most of them and wrong for the one Chris is about to return to. A pin keeps a chosen project at the front until it's unpinned."
+    }
+  },
+  "tickets": [
+    {
+      "key": "a",
+      "title": "Store a pin per project",
+      "kind": "feature",
+      "why": "A pin has to survive a restart and reach every open tab, so the daemon owns it, like everything else the Field draws.",
+      "scope": [
+        "A `pinned` column on `project`, and `project.pinned` / `project.unpinned` events",
+        "`POST /api/projects/:id/pin` with `{ pinned }`, token required"
+      ],
+      "doneWhen": ["Pinning in one tab moves the pane in another within a second"],
+      "impact": { "level": "medium", "reason": "Nothing shows yet, but both views wait on it" },
+      "complexity": {
+        "level": "low",
+        "reason": "One column, one route, one event, as #14 added the board's"
+      },
+      "labels": ["daemon"],
+      "dependsOn": [],
+      "risks": [],
+      "images": [],
+      "duplicateOf": null
+    },
+    {
+      "key": "b",
+      "title": "Pinned panes hold the front of the Field",
+      "kind": "feature",
+      "why": "The pane Chris pinned should sit in the front row at full size, however long it has been quiet.",
+      "scope": [
+        "Pinned panes skip the recency set-back and sort first",
+        "A pin toggle on the pane's menu, and `P` on a focused pane"
+      ],
+      "doneWhen": [
+        "A pinned project untouched for a month sits in the front row at full size",
+        "Reduced motion still moves it without animation"
+      ],
+      "impact": { "level": "high", "reason": "Every morning glance starts from the Field" },
+      "complexity": {
+        "level": "medium",
+        "reason": "The layout's sizing has to treat pins as a separate band"
+      },
+      "labels": ["ui"],
+      "dependsOn": ["a"],
+      "risks": [
+        {
+          "risk": "Too many pins flatten the Field back into a list",
+          "likelihood": "medium",
+          "mitigation": "Cap the front band at three; a fourth pin asks which to drop"
+        }
+      ],
+      "images": ["img-field-1"],
+      "duplicateOf": null
+    },
+    {
+      "key": "c",
+      "title": "Pinned projects first in the phone list",
+      "kind": "feature",
+      "why": "Below 760 px the Field is a stacked list (DESIGN.md §3), and the pin should mean the same thing there.",
+      "scope": ["The stacked list sorts pinned projects first, with a pin mark"],
+      "doneWhen": ["At 390 px wide, pinned projects lead the list"],
+      "impact": {
+        "level": "medium",
+        "reason": "Phone use is the quick check, where order matters most"
+      },
+      "complexity": { "level": "low", "reason": "The list already sorts; this adds a key" },
+      "labels": ["ui"],
+      "dependsOn": ["a", "b"],
+      "risks": [],
+      "images": [],
+      "duplicateOf": null
+    }
+  ]
+}
