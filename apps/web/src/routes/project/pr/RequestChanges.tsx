@@ -7,13 +7,14 @@ import {
   type PrActionResponse,
   type PullDetail,
   type PullRequest,
+  type ReviewDraft,
   type SentReview,
 } from '@signal/shared';
 import { postSessionAction } from '../../../actions/sessions/model';
 import { useSignal } from '../../../store/signal';
 import { Button, asksFirst } from '../../../ui/primitives';
 import type { Drafts } from './drafts';
-import { postPrAction } from './PrActions';
+import { postPrAction } from './post';
 
 type Handed = { tone: 'ok' | 'error'; res: PrActionResponse | null; text: string };
 
@@ -24,6 +25,127 @@ const ROUTE_LABEL: Record<HandoffRoute['how'], string> = {
   cloud: 'a cloud follow-up',
   launch: 'a new session',
 };
+
+/**
+ * Sending a "Changes requested:" review and handing it to the agent that wrote the PR: the
+ * machinery Request changes and Request resolution share. `route` is who would get it now.
+ */
+export function useHandBack(
+  projectId: string,
+  pr: number,
+  known: PullRequest | null,
+  onActed: () => void,
+) {
+  const sessions = useSignal((s) => s.state.sessions);
+  const worktrees = useSignal((s) => s.state.worktrees);
+  const runs = useSignal((s) => s.state.runs);
+  const [busy, setBusy] = useState<'review' | 'handoff' | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [sent, setSent] = useState<SentReview | null>(null);
+  const [handed, setHanded] = useState<Handed | null>(null);
+  const [interrupt, setInterrupt] = useState(false);
+
+  const route = known ? handoffRoute(known, { sessions, worktrees, runs }, { interrupt }) : null;
+  const busyBackground =
+    route?.how === 'copy' && route.kind === 'background' && route.status === 'working';
+
+  const handOver = async (reviewId: number) => {
+    setBusy('handoff');
+    const res = await postPrAction(projectId, pr, 'handoff', { reviewId, interrupt });
+    setBusy(null);
+    if ('error' in res) setHanded({ tone: 'error', res: null, text: res.error });
+    else setHanded({ tone: res.ok ? 'ok' : 'error', res, text: res.message });
+    onActed();
+  };
+
+  /** Posts the review on `headSha`; once it's up, `onPosted`, then the handoff. */
+  const send = async (
+    headSha: string,
+    summary: string,
+    comments: ReviewDraft[],
+    onPosted?: () => void,
+  ) => {
+    setError(null);
+    setHanded(null);
+    setBusy('review');
+    const res = await postPrAction(projectId, pr, 'review', { headSha, summary, comments });
+    setBusy(null);
+    if ('error' in res || !res.ok || !res.review) {
+      setError('error' in res ? res.error : res.message);
+      onActed();
+      return;
+    }
+    setSent(res.review);
+    onPosted?.();
+    await handOver(res.review.id);
+  };
+
+  return {
+    route,
+    busyBackground,
+    busy,
+    error,
+    setError,
+    sent,
+    handed,
+    interrupt,
+    setInterrupt,
+    send,
+    handOver,
+  };
+}
+
+export type HandBack = ReturnType<typeof useHandBack>;
+
+/** The interrupt box, for a background session that's mid-turn (or once it's ticked). */
+export function InterruptToggle({ hand }: { hand: HandBack }) {
+  if (!(hand.busyBackground || (hand.route?.how === 'resume' && hand.interrupt))) return null;
+  return (
+    <label className="prchanges-interrupt">
+      <input
+        type="checkbox"
+        checked={hand.interrupt}
+        onChange={(e) => hand.setInterrupt(e.target.checked)}
+      />
+      <span>interrupt it: stop the turn it's in and resume it with the review</span>
+    </label>
+  );
+}
+
+/** What came of it: the error (and what's kept), or the review posted and who has it. */
+export function HandBackOutcome({ hand, kept }: { hand: HandBack; kept?: string }) {
+  const { sent } = hand;
+  return (
+    <>
+      {hand.error && (
+        <div className="proutcome" data-tone="error" role="status">
+          <p>{hand.error}</p>
+          {kept && <p className="prfocus-quiet">{kept}</p>}
+        </div>
+      )}
+      {sent && (
+        <Sent
+          review={sent}
+          handed={hand.handed}
+          busy={hand.busy === 'handoff'}
+          onRetry={() => void hand.handOver(sent.id)}
+        />
+      )}
+    </>
+  );
+}
+
+/** Where the review goes, and why there. */
+export function RouteLine({ route }: { route: HandoffRoute }) {
+  return (
+    <>
+      <span className="prchanges-how" data-how={route.how}>
+        {ROUTE_LABEL[route.how]}
+      </span>{' '}
+      {route.why}
+    </>
+  );
+}
 
 /**
  * Request changes (#81): the line comments drafted in the diff, and a summary, sent as one
@@ -49,15 +171,8 @@ export function RequestChanges({
   onJump: (path: string) => void;
   onActed: () => void;
 }) {
-  const sessions = useSignal((s) => s.state.sessions);
-  const worktrees = useSignal((s) => s.state.worktrees);
-  const runs = useSignal((s) => s.state.runs);
+  const hand = useHandBack(projectId, pr, known, onActed);
   const [step, setStep] = useState(false);
-  const [busy, setBusy] = useState<'review' | 'handoff' | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [sent, setSent] = useState<SentReview | null>(null);
-  const [handed, setHanded] = useState<Handed | null>(null);
-  const [interrupt, setInterrupt] = useState(false);
   const box = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -65,47 +180,20 @@ export function RequestChanges({
   }, [step]);
 
   const open = (detail?.state ?? known?.state) === 'open';
-  if (!open && !sent) return null;
+  if (!open && !hand.sent) return null;
 
+  const { route, busy } = hand;
   const count = drafts.drafts.length;
-  const route = known ? handoffRoute(known, { sessions, worktrees, runs }, { interrupt }) : null;
-  const busyBackground =
-    route?.how === 'copy' && route.kind === 'background' && route.status === 'working';
   const pinned = drafts.sha;
   // Line comments, a summary, or both: a request with no line comment is about the PR in general.
   const off = !detail || busy !== null || !pinned;
   const canSend = count > 0 || drafts.summary.trim() !== '';
   const title = !detail ? 'Reading the PR…' : undefined;
 
-  const handOver = async (reviewId: number) => {
-    setBusy('handoff');
-    const res = await postPrAction(projectId, pr, 'handoff', { reviewId, interrupt });
-    setBusy(null);
-    if ('error' in res) setHanded({ tone: 'error', res: null, text: res.error });
-    else setHanded({ tone: res.ok ? 'ok' : 'error', res, text: res.message });
-    onActed();
-  };
-
   const send = async () => {
     if (!pinned) return;
     setStep(false);
-    setError(null);
-    setHanded(null);
-    setBusy('review');
-    const res = await postPrAction(projectId, pr, 'review', {
-      headSha: pinned,
-      summary: drafts.summary,
-      comments: drafts.drafts,
-    });
-    setBusy(null);
-    if ('error' in res || !res.ok || !res.review) {
-      setError('error' in res ? res.error : res.message);
-      onActed();
-      return;
-    }
-    setSent(res.review);
-    drafts.clear();
-    await handOver(res.review.id);
+    await hand.send(pinned, drafts.summary, drafts.drafts, drafts.clear);
   };
 
   const onKey = (e: KeyboardEvent) => {
@@ -126,7 +214,7 @@ export function RequestChanges({
           title={title}
           onClick={() => {
             if (off) return;
-            setError(null);
+            hand.setError(null);
             setStep(!step);
           }}
         >
@@ -201,22 +289,10 @@ export function RequestChanges({
             </dd>
             <dt>to</dt>
             <dd>
-              <span className="prchanges-how" data-how={route.how}>
-                {ROUTE_LABEL[route.how]}
-              </span>{' '}
-              {route.why}
+              <RouteLine route={route} />
             </dd>
           </dl>
-          {(busyBackground || (route.how === 'resume' && interrupt)) && (
-            <label className="prchanges-interrupt">
-              <input
-                type="checkbox"
-                checked={interrupt}
-                onChange={(e) => setInterrupt(e.target.checked)}
-              />
-              <span>interrupt it: stop the turn it's in and resume it with the review</span>
-            </label>
-          )}
+          <InterruptToggle hand={hand} />
           <div className="prconfirm-do">
             <Button
               variant="attention"
@@ -233,20 +309,7 @@ export function RequestChanges({
         </div>
       )}
 
-      {error && (
-        <div className="proutcome" data-tone="error" role="status">
-          <p>{error}</p>
-          <p className="prfocus-quiet">The drafts are kept.</p>
-        </div>
-      )}
-      {sent && (
-        <Sent
-          review={sent}
-          handed={handed}
-          busy={busy === 'handoff'}
-          onRetry={() => void handOver(sent.id)}
-        />
-      )}
+      <HandBackOutcome hand={hand} kept="The drafts are kept." />
     </div>
   );
 }

@@ -31,6 +31,11 @@ export interface SkillInput {
   max?: number;
   /** For `images`: the most bytes each may be, at most `IMAGE_MAX_BYTES` (the default). */
   maxBytes?: number;
+  /**
+   * Left out of the generic inputs form: a value a panel sends, never typed (request-work's
+   * `previous` and `note`, which "Ask again" fills, #108).
+   */
+  hidden?: boolean;
 }
 
 /**

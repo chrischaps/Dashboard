@@ -3,9 +3,11 @@ import type { Run } from './actions.ts';
 import type { PullRequest, Session, Worktree } from './model.ts';
 import {
   checkDrafts,
+  conflictsSummary,
   handoffBrief,
   handoffRoute,
   isChangesRequest,
+  isConflictsRequest,
   reviewBody,
   reviewPayload,
   reviewSessionName,
@@ -287,5 +289,32 @@ describe('handoffBrief', () => {
   it('tells a new session where the branch is', () => {
     expect(handoffBrief(pr, review, 'launch')).toContain(`git fetch origin ${pr.headRef}`);
     expect(handoffBrief(pr, review, 'resume')).not.toContain('git fetch');
+  });
+});
+
+describe('Request resolution', () => {
+  const body = reviewBody(conflictsSummary('main'), 0);
+  const review = { url: `${pr.url}#pullrequestreview-2`, body, commitId: SHA, comments: [] };
+
+  it('is a request for changes, so the PR reads "agent working" until a push', () => {
+    expect(body).toBe('Changes requested: Resolve the merge conflicts with main.');
+    expect(isChangesRequest(body)).toBe(true);
+    expect(isConflictsRequest(body)).toBe(true);
+    expect(isConflictsRequest('Changes requested: two things.')).toBe(false);
+  });
+
+  it("carries Chris's note after the request", () => {
+    expect(conflictsSummary('main', "  Keep main's schema.  ")).toBe(
+      "Resolve the merge conflicts with main. Keep main's schema.",
+    );
+  });
+
+  it('tells the agent to merge the base in, not rebase, and push to the same branch', () => {
+    const brief = handoffBrief(pr, review, 'resume');
+    expect(brief).toContain('git merge origin/main');
+    expect(brief).toContain("Merge, don't rebase");
+    expect(brief).toContain(`Push to the same branch, ${pr.headRef}`);
+    expect(brief).not.toContain('Make the changes it asks for.');
+    expect(handoffBrief(pr, review, 'launch')).toContain(`git fetch origin ${pr.headRef}`);
   });
 });

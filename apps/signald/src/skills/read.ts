@@ -212,8 +212,8 @@ export function readDashboard(
 }
 
 /**
- * `- issue` or `- { name, label, type, required, default, options }`, plus `maxLength` for a
- * `text` input and `max` and `maxBytes` for an `images` one (#104).
+ * `- issue` or `- { name, label, type, required, default, options, hidden }`, plus `maxLength`
+ * for a `text` input and `max` and `maxBytes` for an `images` one (#104).
  */
 function readInput(item: unknown): SkillInput | string {
   if (typeof item === 'string' && item.trim())
@@ -235,6 +235,7 @@ function readInput(item: unknown): SkillInput | string {
   } else if (typeof d === 'string' || typeof d === 'number' || typeof d === 'boolean')
     input.default = d;
   if (Array.isArray(item.options)) input.options = item.options.map(String);
+  if (item.hidden === true) input.hidden = true;
 
   // Limits: a whole number in range, or the input is refused rather than run unbounded.
   const limit = (key: 'maxLength' | 'max' | 'maxBytes', type: SkillInputType, top: number) => {

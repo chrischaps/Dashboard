@@ -307,6 +307,34 @@ describe('POST /api/requests/file', () => {
 });
 
 // That file.mjs's template, scripts/proposal.ts, matches request-work.ts is #105's test.
+// #108: the panel's own model, on a real request-work answer (examples/snooze-four.json: a spike,
+// a daemon ticket after it, a Field ticket after that, and a likely duplicate of #30).
+describe('the proposal panel, filing', () => {
+  it('files what the panel shows with its duplicate unchecked: an epic and three linked issues', async () => {
+    const { startDraft, toFile, hashProposal } =
+      await import('../../../web/src/actions/runs/proposal/model.js');
+    const real = JSON.parse(
+      readFileSync(skill('examples/snooze-four.json'), 'utf8'),
+    ) as RequestProposal;
+    const draft = startDraft(real);
+    expect([...draft.checked]).toEqual(['a', 'b', 'c']);
+    const shown = toFile(draft);
+    // The hash the browser computes is the one signald and file.mjs take.
+    const hash = await hashProposal(shown);
+    expect(hash).toBe(hashOf(shown));
+
+    const { file, github } = setup({ labels: ['ui', 'daemon', 'spike', 'bug'] });
+    const { run, result } = await file(shown, hash);
+    expect(run.status).toBe('done');
+    expect(result.epic?.title).toBe('Snooze a project');
+    expect(result.tickets.map((t) => t.key)).toEqual(['a', 'b', 'c']);
+    expect([...github.issues.values()].map((i) => i.title)).not.toContain(
+      real.tickets.find((t) => t.duplicateOf)!.title,
+    );
+    expect(result.links).toEqual({ subIssues: 3, blockedBy: 2 });
+  });
+});
+
 describe('file.mjs', () => {
   it('hashes a proposal the same however its keys were ordered', () => {
     const p = chain();

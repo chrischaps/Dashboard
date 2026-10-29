@@ -3,6 +3,7 @@
 // answer held to the schema, checkProposal and what a good proposal does with that request.
 //
 //   node skills/request-work/eval/run.mjs [--only id,id] [--model sonnet] [--out dir] [--cwd repo]
+//                                         [--cases file]
 //
 // Each case is `claude -p "/request-work request=… images=[…]" --output-format json
 // --json-schema <schema>` in the target repo (default: the repo this folder is in), with this
@@ -35,7 +36,10 @@ const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
 const out = resolve(opt('out', join(tmpdir(), `request-work-eval-${stamp}`)));
 mkdirSync(out, { recursive: true });
 
-const { cases } = JSON.parse(readFileSync(join(here, 'cases.json'), 'utf8'));
+// --cases <file> runs other requests the same way; fixtures resolve next to that file.
+const casesFile = resolve(opt('cases', join(here, 'cases.json')));
+const casesDir = dirname(casesFile);
+const { cases } = JSON.parse(readFileSync(casesFile, 'utf8'));
 const schema = JSON.parse(readFileSync(join(skillDir, 'result.schema.json'), 'utf8'));
 // As signald's forClaude gives it: claude refuses the draft 2020-12 `$schema` (#26).
 const forClaude = { ...schema };
@@ -59,12 +63,31 @@ function upload(rel) {
   return path.replace(/\\/g, '/');
 }
 
-/** The prompt line as signald's inputText makes it. */
+/** Long text as signald stores it (#104): `<sha256>.txt`, passed as `name=@<path>`. */
+function textUpload(text) {
+  const path = join(uploads, createHash('sha256').update(text, 'utf8').digest('hex') + '.txt');
+  writeFileSync(path, text);
+  return `@${path.replace(/\\/g, '/')}`;
+}
+
+/** A `text` input as inputText passes it: short and one line inline, otherwise as a file. */
+const textInput = (s) =>
+  s.length <= 300 && !/[\r\n]/.test(s)
+    ? /^[^\s"'\\]+$/.test(s)
+      ? s
+      : JSON.stringify(s)
+    : textUpload(s);
+
+/**
+ * The prompt line as signald's inputText makes it, inputs in SKILL.md's order. An "ask again"
+ * case (#108) adds `note` and `previous`, a proposal file next to cases.json.
+ */
 function prompt(c) {
-  const parts = [
-    `request=${/^[^\s"'\\]+$/.test(c.request) ? c.request : JSON.stringify(c.request)}`,
-  ];
+  const parts = [`request=${textInput(c.request)}`];
   if (c.images?.length) parts.push(`images=${JSON.stringify(c.images.map(upload))}`);
+  if (c.note) parts.push(`note=${textInput(c.note)}`);
+  if (c.previous)
+    parts.push(`previous=${textUpload(readFileSync(join(casesDir, c.previous), 'utf8'))}`);
   return `/request-work ${parts.join(' ')}`;
 }
 

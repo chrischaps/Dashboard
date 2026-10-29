@@ -1,4 +1,4 @@
-import { dockedSkills, skillLabel, type Skill } from '@signal/shared';
+import { dockedSkills, isRequestWork, skillLabel, type Skill } from '@signal/shared';
 
 /**
  * A `dashboard.icon` word to the glyph the dock draws. Glass draws state with type, not
@@ -74,7 +74,8 @@ export interface Dock {
  * skills is `dockedSkills` (shared, tested against the registry); this only splits it.
  */
 export function dockFor(skills: Record<string, Skill>, projectId: string | null): Dock {
-  const all = dockedSkills(skills, projectId);
+  // Request Work has its own button beside the dock (#107).
+  const all = dockedSkills(skills, projectId).filter((s) => !isRequestWork(s));
   const featured = all.filter((s) => s.dashboard || s.source !== 'plugin');
   const more = all.filter((s) => !s.dashboard && s.source === 'plugin');
   return { featured, more };

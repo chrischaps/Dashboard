@@ -4,41 +4,17 @@ import {
   heldAfterMerge,
   mergeBlock,
   mergeFacts,
-  prActionPath,
   type HeldClaim,
   type PrActionRequest,
-  type PrActionResponse,
   type PrVerb,
   type PullDetail,
   type PullRequest,
 } from '@signal/shared';
 import { useSignal } from '../../../store/signal';
-import { signalFetch } from '../../../token';
 import { Button, asksFirst } from '../../../ui/primitives';
 import { PR_ACTIONS } from './actions';
-
-/** What PR focus does to the PR in front of it (#80); #81 adds Request changes beside these. */
-export async function postPrAction(
-  projectId: string,
-  n: number,
-  verb: PrVerb,
-  body: PrActionRequest = {},
-): Promise<PrActionResponse | { error: string }> {
-  try {
-    const res = await signalFetch(prActionPath(projectId, n, verb), {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-    const json = (await res.json().catch(() => ({}))) as Partial<PrActionResponse> & {
-      error?: string;
-    };
-    if (json.verb) return json as PrActionResponse;
-    return { error: json.error ?? `signald answered ${res.status}` };
-  } catch (err) {
-    return { error: (err as Error).message };
-  }
-}
+import { postPrAction } from './post';
+import { RequestResolution } from './RequestResolution';
 
 type Step = 'merge' | 'close' | null;
 type Outcome = {
@@ -50,7 +26,8 @@ type Outcome = {
 } | null;
 
 /**
- * The actions in PR focus's "why" column: Approve & merge, Update branch, Mark ready, Close, and
+ * The actions in PR focus's "why" column: Approve & merge, Update branch, Request resolution
+ * (`RequestResolution.tsx`), Mark ready, Close, and
  * the seams still waiting (`PR_ACTIONS`). Approve & merge is off, with the reason under it, until
  * the PR can merge; it opens a confirmation that says exactly what will happen, and the merge is
  * pinned to `detail.headSha`, the commit whose diff is on screen.
@@ -157,6 +134,13 @@ export function PrActions({
               {block.why}
             </p>
           )}
+          <RequestResolution
+            projectId={projectId}
+            pr={pr}
+            detail={detail}
+            known={known}
+            onActed={onActed}
+          />
           {block?.fix === 'update' && (
             <Button
               variant="ghost"

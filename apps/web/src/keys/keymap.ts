@@ -71,6 +71,7 @@ export const KEYMAP: KeyGroup[] = [
     bindings: [
       { chords: one('→', '←'), does: 'next or previous tab, on the tab bar' },
       { chords: one('home', 'end'), does: 'first or last tab' },
+      { chords: one('r'), does: 'request work: say what should change' },
       { chords: one('esc'), does: 'back to the Field' },
     ],
   },
@@ -148,7 +149,7 @@ export const KEYMAP: KeyGroup[] = [
   {
     scope: 'forms',
     title: 'Forms',
-    where: 'launch, request changes, a note on a diff',
+    where: 'launch, request work, request changes, a note on a diff',
     bindings: [
       { chords: [['ctrl', 'enter']], does: 'send' },
       { chords: one('esc'), does: 'cancel' },
