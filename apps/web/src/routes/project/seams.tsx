@@ -4,6 +4,7 @@ import { Board } from './board/Board';
 import { CiTab } from './ci/CiTab';
 import { IssueFocus } from './focus/IssueFocus';
 import { IssuesTab } from './issues/IssuesTab';
+import { PrFocus } from './pr/PrFocus';
 import type { ProjectTabKey } from './route';
 import { SessionsTab } from './sessions/SessionsTab';
 import { VaultTab } from './vault/VaultTab';
@@ -58,6 +59,18 @@ export const PROJECT_TABS: ProjectTab[] = [
  */
 export function IssueFocusSlot(props: { projectId: string; issue: number; onClose: () => void }) {
   return <IssueFocus {...props} />;
+}
+
+/**
+ * PR focus (#79), an overlay pane like Issue focus: a pull request's why, its presentation, its
+ * checks, its diff and its conversation. It mounts while the URL has `?pr=N` (`projectPath(id,
+ * tab, { pr })`, `PR_PARAM`) and Esc closes it before anything else. Open it with
+ * `useOpenPrFocus()` or link to `prFocusPath()` (both in `pr/open.ts`): the Review lane's cards
+ * (#78), the command bar and Issue focus do. Its action seam for Approve & merge (#80) is
+ * `pr/actions.ts`; the head commit the diff shows is `PullDetail.headSha`.
+ */
+export function PrFocusSlot(props: { projectId: string; pr: number; onClose: () => void }) {
+  return <PrFocus {...props} />;
 }
 
 /**

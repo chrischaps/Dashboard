@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState, type MouseEvent } from 'react';
-import { Link } from 'react-router';
-import { issueKey } from '@signal/shared';
+import { Link, useLocation } from 'react-router';
+import { issueKey, type PullRequest } from '@signal/shared';
 import { useSignal } from '../../../store/signal';
 import { Pane } from '../../../ui/Pane';
 import { Button, Chip, asksFirst } from '../../../ui/primitives';
 import { age, webUrl } from '../../field/model';
 import { NEEDS_DECISION } from '../../field/needs';
+import { PR_PARAM } from '../route';
 import { ISSUE_ACTIONS } from './actions';
 import { Markdown } from './Markdown';
 import { Presentations } from './Presentations';
@@ -121,6 +122,7 @@ export function IssueFocus({
 
           <aside className="ifocus-side">
             <Presentations projectId={projectId} issue={issue} detail={loaded} threads={threads} />
+            <Pulls projectId={projectId} issue={issue} />
             <Threads state={threads} issue={issue} projectId={projectId} />
             <section className="ifocus-actions" aria-labelledby="ifocus-actions">
               <h3 id="ifocus-actions" className="label">
@@ -155,6 +157,46 @@ export function IssueFocus({
         </div>
       </Pane>
     </div>
+  );
+}
+
+/**
+ * The PRs for this issue (#79): ones that close it, or whose branch is named for it. Each opens
+ * in PR focus over the same tab. Nothing is drawn when there are none.
+ */
+function Pulls({ projectId, issue }: { projectId: string; issue: number }) {
+  const { pathname } = useLocation();
+  const all = useSignal((s) => s.state.pulls);
+  const pulls = Object.values(all)
+    .filter(
+      (p: PullRequest) =>
+        p.projectId === projectId && (p.issueN === issue || p.closes.includes(issue)),
+    )
+    .sort((a, b) => b.n - a.n);
+  if (pulls.length === 0) return null;
+  return (
+    <section className="ifocus-pulls" aria-labelledby="ifocus-pulls">
+      <h3 id="ifocus-pulls" className="label">
+        pull requests
+      </h3>
+      <ul>
+        {pulls.map((p) => (
+          <li key={p.n}>
+            <Link
+              className="ifocus-note"
+              to={{ pathname, search: `?${PR_PARAM}=${p.n}` }}
+              title="Open in PR focus"
+            >
+              #{p.n} {p.title}
+            </Link>
+            <span className="ifocus-terms">
+              {p.state === 'merged' ? 'merged' : p.isDraft ? 'draft' : 'open'} · +{p.additions} −
+              {p.deletions} · {p.changedFiles} files{p.checks ? ` · checks ${p.checks}` : ''}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 

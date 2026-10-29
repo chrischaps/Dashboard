@@ -1,8 +1,9 @@
-import type { Issue, Note, Project, Snapshot } from '@signal/shared';
+import type { Issue, Note, Project, PullRequest, Snapshot } from '@signal/shared';
 import type { Command, CommandContext, CommandSource } from '../actions/seams';
 import { NEEDS_DECISION } from '../routes/field/needs';
 import { webUrl } from '../routes/field/model';
 import { ISSUE_ACTIONS } from '../routes/project/focus/actions';
+import { prFocusPath } from '../routes/project/pr/open';
 import { notePath } from '../routes/project/vault/links';
 import { PROJECT_TAB_KEYS, projectPath, type ProjectTabKey } from '../routes/project/route';
 
@@ -76,8 +77,49 @@ export const goCommands: CommandSource = (ctx) => {
     const project = state.projects[issue.projectId]!;
     out.push(...issueCommands(issue, project));
   }
+
+  const pulls = Object.values(state.pulls)
+    .filter((p) => names.has(p.projectId))
+    .sort(
+      (a, b) =>
+        Number(a.state !== 'open') - Number(b.state !== 'open') ||
+        b.updatedAt.localeCompare(a.updatedAt),
+    );
+  for (const pr of pulls) out.push(...pullCommands(pr, state.projects[pr.projectId]!));
   return out;
 };
+
+/** A pull request: open it in PR focus (#79), or on GitHub. */
+function pullCommands(pr: PullRequest, project: Project): Command[] {
+  const ref = issueRef(pr.projectId, pr.n);
+  const where = [
+    project.name,
+    pr.state === 'merged' ? 'merged' : pr.isDraft ? 'draft' : 'open',
+    pr.issueN !== null ? `for #${pr.issueN}` : null,
+    pr.checks ? `checks ${pr.checks}` : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  const keywords = ['pr', 'pull', 'review', 'diff', project.name, pr.projectId, pr.headRef];
+  return [
+    {
+      id: `go:pr:${ref}`,
+      label: `PR #${pr.n} ${pr.title}`,
+      group: 'go',
+      hint: where,
+      keywords,
+      run: ({ navigate }) => navigate(prFocusPath(pr.projectId, pr.n)),
+    },
+    {
+      id: `go:pr-github:${ref}`,
+      label: `Open PR #${pr.n} on GitHub`,
+      group: 'go',
+      hint: `${pr.title} · ${project.name} ↗`,
+      keywords: ['github', pr.title, ...keywords],
+      run: () => openExternal(pr.url),
+    },
+  ];
+}
 
 function projectCommands(p: Project): Command[] {
   const keywords = [p.id, ...p.aliases];

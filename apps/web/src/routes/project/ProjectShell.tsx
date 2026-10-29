@@ -5,13 +5,13 @@ import { useSignal } from '../../store/signal';
 import { Pane } from '../../ui/Pane';
 import { age, ciLabel } from '../field/model';
 import { projectHeader, tabCounts } from './model';
-import { ISSUE_PARAM, parseIssueParam, projectPath, type ProjectTabKey } from './route';
-import { IssueFocusSlot, PROJECT_TABS, ProjectDockSlot } from './seams';
+import { ISSUE_PARAM, PR_PARAM, parseIssueParam, projectPath, type ProjectTabKey } from './route';
+import { IssueFocusSlot, PROJECT_TABS, PrFocusSlot, ProjectDockSlot } from './seams';
 
 /**
  * One project, pulled forward (DESIGN.md §4, mock-up `D-Project`): the header (name, branch,
  * CI, last commit, worktrees), the tab bar, then the tab's body from `PROJECT_TABS`. Issue
- * focus sits over all of it while `?issue=N` is set.
+ * focus sits over all of it while `?issue=N` is set, PR focus (#79) while `?pr=N` is.
  */
 export function ProjectShell({
   projectId,
@@ -32,24 +32,28 @@ export function ProjectShell({
   const counts = useMemo(() => tabCounts(state, projectId), [state, projectId]);
   const [params, setParams] = useSearchParams();
   const issue = parseIssueParam(params.get(ISSUE_PARAM));
+  const pr = parseIssueParam(params.get(PR_PARAM));
   const tabs = useRef<HTMLDivElement>(null);
 
-  const closeIssue = () =>
+  const drop = (param: string) => () =>
     setParams(
       (p) => {
-        p.delete(ISSUE_PARAM);
+        p.delete(param);
         return p;
       },
       { replace: true },
     );
+  const closeIssue = drop(ISSUE_PARAM);
+  const closePr = drop(PR_PARAM);
 
-  // Esc steps back one layer: Issue focus first, then the shell itself.
+  // Esc steps back one layer: PR focus, then Issue focus, then the shell itself.
   useEffect(() => {
     if (closing) return;
     const onKey = (e: globalThis.KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented || isTyping(e.target)) return;
       e.preventDefault();
-      if (issue !== null) closeIssue();
+      if (pr !== null) closePr();
+      else if (issue !== null) closeIssue();
       else onClose();
     };
     window.addEventListener('keydown', onKey);
@@ -178,9 +182,10 @@ export function ProjectShell({
         )}
       </section>
 
-      {head && issue !== null && (
+      {head && issue !== null && pr === null && (
         <IssueFocusSlot projectId={projectId} issue={issue} onClose={closeIssue} />
       )}
+      {head && pr !== null && <PrFocusSlot projectId={projectId} pr={pr} onClose={closePr} />}
     </div>
   );
 }

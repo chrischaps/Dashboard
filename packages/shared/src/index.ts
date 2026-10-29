@@ -40,3 +40,5 @@ export interface Health {
 }
 // Presentations: the pages that show each task's change, found where they're linked.
 export * from './presentations.ts';
+// PR focus (#79): one pull request in full, and its diff split into files and lines.
+export * from './pulls.ts';
