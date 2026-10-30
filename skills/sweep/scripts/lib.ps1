@@ -146,6 +146,7 @@ function Get-ClaudeSessions($Table) {
         [pscustomobject]@{
             pid           = [int]$s.pid
             sessionId     = $s.sessionId
+            stopId        = (Get-StopId $s)
             name          = $s.name
             cwd           = $s.cwd
             kind          = $s.kind
@@ -158,6 +159,15 @@ function Get-ClaudeSessions($Table) {
             treeRssBytes  = $(if ($proc) { Get-TreeWorkingSet $Table ([int]$s.pid) } else { $null })
         }
     }
+}
+
+# The id `claude stop` takes: the short `id` that `claude agents --json` gives a background
+# session, the first 8 characters of its uuid. Handed the full uuid, `claude stop` answers
+# "No job matching" (#170), as the Sessions tab and the retirer in signald already know.
+function Get-StopId($Session) {
+    if ($Session.PSObject.Properties['id'] -and $Session.id) { return [string]$Session.id }
+    if ($Session.sessionId) { return ([string]$Session.sessionId).Substring(0, [math]::Min(8, ([string]$Session.sessionId).Length)) }
+    return $null
 }
 
 # ---------------------------------------------------------------- repos and issues
@@ -231,7 +241,8 @@ function Get-IssueStates([string]$Owner, [string]$Name, [int[]]$Numbers) {
 # The test seams (execute.test.ps1). SWEEP_TEST_AGENTS names a file that stands in for
 # `claude agents --json`, and SWEEP_TEST_ISSUES one that maps issue numbers to a state
 # (`{ "12": "CLOSED" }`), for a repo whose origin is a local folder rather than GitHub. They
-# replace only what Sweep reads: every rule and every re-check still runs.
+# replace only what Sweep reads: every rule and every re-check still runs. SWEEP_TEST_CLAUDE
+# names a script that execute.ps1 runs in place of `claude` for `claude stop`.
 function Get-TestIssueStates([int[]]$Numbers) {
     $states = @{}
     $map = Get-Content -LiteralPath $env:SWEEP_TEST_ISSUES -Raw | ConvertFrom-Json

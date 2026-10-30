@@ -137,7 +137,7 @@ foreach ($s in $sessions) {
     if ($desktop) {
         $action = [ordered]@{ type = 'close-in-app'; manual = $true; command = @(); note = 'A desktop session: close it in the Claude app.' }
     } else {
-        $action = [ordered]@{ type = 'claude-stop'; manual = $false; command = @('claude', 'stop', $s.sessionId); note = 'Stops the background session; its conversation is kept.' }
+        $action = [ordered]@{ type = 'claude-stop'; manual = $false; command = @('claude', 'stop', $s.stopId); note = 'Stops the background session; its conversation is kept.' }
     }
     [void]$items.Add([ordered]@{
         id = "session:$($s.sessionId)"; kind = 'session'; verdict = $v; reason = $why
@@ -145,7 +145,7 @@ foreach ($s in $sessions) {
         repo = $(if ($s.repo) { "$($s.repo.owner)/$($s.repo.name)" } else { $null })
         issue = $issue; sizeBytes = $null; ramBytes = $s.treeRssBytes
         evidence = [ordered]@{
-            pid = $s.pid; sessionId = $s.sessionId; kind = $s.kind; entrypoint = $s.entrypoint; status = $s.status
+            pid = $s.pid; sessionId = $s.sessionId; stopId = $s.stopId; kind = $s.kind; entrypoint = $s.entrypoint; status = $s.status
             idleHours = $idleHours; startedAt = [DateTimeOffset]::FromUnixTimeMilliseconds($s.startedAt).ToString('o')
             rssBytes = $s.rssBytes; treeRssBytes = $s.treeRssBytes; cwdDirtyCount = $dirty; cwdIsLinkedWorktree = $s.inLinkedWorktree
         }

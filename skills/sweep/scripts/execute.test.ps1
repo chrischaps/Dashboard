@@ -14,6 +14,11 @@
   and a week-old cache, are removed; a worktree whose HEAD moves after the plan is skipped;
   and a plan whose hash doesn't match its items is refused whole.
 
+  Sessions (#170): an idle background session on a closed issue is stopped with the short
+  id `claude stop` takes, not its full uuid, by a stand-in `claude` that answers as the
+  real one does ("No job matching" for anything else); and one that ends on its own before
+  the stop is skipped, not failed.
+
   Exits 0 when every check passes, 1 otherwise. Removes its temp root either way.
 
 .EXAMPLE
@@ -97,12 +102,38 @@ try {
 
     $agents = Join-Path $root 'agents.json'
     Write-Utf8 $agents (ConvertTo-Json -Depth 4 -InputObject @(
-        [ordered]@{ pid = 999991; sessionId = 'sess-busy-15'; name = 'Fix it (#15)'; cwd = $wt[15]; kind = 'background'; status = 'busy'; startedAt = 0 }
+        [ordered]@{ pid = 999991; sessionId = 'sess-busy-15'; name = 'Fix it (#15)'; cwd = $wt[15]; kind = 'background'; status = 'busy'; startedAt = 0 },
+        # 18: idle on a closed issue, but it ends on its own between the re-check and its
+        #     stop, so `claude stop` finds no job. First, so that its stop is tried.
+        [ordered]@{ pid = 999993; id = 'b18b18b1'; sessionId = 'b18b18b1-0000-4000-8000-000000000018'; name = '#18 Ends on its own'; cwd = $repo; kind = 'background'; status = 'idle'; startedAt = 0; endsOnItsOwn = $true },
+        # 17: idle on a closed issue, so it is stopped. `id` is what `claude agents --json`
+        #     gives a background session, and the only id `claude stop` accepts.
+        [ordered]@{ pid = 999992; id = 'a17a17a1'; sessionId = 'a17a17a1-0000-4000-8000-000000000017'; name = '#17 Done and idle'; cwd = $repo; kind = 'background'; status = 'idle'; startedAt = 0 }
     ))
     $issues = Join-Path $root 'issues.json'
-    Write-Utf8 $issues '{ "11": "CLOSED", "12": "CLOSED", "13": "CLOSED", "14": "CLOSED", "15": "CLOSED", "16": "CLOSED" }'
+    Write-Utf8 $issues '{ "11": "CLOSED", "12": "CLOSED", "13": "CLOSED", "14": "CLOSED", "15": "CLOSED", "16": "CLOSED", "17": "CLOSED", "18": "CLOSED" }'
     $env:SWEEP_TEST_AGENTS = $agents
     $env:SWEEP_TEST_ISSUES = $issues
+
+    # A stand-in for `claude`, answering `claude stop` as the real one does: a running
+    # background session's short id stops it (it leaves agents.json), and anything else,
+    # the full uuid included, is "No job matching". Every call is logged. A session marked
+    # endsOnItsOwn has ended by the time anything is stopped.
+    $calls = Join-Path $root 'claude-calls.txt'
+    $fake = Join-Path $root 'claude.ps1'
+    Write-Utf8 $fake @'
+param([string]$Verb, [string]$Id)
+Add-Content -LiteralPath $env:SWEEP_TEST_CALLS -Value "$Verb $Id"
+$list = @(Get-Content -LiteralPath $env:SWEEP_TEST_AGENTS -Raw | ConvertFrom-Json | ForEach-Object { $_ } | Where-Object { -not $_.endsOnItsOwn })
+$hit = @($list | Where-Object { $_.kind -eq 'background' -and $_.id -eq $Id })
+if ($Verb -eq 'stop' -and $hit.Count) { $list = @($list | Where-Object { $_.id -ne $Id }) }
+[IO.File]::WriteAllText($env:SWEEP_TEST_AGENTS, (ConvertTo-Json -InputObject @($list) -Depth 4), (New-Object System.Text.UTF8Encoding $false))
+if ($Verb -eq 'stop' -and $hit.Count) { exit 0 }
+Write-Output "No job matching '$Id'. Run 'claude agents' to list running sessions."
+exit 1
+'@
+    $env:SWEEP_TEST_CLAUDE = $fake
+    $env:SWEEP_TEST_CALLS = $calls
 
     # ------------------------------------------------------------ the honest plan
 
@@ -122,6 +153,17 @@ try {
     Check ((Item (WtId 15)).verdict -eq 'keep') 'the inventory keeps the worktree with a busy session'
     Check ((Item 'session:sess-busy-15').verdict -eq 'keep') 'the inventory keeps the busy session'
     Check ((Item $cacheId).verdict -eq 'safe') 'the inventory calls the old cache safe'
+    $idle = Item 'session:a17a17a1-0000-4000-8000-000000000017'
+    Check ($idle.verdict -eq 'safe') 'the inventory calls the idle session on a closed issue safe'
+    Check ((@($idle.action.command) -join ' ') -eq 'claude stop a17a17a1') "  ...and its command stops it by the short id: $(@($idle.action.command) -join ' ')"
+
+    # The dry run shows the same command.
+    $dryIds = Join-Path $root 'dry-ids.txt'
+    Write-Utf8 $dryIds $idle.id
+    $r = Invoke-Sweep 'execute.ps1' @('-Plan', $planPath, '-PlanHash', $plan.planHash, '-IdsFile', $dryIds, '-DryRun', '-Report', (Join-Path $root 'dry-report.json'))
+    $dry = @(([IO.File]::ReadAllText((Join-Path $root 'dry-report.json'), [Text.Encoding]::UTF8) | ConvertFrom-Json).results | ForEach-Object { $_ })
+    Check ($r.Code -eq 0 -and $dry[0].outcome -eq 'would-run' -and $dry[0].reason -eq 'claude stop a17a17a1') "the dry run would run: $($dry[0].reason)"
+    Check (-not (Test-Path -LiteralPath $calls)) '  ...and calls nothing'
 
     # ------------------------------------------------------------ a hash that doesn't match
 
@@ -158,7 +200,9 @@ try {
     G $wt[16] push --quiet origin 'HEAD:main'
 
     $ids = Join-Path $root 'ids.txt'
-    Write-Utf8 $ids ((@((WtId 11), (WtId 12), (WtId 13), (WtId 14), (WtId 15), (WtId 16), 'session:sess-busy-15', $cacheId)) -join "`n")
+    $idle17 = 'session:a17a17a1-0000-4000-8000-000000000017'
+    $gone18 = 'session:b18b18b1-0000-4000-8000-000000000018'
+    Write-Utf8 $ids ((@((WtId 11), (WtId 12), (WtId 13), (WtId 14), (WtId 15), (WtId 16), 'session:sess-busy-15', $idle17, $gone18, $cacheId)) -join "`n")
     $reportPath = Join-Path $root 'report.json'
     $r = Invoke-Sweep 'execute.ps1' @('-Plan', $forgedPath, '-PlanHash', $forged.planHash, '-IdsFile', $ids, '-Report', $reportPath)
     Check ($r.Code -eq 0 -and (Test-Path $reportPath)) 'the executor runs the forged plan and writes a report'
@@ -191,12 +235,26 @@ try {
     Check ((& git -C $repo branch --list 'issue-11') -match 'issue-11') '  ...with git worktree remove, so its branch is kept'
     $o = Outcome $cacheId
     Check ((-not (Test-Path -LiteralPath $cache)) -and $o.outcome -eq 'done') 'control: the week-old cache is deleted'
-    Check ($report.counts.done -eq 2 -and $report.counts.skipped -eq 6) "the report counts 2 done and 6 skipped (got $($report.counts.done) and $($report.counts.skipped))"
+
+    # #170: `claude stop` was handed the full uuid, and every stop failed with "No job matching".
+    $o = Outcome $idle17
+    $handed = @(if (Test-Path -LiteralPath $calls) { Get-Content -LiteralPath $calls })
+    Check ($o.outcome -eq 'done') "the idle session on a closed issue is stopped: $($o.outcome), $($o.reason)"
+    Check ($handed -contains 'stop a17a17a1') "  ...claude stop is handed the short id (calls: $($handed -join '; '))"
+    Check (-not ($handed | Where-Object { $_ -match '-0000-4000-' })) '  ...and never a full uuid'
+    Check (-not (Get-Content -LiteralPath $agents -Raw).Contains('a17a17a1')) '  ...and it no longer runs'
+    $o = Outcome $gone18
+    Check ($o.outcome -eq 'skipped' -and $o.reason -match 'already ended') "a session that ended before its stop is skipped, not failed: $($o.outcome), $($o.reason)"
+    Check ($handed -contains 'stop b18b18b1') '  ...after its stop was tried and found no job'
+
+    Check ($report.counts.done -eq 3 -and $report.counts.skipped -eq 7 -and $report.counts.failed -eq 0) "the report counts 3 done, 7 skipped and none failed (got $($report.counts.done), $($report.counts.skipped) and $($report.counts.failed))"
     Check ($report.planHash -eq $forged.planHash) 'the report names the plan it ran by its hash'
 }
 finally {
     Remove-Item Env:SWEEP_TEST_AGENTS -ErrorAction SilentlyContinue
     Remove-Item Env:SWEEP_TEST_ISSUES -ErrorAction SilentlyContinue
+    Remove-Item Env:SWEEP_TEST_CLAUDE -ErrorAction SilentlyContinue
+    Remove-Item Env:SWEEP_TEST_CALLS -ErrorAction SilentlyContinue
     if (-not $Keep) {
         & cmd.exe /c rd /s /q "$root" 2>$null | Out-Null
     }

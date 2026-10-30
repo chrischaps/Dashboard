@@ -239,6 +239,10 @@
               "evidence": {
                 "required": ["pid", "sessionId", "kind", "status", "rssBytes", "treeRssBytes"],
                 "properties": {
+                  "stopId": {
+                    "type": ["string", "null"],
+                    "description": "The short id `claude stop` takes: `id` from `claude agents --json`, the uuid's first 8 characters (#170)."
+                  },
                   "status": { "type": "string" },
                   "idleHours": { "type": ["number", "null"] }
                 }
