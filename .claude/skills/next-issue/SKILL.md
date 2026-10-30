@@ -72,7 +72,7 @@ Commit with `Closes #<n>` in the message, then:
 scripts/issue.sh land <n>
 ```
 
-`land` runs the repo's verify command from `scripts/issue.conf`. In push mode it catches up with the base branch, pushes fast-forward only and releases the claim; exit 3 is a conflict to resolve before landing again. In pr mode it pushes the branch and opens a PR; the claim stays until the PR merges and closes the issue, and then the next session start (or `scripts/issue.sh reap`) clears it. No one runs `release` after a merge.
+`land` runs the repo's verify command from `scripts/issue.conf`. In push mode it catches up with the base branch, pushes fast-forward only and releases the claim; exit 3 is a conflict to resolve before landing again. In pr mode it pushes the branch and opens a PR; the claim stays until the PR merges and closes the issue, and then the release-claim workflow (`.github/workflows/release-claim.yml`) clears it within a minute, with the next session start's `reap` as a backstop. No one runs `release` after a merge.
 
 Post a closing comment on the issue saying what was built and how it was verified. Then remove your worktree from the main checkout (`git worktree remove ../<repo>-<n>`).
 

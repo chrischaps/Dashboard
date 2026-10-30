@@ -26,13 +26,20 @@
 #                                             pushes to it and releases; pr mode
 #                                             pushes the branch and opens a PR
 #   scripts/issue.sh mine <n> [--offline]     exit 0 if you hold n here (hooks)
-#   scripts/issue.sh reap [--dry-run]         delete every claim whose issue is
-#                                             closed, whoever holds it
+#   scripts/issue.sh reap [--dry-run] [<n>...]
+#                                             delete every claim (or n's) whose
+#                                             issue is closed, whoever holds it
+#   scripts/issue.sh merged <pr> [--dry-run]  reap the claims of the issues a
+#                                             merged PR closes, and delete its
+#                                             issue-<n> branch
 #
 # A pr-mode land leaves its claim on origin until the PR merges, and the
-# merge closes the issue, so reap is where those claims end; the SessionStart
-# hook runs it. It is the one way to delete another agent's claim: a closed
-# issue's claim guards nothing.
+# merge closes the issue, so reap is where those claims end. The
+# release-claim workflow (.github/workflows/release-claim.yml) runs merged
+# when a PR merges and reap <n> when an issue closes, so a claim ends within
+# a minute of its issue; the SessionStart hook reaps whatever that missed.
+# Reaping is the one way to delete another agent's claim: a closed issue's
+# claim guards nothing.
 #
 # --override is for a human who knows the holder is gone (a session they
 # closed, a machine that's off). Agents use it only when asked to. The reason
@@ -85,7 +92,7 @@ LABEL=claimed
 
 die() { echo "issue.sh: $*" >&2; exit 1; }
 
-usage() { sed -n '12,30p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+usage() { sed -n '12,34p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
 
 gh_on() { [ "${CLAIM_NO_GH:-}" != 1 ]; }
 
@@ -418,16 +425,25 @@ cmd_release() {
   echo "released #$n"
 }
 
-# reap [--dry-run]: delete the claims whose issue is closed, whoever holds
-# them, drop the claimed label, and drop this checkout's records of claims
-# that are gone from origin. Each delete is leased on the sha just listed, so
-# a claim renewed or stolen meanwhile stays. A claim on an open issue, or on
-# a number GitHub doesn't answer for, is never touched.
+# reap [--dry-run] [<n>...]: delete the claims whose issue is closed (only
+# n's, when given), whoever holds them, drop the claimed label, and drop this
+# checkout's records of claims that are gone from origin. Each delete is
+# leased on the sha just listed, so a claim renewed or stolen meanwhile
+# stays. A claim on an open issue, or on a number GitHub doesn't answer for,
+# is never touched.
 cmd_reap() {
-  local dry="" claims states n sha state mins specs=() leases=() reaped=() kept=() flag spec _rest recs=() rec
-  case ${1:-} in --dry-run) dry=1 ;; "") ;; *) die "reap: unknown option $1" ;; esac
+  local dry="" only="" claims states n sha state mins specs=() leases=() reaped=() kept=() moved=() gone=() flag spec _rest recs=() rec
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --dry-run) dry=1 ;;
+      ''|*[!0-9]*) die "reap: unknown option $1" ;;
+      *) only+=" $1" ;;
+    esac
+    shift
+  done
   gh_on || die "reap reads issue states from GitHub, so it can't run with CLAIM_NO_GH=1"
   claims=$(remote_claims)
+  [ -z "$only" ] || claims=$(awk -v only="$only " 'index(only, " " $1 " ")' <<<"$claims")
   if [ -n "$claims" ]; then
     # shellcheck disable=SC2046
     fetch_claims $(cut -d' ' -f1 <<<"$claims")
@@ -457,6 +473,16 @@ cmd_reap() {
         '!') kept+=("${spec##*/issue-}") ;;
       esac
     done < <(git push --porcelain "${leases[@]}" "$REMOTE" "${specs[@]}" 2>/dev/null || true)
+    if [ ${#kept[@]} -gt 0 ]; then
+      # A refused delete is a claim that moved, or one already gone: the
+      # workflow's run for the merge and its run for the issue race each other.
+      claims=$(remote_claims)
+      for n in "${kept[@]}"; do
+        if [ -n "$(state_of "$n" "$claims")" ]; then moved+=("$n"); else gone+=("$n"); fi
+      done
+      kept=(${moved[@]+"${moved[@]}"})
+      [ ${#gone[@]} -eq 0 ] || echo "already released: $(printf '#%s ' "${gone[@]}")"
+    fi
     [ ${#kept[@]} -eq 0 ] || echo "kept $(printf '#%s ' "${kept[@]}")(changed since listed: renewed or stolen)"
     if [ ${#reaped[@]} -gt 0 ]; then
       gh issue edit "${reaped[@]}" --remove-label "$LABEL" >/dev/null 2>&1 || true
@@ -470,7 +496,9 @@ cmd_reap() {
   # made meanwhile is never taken for a gone one.
   for rec in "$(record_dir)"/issue-*; do
     [ -f "$rec" ] || continue
-    recs+=("${rec##*/issue-}")
+    n=${rec##*/issue-}
+    [ -z "$only" ] || [[ "$only " == *" $n "* ]] || continue
+    recs+=("$n")
   done
   [ ${#recs[@]} -gt 0 ] || return 0
   claims=$(remote_claims)
@@ -483,6 +511,54 @@ cmd_reap() {
       echo "dropped this checkout's record of #$n: its claim is gone from $REMOTE"
     fi
   done
+}
+
+# The issues a PR's text closes, one number per line: its closing keywords as
+# land checks for them, digits only, never the branch name.
+closing_numbers() {
+  grep -oiE '\b(close[sd]?|fix(e[sd])?|resolve[sd]?):? +#[0-9]+\b' | grep -oE '[0-9]+$' | sort -un || true
+}
+
+# Line 1 "<state> <cross-repo> <head branch> <head sha>"; then every text
+# that can close an issue: GitHub's own list of the issues the PR closes (its
+# body, and any linked by hand), the body, and each commit's message.
+JQ_PR='"\(.state) \(.isCrossRepository) \(.headRefName) \(.headRefOid)", (.closingIssuesReferences[] | "closes #\(.number)"), .body, (.commits[] | .messageHeadline, .messageBody)'
+
+# merged <pr> [--dry-run]: what the release-claim workflow runs when a PR
+# merges. Reaps the claims of the issues it closes, once GitHub has closed
+# them (the workflow's run for each issue's close catches any it hasn't
+# yet), and deletes its head branch if that is issue-<n> for one of them,
+# leased on the merged sha so work pushed after the merge stays.
+cmd_merged() {
+  local pr=${1:?PR number} dry="" info state cross branch sha nums n
+  [ "${2:-}" = --dry-run ] && dry=--dry-run
+  case $pr in *[!0-9]*) die "merged: $pr isn't a PR number" ;; esac
+  gh_on || die "merged reads the PR from GitHub, so it can't run with CLAIM_NO_GH=1"
+  info=$(gh pr view "$pr" --json state,isCrossRepository,headRefName,headRefOid,closingIssuesReferences,body,commits \
+    -q "$JQ_PR") || die "couldn't read PR #$pr"
+  read -r state cross branch sha <<<"$(head -n 1 <<<"$info")"
+  if [ "$state" != MERGED ]; then
+    echo "PR #$pr is ${state:-unknown}, not merged: every claim stays"
+    return 0
+  fi
+  nums=$(tail -n +2 <<<"$info" | closing_numbers)
+  if [ -z "$nums" ]; then
+    echo "PR #$pr closes no issue: every claim stays"
+    return 0
+  fi
+  echo "PR #$pr closes $(printf '#%s ' $nums)"
+  # shellcheck disable=SC2086
+  cmd_reap $dry $nums
+  [ "$cross" = false ] && [[ $branch =~ ^issue-([0-9]+)$ ]] || return 0
+  n=${BASH_REMATCH[1]}
+  grep -qx "$n" <<<"$nums" || return 0
+  if [ -n "$dry" ]; then
+    echo "would delete $branch, merged as PR #$pr"
+  elif git push -q --force-with-lease="refs/heads/$branch:$sha" "$REMOTE" ":refs/heads/$branch" 2>/dev/null; then
+    echo "deleted $branch, merged as PR #$pr"
+  else
+    echo "kept $branch: gone already, or it moved since the merge"
+  fi
 }
 
 run_verify() { echo "verifying: $1"; bash -c "$1" || die "verify failed; fix it, commit, land again"; }
@@ -500,8 +576,8 @@ cmd_land() {
 
   if [ "$LAND_MODE" = pr ]; then
     # The branch goes up for review; the claim stays until the PR merges and
-    # closes the issue (reap clears it then), so nobody else picks the issue
-    # up meanwhile.
+    # closes the issue (the release-claim workflow reaps it then), so nobody
+    # else picks the issue up meanwhile.
     branch=$(git branch --show-current)
     [ -n "$branch" ] && [ "$branch" != "$b" ] || die "land in pr mode needs a work branch, not $b"
     [ -z "$verify" ] || run_verify "$verify"
@@ -516,7 +592,7 @@ cmd_land() {
     else
       echo "pushed $branch"
     fi
-    echo "the claim on #$n stays until the PR merges and closes the issue; the next session start (or scripts/issue.sh reap) clears it then"
+    echo "the claim on #$n ends when the PR merges and closes the issue: the release-claim workflow releases it then, so there's nothing to run (release is for giving up)"
     return 0
   fi
 
@@ -568,5 +644,6 @@ case ${1:-} in
   land) shift; cmd_land "$@" ;;
   mine) shift; cmd_mine "$@" ;;
   reap) shift; cmd_reap "$@" ;;
+  merged) shift; cmd_merged "$@" ;;
   *) usage ;;
 esac
