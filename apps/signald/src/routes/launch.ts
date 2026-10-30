@@ -59,6 +59,7 @@ export const launchRoutesWith =
     const { config, store, requireToken, actions, issues } = deps;
     const launch = launcher({
       claude: actions.claude,
+      ...(actions.spawn ? { spawn: actions.spawn } : {}),
       issues,
       runs: actions.runs,
       snapshot: () => store.snapshot(),

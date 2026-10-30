@@ -49,6 +49,8 @@ export interface Services {
   vault?: VaultQuery;
   /** M4 (#24): how `claude` is spawned. Defaults to the real CLI; tests pass a fake. */
   claude?: Claude;
+  /** How a launch runs `git` (#163: a fetch before an epic's run). Tests pass a recorder. */
+  spawn?: RouteDeps['actions']['spawn'];
   /** PR actions (#80): how `gh` is spawned. Defaults to the real one; tests pass a recorder. */
   gh?: RouteDeps['gh'];
   /** A project's merge method and branch deletion (#80). Defaults to squash, keeping the branch. */
@@ -100,7 +102,11 @@ export function createApp(config: Config, services: Services = {}): Hono {
     pulls: services.pulls ?? pullDetails({ snapshot: () => store.snapshot(), policy: mergePolicy }),
     sizes: services.sizes,
     vault: services.vault ?? vaultQuery(store.db, { hydrate: false }),
-    actions: { claude: services.claude ?? claudeCli(), runs: runsOf(store) },
+    actions: {
+      claude: services.claude ?? claudeCli(),
+      runs: runsOf(store),
+      ...(services.spawn ? { spawn: services.spawn } : {}),
+    },
     gh: services.gh ?? ((args, options) => run('gh', args, options)),
     mergePolicy,
     sweep: {

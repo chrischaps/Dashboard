@@ -366,8 +366,11 @@ export function epicBlocker(
   return null;
 }
 
-/** What Start does, said beside the graph: what starts now, what waits, and the close-out. */
-export function epicPlanText(layout: EpicLayout, epic: number): string {
+/**
+ * What Start does, said beside the graph: what starts now, what waits, and the close-out, as
+ * `closeOutText` names it (`/close-epic 12`, or `a close-out of #12` with no skill for it).
+ */
+export function epicPlanText(layout: EpicLayout, closeOut: string): string {
   const count = (look: EpicLook) => layout.nodes.filter((n) => n.look === look).length;
   const [ready, waiting, running] = [count('ready'), count('waiting'), count('running')];
   return [
@@ -376,7 +379,7 @@ export function epicPlanText(layout: EpicLayout, epic: number): string {
       : `${ready === 1 ? `#${layout.nodes.find((n) => n.look === 'ready')!.n} starts` : `${ready} start`} now, through the queue`,
     waiting > 0 && `${waiting} as ${waiting === 1 ? 'its blockers merge' : 'their blockers merge'}`,
     running > 0 && `${running} already running, left alone`,
-    `/close-epic ${epic} last`,
+    `${closeOut} last`,
   ]
     .filter(Boolean)
     .join(' · ');

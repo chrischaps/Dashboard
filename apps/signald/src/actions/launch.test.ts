@@ -17,6 +17,7 @@ import type {
 } from '@signal/shared';
 import {
   CANCEL_EPIC_PATH,
+  CLOSE_OUT_BRIEF,
   LAUNCH_BUDGET_PATH,
   LAUNCH_EPIC_PATH,
   cancelQueuedPath,
@@ -1097,6 +1098,22 @@ describe('the agent budget and the launch queue (#132)', () => {
         const links = [link(A), link(B, [A]), link(C, [A]), ...(sibling ? [link(D)] : [])];
         return [issue(EPIC, 'open', links), ...links.map((l) => issue(l.n))];
       };
+      /** The Capitol's own copy of the close-epic skill: with it, the close-out is `/close-epic`. */
+      const closeEpicSkill = {
+        kind: 'skills.synced' as const,
+        upserted: [
+          {
+            id: `repo:${CAP}:close-epic`,
+            name: 'close-epic',
+            source: 'repo',
+            projectId: CAP,
+            path: 'C:/Users/chris/dev/TheCapitol/.claude/skills/close-epic/SKILL.md',
+            description: null,
+            dashboard: null,
+          } satisfies Skill,
+        ],
+        removed: [],
+      };
       /** A PR merged by Chris, as the GitHub collector reports it. */
       const merged = (n: number, closes: number[]) => ({
         kind: 'pr.merged' as const,
@@ -1151,25 +1168,36 @@ describe('the agent budget and the launch queue (#132)', () => {
           ]),
         ) as Ids;
 
-      /** A launcher over a store, recording every program it runs besides claude. */
+      /**
+       * A launcher over a store, recording every program it runs besides claude. `order` has both,
+       * in the order they ran: `git fetch` in a checkout, or the issue claude was launched for.
+       */
       const epicLauncher = (store: Store, claude: Claude, budget: number | null) => {
         const spawned: (readonly string[])[] = [];
+        const order: string[] = [];
         const l = launcher({
-          claude,
+          claude: (args, opts) => {
+            if (args[0] === '--bg') order.push(whatFor(args));
+            return claude(args, opts);
+          },
           runs: runsOf(store),
           snapshot: () => store.snapshot(),
           laptop: () => null,
           agentBudget: () => budget,
           occupancy: () => ({ sessions: store.sessions(), runs: store.liveRuns() }),
-          spawn: (file, args) => {
+          spawn: (file, args, opts) => {
             spawned.push([file, ...args]);
+            order.push(`${file} ${args.join(' ')} in ${opts?.cwd}`);
             return Promise.resolve(ok(''));
           },
           sleep: () => Promise.resolve(),
           linkTimeoutMs: 0,
         });
-        return { l, spawned };
+        return { l, spawned, order };
       };
+      const FETCH = 'git fetch --quiet in C:/Users/chris/dev/TheCapitol';
+      /** For the route's launcher: the fetch before each run answers at once, touching no repo. */
+      const noGit = () => Promise.resolve(ok(''));
 
       it('a chain launches A alone; B and C wait, blocked by A, holding no slot', async () => {
         const store = seeded();
@@ -1205,9 +1233,9 @@ describe('the agent budget and the launch queue (#132)', () => {
 
       it("merging A's PR queues B and C, and the drain starts them within the budget", async () => {
         const store = seeded();
-        store.publishAll(epicOf());
+        store.publishAll([...epicOf(), closeEpicSkill]);
         const { claude, launches } = manyClaude();
-        const { l, spawned } = epicLauncher(store, claude, 2);
+        const { l, spawned, order } = epicLauncher(store, claude, 2);
         const answer = await l.launchEpic(epicBody());
         if (!answer.ok) throw new Error(answer.error);
         const ids = idsOf(answer.outcomes);
@@ -1261,9 +1289,45 @@ describe('the agent budget and the launch queue (#132)', () => {
           '/close-epic',
         ]);
         expect(launches.at(-1)!.args.at(-1)).toMatch(/^\/close-epic 600\b/);
-        // Signal never merged anything: claude was only asked to start sessions and list them.
-        expect(spawned).toEqual([]);
+        // Signal never merged anything: claude was only asked to start sessions and list them,
+        // and git only to fetch, so each one starts from the merges that released it (#163).
+        expect(spawned.every((s) => s.join(' ') === 'git fetch --quiet')).toBe(true);
+        expect(order).toEqual([FETCH, '#601', FETCH, '#602', FETCH, '#603', FETCH, '/close-epic']);
         expect(launches.every((x) => x.args[0] === '--bg')).toBe(true);
+        store.close();
+      });
+
+      it('runs released together share one fetch, before either starts (#163)', async () => {
+        const store = seeded();
+        store.publishAll(epicOf());
+        const { claude } = manyClaude();
+        const { l, order } = epicLauncher(store, claude, null);
+        const answer = await l.launchEpic(epicBody());
+        if (!answer.ok) throw new Error(answer.error);
+        l.release([{ projectId: CAP, n: A }]);
+        await l.drain().started;
+        // Two fetches in one checkout fight over its lock, so B and C wait on the same one.
+        expect(order).toEqual([FETCH, '#601', FETCH, '#602', '#603']);
+        store.close();
+      });
+
+      it('asks for the close-out in words where the project has no close-epic skill (#163)', async () => {
+        const store = seeded();
+        store.publishAll(epicOf());
+        const { claude, launches } = manyClaude();
+        const { l } = epicLauncher(store, claude, null);
+        const answer = await l.launchEpic(epicBody());
+        if (!answer.ok) throw new Error(answer.error);
+        const ids = idsOf(answer.outcomes);
+        // In close-out, the sandbox's close-out was handed `/close-epic 1`, which its claude
+        // answered with "Unknown command: /close-epic" and nothing else.
+        store.publishAll([issue(A, 'closed'), issue(B, 'closed'), issue(C, 'closed')]);
+        expect(l.release().released.map((r) => r.id)).toContain(ids.close);
+        await l.drain().started;
+        const prompt = launches.at(-1)!.args.at(-1)!;
+        expect(prompt).not.toMatch(/^\//);
+        expect(prompt).toContain(`Issue #${EPIC} in ${CAP}: Run an epic`);
+        expect(prompt).toContain(CLOSE_OUT_BRIEF);
         store.close();
       });
 
@@ -1333,7 +1397,7 @@ describe('the agent budget and the launch queue (#132)', () => {
         const store = opened(dbPath);
         store.publishAll(epicOf());
         const { claude, launches } = manyClaude();
-        const app = createApp(config, { store, claude });
+        const app = createApp(config, { store, claude, spawn: noGit });
         const post = (path: string, json: unknown, token: string | null = config.token) =>
           app.request(at(path), {
             method: 'POST',
@@ -1368,12 +1432,9 @@ describe('the agent budget and the launch queue (#132)', () => {
         );
         await expect.poll(() => store.run(ids.close)!.status).toBe('running');
         expect(statusOf(store, ids)).toMatchObject({ [A]: 'done', [B]: 'done', [C]: 'done' });
-        expect(launches.map((x) => whatFor(x.args))).toEqual([
-          '#601',
-          '#602',
-          '#603',
-          '/close-epic',
-        ]);
+        // The Capitol has no close-epic skill here, so the close-out is asked in words.
+        expect(launches.map((x) => whatFor(x.args))).toEqual(['#601', '#602', '#603', '#600']);
+        expect(launches.at(-1)!.args.at(-1)).toContain(CLOSE_OUT_BRIEF);
         store.close();
       });
 
@@ -1386,7 +1447,7 @@ describe('the agent budget and the launch queue (#132)', () => {
           args.includes('#601 ticket 601')
             ? Promise.resolve({ stdout: '', stderr: 'Workspace not trusted.', exitCode: 1 })
             : works(args, opts);
-        const app = createApp(config, { store, claude });
+        const app = createApp(config, { store, claude, spawn: noGit });
         const res = await app.request(at(LAUNCH_EPIC_PATH), {
           method: 'POST',
           headers: { 'content-type': 'application/json', 'x-signal-token': config.token },
@@ -1430,6 +1491,7 @@ describe('the agent budget and the launch queue (#132)', () => {
         createApp(config, {
           store: after,
           claude: second.claude,
+          spawn: noGit,
           ready: new Promise<void>((r) => (ready = r)),
         });
         // The GitHub collector's first pass reads #601 closed; nothing moves before it's done.
@@ -1449,7 +1511,7 @@ describe('the agent budget and the launch queue (#132)', () => {
         const store = opened(dbPath);
         store.publishAll([...epicOf(true), session('a')]);
         const { claude, launches } = manyClaude();
-        const app = createApp(config, { store, claude });
+        const app = createApp(config, { store, claude, spawn: noGit });
         const { l } = epicLauncher(store, claude, 1);
         const answer = await l.launchEpic(epicBody());
         if (!answer.ok) throw new Error(answer.error);

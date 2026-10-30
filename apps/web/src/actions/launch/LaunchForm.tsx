@@ -6,6 +6,8 @@ import {
   LAUNCH_MODES,
   LAUNCH_PATH,
   LAUNCH_TARGETS_PATH,
+  closeOutSkill,
+  closeOutText,
   dockedSkills,
   epicGraph,
   queuedText,
@@ -113,6 +115,8 @@ export function LaunchForm({ request, onClose }: { request: LaunchRequest; onClo
     [epicIssue, issueState],
   );
   const layout = useMemo(() => (graph ? layoutEpic(graph, running) : null), [graph, running]);
+  // `/close-epic n` where the project has that skill; elsewhere signald asks for it in words.
+  const closeOut = epicN === null ? '' : closeOutText(epicN, closeOutSkill(skills, projectId));
 
   const dialog = useRef<HTMLDivElement>(null);
   useEffect(() => dialog.current?.focus(), []);
@@ -302,7 +306,7 @@ export function LaunchForm({ request, onClose }: { request: LaunchRequest; onClo
                   <h3 id="lf-epic-title" className="label">
                     #{epicN} {epicIssue?.title ?? ''} · sub-issues
                   </h3>
-                  {layout && <span className="lf-epic-plan">{epicPlanText(layout, epicN)}</span>}
+                  {layout && <span className="lf-epic-plan">{epicPlanText(layout, closeOut)}</span>}
                 </header>
                 {layout ? (
                   <>
@@ -323,9 +327,9 @@ export function LaunchForm({ request, onClose }: { request: LaunchRequest; onClo
                 ) : null}
                 <p className="lf-epic-terms">
                   Start launches only the ready ones, through the queue like any launch. Each of the
-                  rest starts by itself once what it waits on merges, and{' '}
-                  <code>/close-epic {epicN}</code> runs last, when every sub-issue is closed.{' '}
-                  <strong>Signal never merges:</strong> only a merge you make lets the next one go.
+                  rest starts by itself once what it waits on merges, and <code>{closeOut}</code>{' '}
+                  runs last, when every sub-issue is closed. <strong>Signal never merges:</strong>{' '}
+                  only a merge you make lets the next one go.
                 </p>
               </section>
             )}

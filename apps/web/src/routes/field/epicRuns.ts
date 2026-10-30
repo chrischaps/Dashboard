@@ -262,7 +262,12 @@ export function epicProgress(
     };
   };
   const items = subs.map((s) => item(s.n, s.title, false));
-  if (latest.has(epic)) items.push(item(epic, `/close-epic ${epic}`, true));
+  // The close-out runs `/close-epic n` where that skill is, and is asked in words elsewhere.
+  const closer = latest.get(epic);
+  if (closer)
+    items.push(
+      item(epic, closer.args.at(-1)?.startsWith('/') ? `/close-epic ${epic}` : 'close-out', true),
+    );
   const counts: Partial<Record<EpicStep, number>> = {};
   for (const i of items) counts[i.step] = (counts[i.step] ?? 0) + 1;
   return { items, counts };
