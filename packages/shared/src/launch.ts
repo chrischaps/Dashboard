@@ -120,8 +120,13 @@ export const runsHere = (target: RunTarget | null): boolean =>
 
 /** A queued launch's place: when it joined, and what it needs to start without its request. */
 export interface QueuedPlace {
-  /** Epoch ms, strictly increasing within a signald, so the order is never a tie. */
+  /**
+   * The order key: epoch ms, strictly increasing within a signald, so the order is never a tie.
+   * A reorder (#150) swaps keys between runs, so after one it is a place, not a time.
+   */
   at: number;
+  /** When it joined, once a reorder has moved its `at` (#150); `at` until then. */
+  joined?: number;
   name: string;
   /** `Planned.cwd`, for #81's review fixer; null starts in the project's checkout. */
   cwd: string | null;
@@ -137,6 +142,9 @@ export function queuedPlace(run: Run): QueuedPlace | null {
     ? r.queued
     : null;
 }
+
+/** When a queued launch joined the queue: its `at`, unless a reorder has moved it (#150). */
+export const joinedAt = (place: QueuedPlace): number => place.joined ?? place.at;
 
 /** The queue, next to start first. */
 export const queueOf = (runs: readonly Run[]): Run[] =>
@@ -197,3 +205,10 @@ export const LAUNCH_BUDGET_PATH = '/api/launch/budget';
 /** Cancels a queued launch (token required): it ends `stopped`, and nothing is ever spawned. */
 export const cancelQueuedPath = (runId: string): string =>
   `/api/launch/queue/${encodeURIComponent(runId)}/cancel`;
+
+/**
+ * Moves a queued launch to `position` in the queue (token required, `{ position }`, 1 for next):
+ * 409 once a drain has taken it, 404 for no such launch (#150).
+ */
+export const reorderQueuedPath = (runId: string): string =>
+  `/api/launch/queue/${encodeURIComponent(runId)}/move`;

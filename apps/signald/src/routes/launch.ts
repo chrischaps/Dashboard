@@ -31,6 +31,8 @@ import type { RouteDeps, RouteModule } from './index.js';
  *                              config.local.json (`writeAgentBudget`), then drains the queue.
  *   POST /api/launch/queue/:id/cancel   A queued launch ends `stopped`, nothing spawned; 409 once
  *                              a drain has taken it (it's starting), 404 for no such launch.
+ *   POST /api/launch/queue/:id/move     `{ position }` (1 for next) moves a queued launch, and
+ *                              answers `{ run, position }`; 409 and 404 as for cancel (#150).
  *
  * Both need the token (POSTs always do; the GET names this machine's SSH host).
  */
@@ -123,6 +125,16 @@ export const launchRoutesWith =
       const done = launch.cancel(c.req.param('id'));
       if (!done.ok) return c.json({ error: done.error }, done.status);
       return c.json({ run: done.run });
+    });
+
+    api.post('/launch/queue/:id/move', async (c) => {
+      const input = (await c.req.json().catch(() => null)) as { position?: unknown } | null;
+      const to = input?.position;
+      if (typeof to !== 'number' || !Number.isInteger(to) || to < 1)
+        return c.json({ error: 'position must be a whole number, 1 for next' }, 400);
+      const done = launch.reorder(c.req.param('id'), to);
+      if (!done.ok) return c.json({ error: done.error }, done.status);
+      return c.json({ run: done.run, position: done.position });
     });
 
     api.post('/launch', async (c) => {
