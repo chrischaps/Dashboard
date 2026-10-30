@@ -156,21 +156,38 @@ cd "$REPO"
 # reap: a closed issue's claim is deleted, whoever holds it; one on an open
 # issue, a just-closed one or a number GitHub doesn't know stays (#175). A
 # stub gh answers issue states from $GH_STATES ("<n> <STATE> <minutes since
-# closed>"), runs $GH_MEANWHILE when asked, and logs every call.
+# closed>"), runs $GH_MEANWHILE when asked, and logs every call. With
+# GH_NO_GRAPHQL set it fails every GraphQL call (gh api graphql, gh pr, gh
+# issue) the way a spent budget does, and answers the REST ones (#180): an
+# issue's state from $GH_STATES, the open PR from $GH_PULLS, and a new PR by
+# keeping each field in $GH_FIELDS/<name>.
 mkdir -p "$TMP/bin"
 cat >"$TMP/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 echo "$*" >>"$GH_LOG"
+if [ -n "${GH_NO_GRAPHQL:-}" ] && { [ "$1 $2" = "api graphql" ] || [ "$1" = pr ] || [ "$1" = issue ]; }; then
+  echo "GraphQL: API rate limit already exceeded for user ID 1." >&2
+  exit 1
+fi
 if [ "$1 $2" = "api graphql" ]; then
   [ -z "${GH_MEANWHILE:-}" ] || bash -c "$GH_MEANWHILE"
   cat "$GH_STATES"
 fi
 [ "$1 $2" != "pr view" ] || cat "$GH_PR"
+case "$*" in
+  "api repos/{owner}/{repo}/issues/"[0-9]*" -q "*)
+    n=${2##*/}; awk -v n="$n" '$1 == n' "$GH_STATES" | grep . ;;
+  "api -X GET repos/{owner}/{repo}/pulls "*) cat "$GH_PULLS" ;;
+  "api repos/{owner}/{repo}/pulls "*)
+    while [ $# -gt 0 ]; do [ "$1" != -f ] || printf '%s' "${2#*=}" >"$GH_FIELDS/${2%%=*}"; shift; done
+    echo "https://github.com/o/r/pull/99" ;;
+esac
 EOF
 chmod +x "$TMP/bin/gh"
 printf '%s\n' "20 CLOSED 600" "21 OPEN -" "22 CLOSED 3" "23 CLOSED 600" >"$TMP/states"
-export GH_LOG=$TMP/gh.log GH_STATES=$TMP/states
+export GH_LOG=$TMP/gh.log GH_STATES=$TMP/states GH_PULLS=$TMP/pulls GH_FIELDS=$TMP/fields
 withgh() { env CLAIM_NO_GH= PATH="$TMP/bin:$PATH" "$@"; }
+unlabeled() { grep -qx "api -X DELETE repos/{owner}/{repo}/issues/$1/labels/claimed" "$GH_LOG"; }
 claim_of() { git ls-remote origin "refs/heads/claim/issue-$1" | cut -f1; }
 for n in 20 21 22 23 24 25; do CLAIM_AGENT_ID=elsewhere-$n bash "$SCRIPT" claim $n --no-worktree >/dev/null; done
 git push -q origin --delete claim/issue-24 # released elsewhere; the record here outlives it
@@ -186,7 +203,7 @@ grep -q "would reap #20: elsewhere-20's claim" "$TMP/out" && grep -q "would reap
 grep -q "would drop this checkout's record of #24" "$TMP/out" \
   && ok "and the record whose claim is gone" || bad "and the record whose claim is gone"
 [ -n "$(claim_of 20)" ] && [ -n "$(claim_of 23)" ] && [ -f "$RECS/issue-20" ] && [ -f "$RECS/issue-24" ] \
-  && ! grep -q "^issue edit" "$GH_LOG" && ok "the dry run changes nothing" || bad "the dry run changes nothing"
+  && ! grep -q "labels/claimed" "$GH_LOG" && ok "the dry run changes nothing" || bad "the dry run changes nothing"
 
 # #23 is renewed on another machine after reap lists it: its leased delete fails.
 new23=$(git commit-tree -p "$(claim_of 23)" -m renewed "$(git mktree </dev/null)")
@@ -196,7 +213,7 @@ expect 0 "reap" withgh env GH_MEANWHILE="git -C '$REPO' push -q origin $new23:re
   && ok "and spared the open, just-closed and unknown issues' claims" || bad "and spared the open, just-closed and unknown issues' claims"
 [ "$(claim_of 23)" = "$new23" ] && grep -q "kept #23" "$TMP/out" \
   && ok "a claim renewed since it was listed is kept" || bad "a claim renewed since it was listed is kept"
-grep -qx "issue edit 20 --remove-label claimed" "$GH_LOG" && ! grep -q "^issue edit.* 2[1-5]" "$GH_LOG" \
+unlabeled 20 && ! grep -q "issues/2[1-5]/labels" "$GH_LOG" \
   && ok "the claimed label comes off the reaped issue only" || bad "the claimed label comes off the reaped issue only"
 [ ! -f "$RECS/issue-20" ] && [ ! -f "$RECS/issue-24" ] && [ -f "$RECS/issue-21" ] \
   && ok "the records of gone claims are dropped, the rest kept" || bad "the records of gone claims are dropped, the rest kept"
@@ -226,7 +243,7 @@ printf '%s\n' "MERGED false issue-30 $tip" "closes #30" "Part of #33, see #32" "
 : >"$GH_LOG"
 expect 0 "merged --dry-run" withgh bash "$SCRIPT" merged 9 --dry-run
 grep -q "would reap #30" "$TMP/out" && grep -q "would delete issue-30" "$TMP/out" \
-  && [ -n "$(claim_of 30)" ] && [ -n "$(git ls-remote origin refs/heads/issue-30)" ] && ! grep -q "^issue edit" "$GH_LOG" \
+  && [ -n "$(claim_of 30)" ] && [ -n "$(git ls-remote origin refs/heads/issue-30)" ] && ! grep -q "labels/claimed" "$GH_LOG" \
   && ok "the dry run names the claim and branch, and changes nothing" || bad "the dry run names the claim and branch, and changes nothing"
 expect 0 "merged" withgh bash "$SCRIPT" merged 9
 grep -q "PR #9 closes #30 #31" "$TMP/out" && ok "it reads the closing keywords and GitHub's list" || bad "it reads the closing keywords and GitHub's list"
@@ -234,7 +251,7 @@ grep -q "PR #9 closes #30 #31" "$TMP/out" && ok "it reads the closing keywords a
   && ok "the closed issue's claim and its issue-30 branch are gone" || bad "the closed issue's claim and its issue-30 branch are gone"
 [ -n "$(claim_of 31)" ] && [ -n "$(claim_of 33)" ] \
   && ok "an issue still open, and one only mentioned, keep their claims" || bad "an issue still open, and one only mentioned, keep their claims"
-grep -qx "issue edit 30 --remove-label claimed" "$GH_LOG" && ok "the claimed label comes off #30" || bad "the claimed label comes off #30"
+unlabeled 30 && ok "the claimed label comes off #30" || bad "the claimed label comes off #30"
 
 # The issue's own run comes second and finds the claim gone; it says so.
 claim30=$(git commit-tree -m "claim #30" "$(git mktree </dev/null)")
@@ -269,6 +286,51 @@ expect 0 "merged on a PR that closes nothing" withgh bash "$SCRIPT" merged 13
 git push -q origin --delete claim/issue-33 issue-31 issue-37
 for n in 30 31 32 33 36; do rm -f "$RECS/issue-$n"; done
 unset CLAIM_REAP_GRACE_MINUTES
+
+# With the GraphQL budget spent, land still opens the PR, or finds the one
+# open, over REST, with the title and body gh pr create --fill gives (#180).
+git worktree add -q "$TMP/pr-wt" -b issue_40-over-rest master
+cd "$TMP/pr-wt"
+bash "$SCRIPT" claim 40 --here >/dev/null
+git commit -q --allow-empty -m "Open the PR over REST" -m "Closes #40"
+: >"$GH_LOG"; : >"$GH_PULLS"; mkdir -p "$GH_FIELDS"
+expect 0 "pr-mode land with GraphQL spent" withgh env GH_NO_GRAPHQL=1 CLAIM_LAND=pr bash "$SCRIPT" land 40 --verify true
+grep -qx "opened https://github.com/o/r/pull/99" "$TMP/out" && ok "it opens the PR and prints its url" || bad "it opens the PR and prints its url"
+! grep -qE "^(pr|issue) |^api graphql" "$GH_LOG" && ok "and spends no GraphQL" || bad "and spends no GraphQL"
+field() { [ "$(cat "$GH_FIELDS/$1"; echo .)" = "$2." ] && ok "one commit: $1 is ${3:-$2}" || bad "one commit: $1 is ${3:-$2} (got: $(cat "$GH_FIELDS/$1"))"; }
+field title "Open the PR over REST"
+field body $'Closes #40\n' "the commit's body"
+field head issue_40-over-rest
+field base master
+
+# Its PR is open now: a second land finds it and opens none.
+echo "https://github.com/o/r/pull/99" >"$GH_PULLS"; rm -f "$GH_FIELDS"/*
+git commit -q --allow-empty -m "Second step"
+expect 0 "land again with its PR open" withgh env GH_NO_GRAPHQL=1 CLAIM_LAND=pr bash "$SCRIPT" land 40 --verify true
+grep -qx "pushed issue_40-over-rest; its PR: https://github.com/o/r/pull/99" "$TMP/out" && [ -z "$(ls "$GH_FIELDS")" ] \
+  && ok "it finds the open PR and opens no other" || bad "it finds the open PR and opens no other"
+grep -qF "api -X GET repos/{owner}/{repo}/pulls -F head={owner}:issue_40-over-rest -f state=open" "$GH_LOG" \
+  && ok "looking it up by owner:branch" || bad "looking it up by owner:branch"
+
+# Several commits, and master merged in: the branch name for a title, a list
+# of the commits for a body, and no merge in it.
+: >"$GH_PULLS"
+git -C "$REPO" commit -q --allow-empty -m "master moves" && git -C "$REPO" push -q origin master
+git fetch -q origin master && git merge -q --no-edit origin/master
+expect 0 "land several commits with GraphQL spent" withgh env GH_NO_GRAPHQL=1 CLAIM_LAND=pr bash "$SCRIPT" land 40 --verify true
+field() { [ "$(cat "$GH_FIELDS/$1"; echo .)" = "$2." ] && ok "several commits: $1 is ${3:-$2}" || bad "several commits: $1 is ${3:-$2} (got: $(cat "$GH_FIELDS/$1"))"; }
+field title "issue 40 over rest"
+field body $'- **Open the PR over REST**\n- **Second step**\n' "a list of them, oldest first"
+
+# reap reads issue states over REST when GraphQL is spent.
+CLAIM_AGENT_ID=elsewhere-41 bash "$SCRIPT" claim 41 --no-worktree >/dev/null
+printf '%s\n' "41 CLOSED 600" "40 OPEN -" >"$GH_STATES"
+: >"$GH_LOG"
+expect 0 "reap with GraphQL spent" withgh env GH_NO_GRAPHQL=1 bash "$SCRIPT" reap 41
+[ -z "$(claim_of 41)" ] && unlabeled 41 && ok "it reaps the closed issue's claim over REST" || bad "it reaps the closed issue's claim over REST"
+bash "$SCRIPT" release 40 >/dev/null
+cd "$REPO"
+git worktree remove -f "$TMP/pr-wt"
 
 # claim --here drops a record that outlived its claim, rather than refusing.
 printf 'ghost\n/nowhere\n' >"$RECS/issue-26"
