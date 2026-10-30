@@ -26,14 +26,22 @@ const ISSUES = [
 const DECIDING = 1;
 /**
  * The demo's epic (#166), so `Run this epic…` and its graph can be seen without GitHub: #2 first,
- * #3 and #4 after it (#4 by its body alone), #6 after both, and #5 with nothing said either way.
+ * its body saying it depends on nothing (#183), #3 and #4 after it (#4 by its body alone), #6
+ * after both, and #5 with nothing said either way.
  * The ticks open and close its sub-issues, so the graph frees and holds as they do.
  */
 const EPIC = ISSUES.length + 1;
 const EPIC_LINKS: SubIssueLink[] = [
-  { n: 2, title: ISSUES[1]!, state: 'open', blockedBy: [], dependsOn: [] },
-  { n: 3, title: ISSUES[2]!, state: 'open', blockedBy: [{ n: 2, state: 'open' }], dependsOn: [2] },
-  { n: 4, title: ISSUES[3]!, state: 'open', blockedBy: [], dependsOn: [2] },
+  { n: 2, title: ISSUES[1]!, state: 'open', blockedBy: [], dependsOn: [], saysDeps: true },
+  {
+    n: 3,
+    title: ISSUES[2]!,
+    state: 'open',
+    blockedBy: [{ n: 2, state: 'open' }],
+    dependsOn: [2],
+    saysDeps: true,
+  },
+  { n: 4, title: ISSUES[3]!, state: 'open', blockedBy: [], dependsOn: [2], saysDeps: true },
   { n: 5, title: ISSUES[4]!, state: 'open', blockedBy: [], dependsOn: [] },
   {
     n: 6,
@@ -44,6 +52,7 @@ const EPIC_LINKS: SubIssueLink[] = [
       { n: 4, state: 'open' },
     ],
     dependsOn: [3, 4],
+    saysDeps: true,
   },
 ];
 const SESSIONS = ['lantern-glow #2', 'map-room #4', 'bell-tower #3'];

@@ -196,9 +196,12 @@ export interface LaidNode {
   n: number;
   title: string;
   look: EpicLook;
-  /** One line under the title: `waits on #12`, `no dependencies found`. */
+  /** One line under the title: `waits on #12`, `depends on nothing`, `no dependencies found`. */
   caption: string;
-  /** No edge into it at all, from GitHub or a body: nothing says it may start first. */
+  /**
+   * No edge into it at all, from GitHub or a body, and no body saying `Nothing.` either (#183):
+   * nothing says it may start first.
+   */
   noDeps: boolean;
   col: number;
   row: number;
@@ -258,13 +261,13 @@ export function layoutEpic(graph: EpicGraph, running: ReadonlySet<number> = new 
           : node.state === 'waiting'
             ? 'waiting'
             : 'ready';
-    const noDeps = !into.has(node.n);
+    const why: ReadyWhy = into.has(node.n) ? 'blockers' : node.saysDeps ? 'nothing' : 'unsaid';
     return {
       n: node.n,
       title: node.title,
       look,
-      caption: caption(look, node.waitingOn, noDeps),
-      noDeps,
+      caption: caption(look, node.waitingOn, why),
+      noDeps: why === 'unsaid',
       col: c,
       row,
       x: c * (NODE_W + GAP_X),
@@ -295,7 +298,15 @@ export function layoutEpic(graph: EpicGraph, running: ReadonlySet<number> = new 
   };
 }
 
-function caption(look: EpicLook, waitingOn: readonly string[], noDeps: boolean): string {
+/**
+ * Why a sub-issue with nothing open before it may start:
+ *   blockers  it had some, and they've closed
+ *   nothing   its body says it depends on nothing (Request Work's `Nothing.`)
+ *   unsaid    no relation and no body says anything either way
+ */
+type ReadyWhy = 'blockers' | 'nothing' | 'unsaid';
+
+function caption(look: EpicLook, waitingOn: readonly string[], why: ReadyWhy): string {
   switch (look) {
     case 'done':
       return 'closed';
@@ -305,7 +316,11 @@ function caption(look: EpicLook, waitingOn: readonly string[], noDeps: boolean):
       return `waits on ${waitingOn.join(', ')}`;
     case 'ready':
       // Solid and lit already says ready; the caption says why, or that nothing said.
-      return noDeps ? 'no dependencies found' : 'ready · blockers closed';
+      return why === 'blockers'
+        ? 'ready · blockers closed'
+        : why === 'nothing'
+          ? 'ready · depends on nothing'
+          : 'no dependencies found';
   }
 }
 

@@ -308,16 +308,25 @@ describe('github collector', () => {
       expect(calls.filter(isEpicQuery)).toHaveLength(1);
       expect(calls.find(isEpicQuery)!.join(' ')).toMatch(/e10: issue\(number: 10\)/);
       const epic = store.snapshot().issues['a/b#10']!;
+      // #11's `Nothing.` is kept as an answer (#183), not lost as an empty list.
       expect(epic.subIssueLinks).toEqual([
-        { n: 11, title: 'Ticket 11', state: 'open', blockedBy: [], dependsOn: [] },
+        { n: 11, title: 'Ticket 11', state: 'open', blockedBy: [], dependsOn: [], saysDeps: true },
         {
           n: 12,
           title: 'Ticket 12',
           state: 'open',
           blockedBy: [{ n: 11, state: 'open' }],
           dependsOn: [11],
+          saysDeps: true,
         },
-        { n: 13, title: 'Ticket 13', state: 'open', blockedBy: [], dependsOn: [11] },
+        {
+          n: 13,
+          title: 'Ticket 13',
+          state: 'open',
+          blockedBy: [],
+          dependsOn: [11],
+          saysDeps: true,
+        },
       ]);
       // An ordinary issue carries none, and the graph reads straight off the snapshot.
       expect('subIssueLinks' in store.snapshot().issues['a/b#11']!).toBe(false);

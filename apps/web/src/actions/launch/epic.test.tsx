@@ -142,6 +142,20 @@ describe('the epic graph in the launch form (#166)', () => {
   it('says when nothing at all says a sub-issue may start first', () => {
     expect(node(A).noDeps).toBe(true);
     expect(node(B).noDeps).toBe(false);
+    // A body that says `Nothing.` has answered (#183): ready, and no second look asked for.
+    const said = {
+      ...epic,
+      subIssueLinks: epic.subIssueLinks!.map((l) => (l.n === A ? { ...l, saysDeps: true } : l)),
+    };
+    const first = layoutEpic(epicGraph(said, issues()));
+    expect(first.nodes.find((n) => n.n === A)).toMatchObject({
+      look: 'ready',
+      caption: 'ready · depends on nothing',
+      noDeps: false,
+    });
+    const html = renderToStaticMarkup(<EpicGraph layout={first} label="Sub-issues" />);
+    expect(html).not.toContain('data-nodeps');
+    expect(html).toContain(`aria-label="#${A} A the graph: ready · depends on nothing"`);
     // Once A closes, B and C are ready because their blocker is closed, not for want of a line.
     const after = layoutEpic(epicGraph(epic, issues([A])));
     expect(after.nodes.find((n) => n.n === B)).toMatchObject({

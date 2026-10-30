@@ -7,7 +7,13 @@ import type {
   PullRequest,
   SubIssueLink,
 } from '@signal/shared';
-import { branchIssue, dependsOnIssues, findPresentations, isChangesRequest } from '@signal/shared';
+import {
+  branchIssue,
+  dependsOnIssues,
+  findPresentations,
+  isChangesRequest,
+  saysDependsOn,
+} from '@signal/shared';
 import type { PullReview } from '@signal/shared';
 
 /** GitHub Actions' app id: its check suites are the ones with workflow runs. */
@@ -178,6 +184,7 @@ export function toSubIssueLinks(
             }))
         : null,
       dependsOn: dependsOnIssues(s.body ?? ''),
+      saysDeps: saysDependsOn(s.body ?? ''),
     }));
 }
 
