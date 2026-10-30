@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { dependsOnIssues, epicGraph, epicStage, isEpic, subIssueProgress } from './epics.ts';
+import {
+  dependsOnIssues,
+  epicGraph,
+  epicStage,
+  isEpic,
+  saysDependsOn,
+  subIssueProgress,
+} from './epics.ts';
 import type { Issue, IssueRef, SubIssueLink } from './model.ts';
 import { issueKey } from './model.ts';
 
@@ -60,13 +67,19 @@ describe('epics (#134)', () => {
 const P = 'me/repo';
 const link = (
   n: number,
-  over: { state?: 'open' | 'closed'; blockedBy?: IssueRef[] | null; dependsOn?: number[] } = {},
+  over: {
+    state?: 'open' | 'closed';
+    blockedBy?: IssueRef[] | null;
+    dependsOn?: number[];
+    saysDeps?: boolean;
+  } = {},
 ): SubIssueLink => ({
   n,
   title: `ticket ${n}`,
   state: over.state ?? 'open',
   blockedBy: over.blockedBy === undefined ? [] : over.blockedBy,
   dependsOn: over.dependsOn ?? [],
+  ...(over.saysDeps === undefined ? {} : { saysDeps: over.saysDeps }),
 });
 const by = (...ns: number[]): IssueRef[] => ns.map((n) => ({ n, state: 'open' }));
 const epic = (...links: SubIssueLink[]) => ({ projectId: P, n: 10, subIssueLinks: links });
@@ -83,13 +96,25 @@ describe('epicGraph (#164)', () => {
     const g = epicGraph(chain, snapshot({ 11: 'open', 12: 'open', 13: 'open' }));
     expect(g.ok).toBe(true);
     expect(g.nodes).toEqual([
-      { n: 11, title: 'ticket 11', state: 'ready', waitingOn: [] },
-      { n: 12, title: 'ticket 12', state: 'waiting', waitingOn: ['#11'] },
-      { n: 13, title: 'ticket 13', state: 'waiting', waitingOn: ['#11'] },
+      { n: 11, title: 'ticket 11', state: 'ready', waitingOn: [], saysDeps: false },
+      { n: 12, title: 'ticket 12', state: 'waiting', waitingOn: ['#11'], saysDeps: false },
+      { n: 13, title: 'ticket 13', state: 'waiting', waitingOn: ['#11'], saysDeps: false },
     ]);
     expect(g.edges).toEqual([
       { from: '#11', to: 12, source: 'github', external: false },
       { from: '#11', to: 13, source: 'github', external: false },
+    ]);
+  });
+
+  it('passes on whether each body answers what it depends on, a link stored before #183 as not', () => {
+    const g = epicGraph(
+      epic(link(11, { saysDeps: true }), link(12, { saysDeps: false }), link(13)),
+      snapshot({ 11: 'closed', 12: 'open', 13: 'open' }),
+    );
+    expect(g.nodes.map((n) => [n.n, n.state, n.saysDeps])).toEqual([
+      [11, 'done', true],
+      [12, 'ready', false],
+      [13, 'ready', false],
     ]);
   });
 
@@ -214,5 +239,29 @@ describe('dependsOnIssues (#164)', () => {
     expect(dependsOnIssues('Some text.\n\n**Depends on:** #12 and #14\n')).toEqual([12, 14]);
     expect(dependsOnIssues('- Depends on #3. Blocks #4.')).toEqual([3]);
     expect(dependsOnIssues('This depends on nothing; see #3.')).toEqual([]);
+  });
+});
+
+describe('saysDependsOn (#183)', () => {
+  it("hears Request Work's Nothing. as an answer, as much as a list of issues", () => {
+    // chrischaps/signal-epic-sandbox#2, the first ticket of an epic Request Work filed.
+    expect(
+      saysDependsOn('### Why\nA.\n\n### Depends on\nNothing. Part of #1. Blocks #3, #4.'),
+    ).toBe(true);
+    expect(saysDependsOn('### Depends on\r\nNone.\r\n\r\n### Risks\r\nlow')).toBe(true);
+    expect(saysDependsOn('### Depends on\n#164, #165. Part of #163.')).toBe(true);
+    expect(saysDependsOn('**Depends on:** nothing, it starts the epic.')).toBe(true);
+    expect(saysDependsOn('- Depends on #3.')).toBe(true);
+  });
+
+  it('hears nothing in a body without the section, or one Signal cannot read', () => {
+    expect(saysDependsOn('')).toBe(false);
+    expect(saysDependsOn('### Scope\n- the thing\n\n### Done when\n- [ ] done')).toBe(false);
+    // Not a line of its own: prose, not an answer.
+    expect(saysDependsOn('This depends on nothing; see #3.')).toBe(false);
+    // Says something, but nothing that names an issue here: the warning should stand.
+    expect(saysDependsOn('### Depends on\n"Add the thing", other/repo#4.')).toBe(false);
+    // Other relations are not dependencies.
+    expect(saysDependsOn('### Depends on\nPart of #163. Blocks #165.')).toBe(false);
   });
 });

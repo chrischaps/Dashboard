@@ -87,6 +87,11 @@ export interface SubIssueLink {
   blockedBy: IssueRef[] | null;
   /** The `#n`s of its body's `### Depends on` section (DESIGN.md §13), in this repo. */
   dependsOn: number[];
+  /**
+   * Its body answers what it depends on, naming issues or saying `Nothing.` (#183), so an empty
+   * `dependsOn` means "may start first", not "never said". Absent in links stored before #183.
+   */
+  saysDeps?: boolean;
 }
 
 /** An issue another one points at. `repo` is set when it lives in another repo. */

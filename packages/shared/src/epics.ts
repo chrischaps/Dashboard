@@ -54,6 +54,8 @@ export interface EpicNode {
   state: EpicNodeState;
   /** The open blockers, as GitHub writes them: `#12`, or `owner/repo#12` for another repo. */
   waitingOn: string[];
+  /** Its body answers what it depends on, if only `Nothing.` (#183): see `SubIssueLink`. */
+  saysDeps: boolean;
 }
 
 /** `from` blocks `to`. `from` is a ref (`#12`); `to` is always one of the epic's sub-issues. */
@@ -135,12 +137,12 @@ export function epicGraph(
     const ext = external.get(ref);
     return ext ? ext.state !== 'closed' : stateOf.get(Number(ref.slice(1))) === 'open';
   };
-  const titles = new Map(links.map((l) => [l.n, l.title]));
+  const byN = new Map(links.map((l) => [l.n, l]));
   const node = (n: number): EpicNode => {
-    const title = titles.get(n)!;
-    if (stateOf.get(n) === 'closed') return { n, title, state: 'done', waitingOn: [] };
+    const { title, saysDeps = false } = byN.get(n)!;
+    if (stateOf.get(n) === 'closed') return { n, title, state: 'done', waitingOn: [], saysDeps };
     const waitingOn = blockers.get(n)!.filter(isOpen);
-    return { n, title, state: waitingOn.length ? 'waiting' : 'ready', waitingOn };
+    return { n, title, state: waitingOn.length ? 'waiting' : 'ready', waitingOn, saysDeps };
   };
 
   // Kahn's order over the epic's own edges: whatever it can't place depends on a cycle.
@@ -209,27 +211,39 @@ function findCycle(stuck: number[], edges: [number, number][]): number[] {
 }
 
 const ISSUE_REF = /(?<![\w/#])#(\d+)\b/g;
+const DEPENDS_SECTION =
+  /^#{2,4}[ \t]*Depends on[ \t]*\r?$([\s\S]*?)(?=^#{1,6}\s|^---[ \t]*\r?$|$(?![\s\S]))/im;
+const DEPENDS_LINE = /^[ \t]*(?:[-*][ \t]*)?\**Depends on\**:?\**[ \t]+(.*)$/gim;
+const NOTHING = /^[\s*_>-]*(?:nothing|none)\b/i;
+
+/**
+ * What a body says it depends on (DESIGN.md §13): its `### Depends on` section, or, in a body
+ * written by hand, its `Depends on …` lines, each cut before `Part of`, `Blocks` or
+ * `May duplicate`, which name other relations.
+ */
+function dependsOnText(body: string): string[] {
+  const section = DEPENDS_SECTION.exec(body);
+  const lines = section ? [section[1]!] : [...body.matchAll(DEPENDS_LINE)].map((m) => m[1]!);
+  return lines.map((line) => line.split(/\b(?:Part of|Blocks|May duplicate)\b/i)[0]!);
+}
 
 /**
  * The issues a body says it depends on (DESIGN.md §13): the `#n`s of its `### Depends on`
- * section, before `Part of`, `Blocks` or `May duplicate`, which name other relations. A body
- * written by hand may say `Depends on #12, #14.` on a line of its own instead. `Nothing.` and
- * a ticket named by its title (filed before it had a number) give none.
+ * section, or of a line of its own like `Depends on #12, #14.` `Nothing.` and a ticket named by
+ * its title (filed before it had a number) give none.
  */
 export function dependsOnIssues(body: string): number[] {
-  const section =
-    /^#{2,4}[ \t]*Depends on[ \t]*\r?$([\s\S]*?)(?=^#{1,6}\s|^---[ \t]*\r?$|$(?![\s\S]))/im.exec(
-      body,
-    );
-  const lines = section
-    ? [section[1]!]
-    : [...body.matchAll(/^[ \t]*(?:[-*][ \t]*)?\**Depends on\**:?\**[ \t]+(.*#\d.*)$/gim)].map(
-        (m) => m[1]!,
-      );
   const found = new Set<number>();
-  for (const line of lines) {
-    const own = line.split(/\b(?:Part of|Blocks|May duplicate)\b/i)[0]!;
-    for (const m of own.matchAll(ISSUE_REF)) found.add(Number(m[1]));
-  }
+  for (const said of dependsOnText(body))
+    for (const m of said.matchAll(ISSUE_REF)) found.add(Number(m[1]));
   return [...found];
+}
+
+/**
+ * Whether a body answers what it depends on (#183): it names issues, or says `Nothing.` as
+ * Request Work writes for a ticket that may start first. A body with no such section, or one
+ * naming only a title or another repo's issue, says nothing Signal can read.
+ */
+export function saysDependsOn(body: string): boolean {
+  return dependsOnIssues(body).length > 0 || dependsOnText(body).some((t) => NOTHING.test(t));
 }
