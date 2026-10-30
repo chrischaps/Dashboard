@@ -581,6 +581,32 @@ describe('github rate limits (simulated; no real quota is used)', () => {
     expect(poller.schedule().get('a/b')!.nextAt).toBe(T0 + 120_000);
   });
 
+  it('counts what the agents are spending before it spends its own share', async () => {
+    // 3,000 left and 30 minutes to the reset. A poll costs 5 a minute, 150 by the reset, so
+    // Signal alone never needs pacing; but the agents spend 50 a minute, more than the 1,330
+    // above the reserve by the time there's a trend. Signal thins to the quiet wait.
+    let minutes = () => 0;
+    let own = 0;
+    const { store, clock, poller, logs } = setup(() => {
+      own += 5;
+      return paced(3_000 - own - 50 * minutes(), { cost: 5 });
+    });
+    minutes = () => (clock.at() - T0) / 60_000;
+    store.publish({ kind: 'project.upserted', project: project('a/b') });
+    for (let m = 0; m < 3; m++) {
+      await poller.tick();
+      // Under three minutes of readings is no trend yet.
+      expect(poller.pace()).toBe(1);
+      expect(poller.schedule().get('a/b')!.nextAt).toBe(clock.at() + 60_000);
+      clock.advance(60_000);
+    }
+    await poller.tick();
+    expect(poller.pace()).toBe(15);
+    expect(poller.schedule().get('a/b')!.nextAt).toBe(clock.at() + 15 * 60_000);
+    expect(poller.pausedUntil()).toBe(0);
+    expect(logs.join('\n')).toMatch(/the rest of the account spending 50 a minute/);
+  });
+
   it('keeps the minute while the budget lasts the hour', async () => {
     const { store, poller } = setup(() => paced(4_000, { cost: 20 }));
     store.publish({ kind: 'project.upserted', project: project('a/b') });
@@ -595,12 +621,15 @@ describe('github rate limits (simulated; no real quota is used)', () => {
     const { store, clock, poller } = setup(() => paced(n++ === 0 ? 1_510 : 3_900, { cost: 20 }));
     store.publish({ kind: 'project.upserted', project: project('a/b') });
     await poller.tick();
-    // 10 points above the reserve: the next poll waits for the reset, not 60 minutes.
-    expect(poller.schedule().get('a/b')!.nextAt).toBe(RESET * 1000);
-    clock.advance(RESET * 1000 - 60_000 - T0);
+    // 10 points above the reserve: the minute stretches as far as the quiet wait, no further.
+    expect(poller.pace()).toBe(15);
+    expect(poller.schedule().get('a/b')!.nextAt).toBe(T0 + 15 * 60_000);
+    // Five minutes before the reset, a new repo's stretched wait ends at the reset.
+    clock.advance(RESET * 1000 - 5 * 60_000 - T0);
     store.publish({ kind: 'project.upserted', project: project('a/c') });
     await poller.tick();
     expect(poller.pace()).toBeGreaterThan(1);
+    expect(poller.schedule().get('a/c')!.nextAt).toBe(RESET * 1000);
   });
 
   it('runs as a collector through a limit without an unhandled error', async () => {

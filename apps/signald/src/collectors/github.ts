@@ -70,6 +70,9 @@ interface RepoState {
 /** What a repo's poll is taken to cost before it has said: 3–4 points, more with epics. */
 const POLL_COST_GUESS = 4;
 
+/** Minutes of an hour's readings before the rest of the account's spend is taken as a trend. */
+const TREND_MINUTES = 3;
+
 /**
  * GitHub issues, labels, CI (#7, DESIGN.md §6) and pull requests (#77). One GraphQL query per repo through the
  * user's own `gh` sign-in, for every tracked project with a GitHub remote. Active repos are
@@ -144,16 +147,38 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
   let firstRound = true;
   // #179: the hour's budget, as the lowest `remaining` read before its reset. GitHub's counter
   // isn't strictly monotonic (75, 423, 137 in a row on 2026-10-30), so a high reading never
-  // raises it; a later reset starts the next hour.
-  let budget: { remaining: number; limit: number | null; resetMs: number } | null = null;
+  // raises it; a later reset starts the next hour. `first` and `own` say how much of the drop
+  // since the hour's first reading was Signal's: the rest is the agents and other machines.
+  let budget: {
+    remaining: number;
+    limit: number | null;
+    resetMs: number;
+    first: number;
+    firstAt: number;
+    own: number;
+  } | null = null;
   let pacing = false;
 
   const note = (res: GhResponse) => {
     const read = rateLimitBudget(res);
     if (!read) return;
-    if (!budget || read.resetMs > budget.resetMs + 60_000 || budget.resetMs <= now().getTime())
-      budget = read;
-    else budget = { ...budget, remaining: Math.min(budget.remaining, read.remaining) };
+    const at = now().getTime();
+    if (!budget || read.resetMs > budget.resetMs + 60_000 || budget.resetMs <= at)
+      budget = { ...read, first: read.remaining, firstAt: at, own: 0 };
+    else
+      budget = {
+        ...budget,
+        remaining: Math.min(budget.remaining, read.remaining),
+        own: budget.own + (res.body?.data?.rateLimit?.cost ?? 0),
+      };
+  };
+
+  /** Points a minute the rest of the account is spending this hour; 0 until there's a trend. */
+  const othersPerMinute = (at: number): number => {
+    if (!budget) return 0;
+    const minutes = (at - budget.firstAt) / 60_000;
+    if (minutes < TREND_MINUTES) return 0;
+    return Math.max(0, budget.first - budget.remaining - budget.own) / minutes;
   };
 
   /** Records a wait GitHub asked for, or the reserve calls for. True if polling should stop now. */
@@ -179,17 +204,20 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
   /**
    * #179: how much to stretch every interval so the points above the reserve last until the
    * reset. 1 while they will; above it when the schedule, at what each repo's polls cost, would
-   * spend them sooner. The data thins out instead of stopping dead at the reserve.
+   * spend them sooner. What the rest of the account spends at its rate so far comes off first,
+   * since the agents' work matters more than a fresher Signal. Never more than turns a minute
+   * into the quiet wait, so the data thins out instead of stopping dead at the reserve.
    */
   const pace = (at: number): number => {
     if (!budget || budget.resetMs <= at) return 1;
     const spare = budget.remaining - reserve;
     if (spare <= 0) return Infinity;
-    const perMinute = [...repos.values()].reduce(
-      (sum, s) => sum + s.cost / (s.intervalMs / 60_000),
-      0,
-    );
-    return Math.max(1, (perMinute * (budget.resetMs - at)) / 60_000 / spare);
+    const minutes = (budget.resetMs - at) / 60_000;
+    const wanted =
+      minutes * [...repos.values()].reduce((sum, s) => sum + s.cost / (s.intervalMs / 60_000), 0);
+    const left = spare - othersPerMinute(at) * minutes;
+    const most = quietMs / activeMs;
+    return left <= 0 ? most : Math.min(most, Math.max(1, wanted / left));
   };
 
   /** When a repo polled at `at` is next due: its interval, paced, but never stretched past the reset. */
@@ -201,7 +229,7 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
       pacing = stretching;
       log(
         pacing
-          ? `pacing: ${budget!.remaining - reserve} points above the reserve until ${new Date(budget!.resetMs).toISOString()}; polls stretched ×${p.toFixed(1)}`
+          ? `pacing: ${budget!.remaining - reserve} points above the reserve until ${new Date(budget!.resetMs).toISOString()}, the rest of the account spending ${Math.round(othersPerMinute(at))} a minute; polls stretched ×${p.toFixed(1)}`
           : 'pacing off: the budget lasts until the reset',
       );
     }
