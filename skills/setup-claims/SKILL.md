@@ -45,4 +45,4 @@ This skill's folder holds the canonical copy (`kit/`) and `install.sh`, which ve
    It must exit 2 with a reason that says how to claim.
 5. **Read the diff** (`git diff`, `git status`): the CLAUDE.md section reads well in context, `.claude/settings.json` kept the repo's own settings.
 6. **Commit and open a PR** titled "Claim issues before working on them", explaining the rule and what the hook refuses. Don't merge it: Chris does.
-7. Say in the final message that once merged, every machine picks the rule up on its next `git pull`, and that cloud project threads don't run repo hooks.
+7. Say in the final message that once merged, every machine picks the rule up on its next `git pull`, and that cloud project threads don't run repo hooks. The install also adds `.github/workflows/release-claim.yml`, which ends each claim when its issue closes (the merge), so the repo needs GitHub Actions on; its header has the manual check.

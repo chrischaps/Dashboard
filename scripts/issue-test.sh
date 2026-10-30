@@ -165,6 +165,7 @@ if [ "$1 $2" = "api graphql" ]; then
   [ -z "${GH_MEANWHILE:-}" ] || bash -c "$GH_MEANWHILE"
   cat "$GH_STATES"
 fi
+[ "$1 $2" != "pr view" ] || cat "$GH_PR"
 EOF
 chmod +x "$TMP/bin/gh"
 printf '%s\n' "20 CLOSED 600" "21 OPEN -" "22 CLOSED 3" "23 CLOSED 600" >"$TMP/states"
@@ -205,6 +206,70 @@ grep -q "^#22 .*issue closed$" "$TMP/out" && ! grep -q "^#21 .*issue closed" "$T
   && ok "list marks the claims on closed issues and offers reap" || bad "list marks the claims on closed issues and offers reap"
 for n in 21 22 23 25; do git push -q origin --delete "claim/issue-$n"; rm -f "$RECS/issue-$n"; done
 
+# reap <n>... and merged <pr>: what the release-claim workflow runs when an
+# issue closes and when a PR merges (#176), with no grace. The stub answers
+# `gh pr view` from $GH_PR, already filtered: "<state> <cross-repo> <head
+# branch> <head sha>", then the texts that can close an issue.
+export CLAIM_REAP_GRACE_MINUTES=0 GH_PR=$TMP/pr
+printf '%s\n' "30 CLOSED 0" "31 OPEN -" "32 CLOSED 0" "33 CLOSED 0" "36 CLOSED 0" >"$GH_STATES"
+for n in 30 31 32 33 36; do CLAIM_AGENT_ID=elsewhere-$n bash "$SCRIPT" claim $n --no-worktree >/dev/null; done
+tip=$(git rev-parse master)
+git push -q origin "$tip:refs/heads/issue-30" "$tip:refs/heads/issue-37"
+
+expect 0 "reap <n> touches only n" withgh bash "$SCRIPT" reap 32
+[ -z "$(claim_of 32)" ] && [ -n "$(claim_of 30)" ] && [ -n "$(claim_of 33)" ] \
+  && ok "the other closed issues' claims stay" || bad "the other closed issues' claims stay"
+expect 1 "reap refuses a number that isn't one" withgh bash "$SCRIPT" reap 3x
+
+# A PR that closes #30 (GitHub's list) and #31 (a commit), and only mentions #33.
+printf '%s\n' "MERGED false issue-30 $tip" "closes #30" "Part of #33, see #32" "do it" "Fixes #31" >"$GH_PR"
+: >"$GH_LOG"
+expect 0 "merged --dry-run" withgh bash "$SCRIPT" merged 9 --dry-run
+grep -q "would reap #30" "$TMP/out" && grep -q "would delete issue-30" "$TMP/out" \
+  && [ -n "$(claim_of 30)" ] && [ -n "$(git ls-remote origin refs/heads/issue-30)" ] && ! grep -q "^issue edit" "$GH_LOG" \
+  && ok "the dry run names the claim and branch, and changes nothing" || bad "the dry run names the claim and branch, and changes nothing"
+expect 0 "merged" withgh bash "$SCRIPT" merged 9
+grep -q "PR #9 closes #30 #31" "$TMP/out" && ok "it reads the closing keywords and GitHub's list" || bad "it reads the closing keywords and GitHub's list"
+[ -z "$(claim_of 30)" ] && [ -z "$(git ls-remote origin refs/heads/issue-30)" ] \
+  && ok "the closed issue's claim and its issue-30 branch are gone" || bad "the closed issue's claim and its issue-30 branch are gone"
+[ -n "$(claim_of 31)" ] && [ -n "$(claim_of 33)" ] \
+  && ok "an issue still open, and one only mentioned, keep their claims" || bad "an issue still open, and one only mentioned, keep their claims"
+grep -qx "issue edit 30 --remove-label claimed" "$GH_LOG" && ok "the claimed label comes off #30" || bad "the claimed label comes off #30"
+
+# The issue's own run comes second and finds the claim gone; it says so.
+claim30=$(git commit-tree -m "claim #30" "$(git mktree </dev/null)")
+git push -q origin "$claim30:refs/heads/claim/issue-30"
+expect 0 "reap racing another run" withgh env GH_MEANWHILE="git -C '$REPO' push -q origin --delete claim/issue-30" bash "$SCRIPT" reap 30
+grep -q "already released: #30" "$TMP/out" && ! grep -q "kept #30" "$TMP/out" \
+  && ok "a claim deleted meanwhile reads as already released" || bad "a claim deleted meanwhile reads as already released"
+
+# The number comes from the closing keyword, not the branch name; a branch
+# that moved after the merge stays.
+printf '%s\n' "MERGED false issue-37 $tip" "Closes #36" >"$GH_PR"
+expect 0 "merged from issue-37 closing #36" withgh bash "$SCRIPT" merged 10
+[ -z "$(claim_of 36)" ] && [ -n "$(git ls-remote origin refs/heads/issue-37)" ] \
+  && ok "it reaps #36 and keeps the issue-37 branch" || bad "it reaps #36 and keeps the issue-37 branch"
+git commit -q --allow-empty -m "after the merge" && git push -q origin HEAD:refs/heads/issue-31 && git reset -q --hard HEAD~1
+printf '%s\n' "MERGED false issue-31 $tip" "Closes #31" >"$GH_PR"
+printf '%s\n' "31 CLOSED 0" >"$GH_STATES"
+expect 0 "merged with a moved branch" withgh bash "$SCRIPT" merged 11
+[ -z "$(claim_of 31)" ] && [ -n "$(git ls-remote origin refs/heads/issue-31)" ] && grep -q "kept issue-31" "$TMP/out" \
+  && ok "the claim goes, the branch with new work stays" || bad "the claim goes, the branch with new work stays"
+
+# Unmerged, or closing nothing: every claim stays.
+printf '%s\n' "CLOSED false issue-33 $tip" "Closes #33" >"$GH_PR"
+printf '%s\n' "33 CLOSED 0" >"$GH_STATES"
+expect 0 "merged on a PR closed unmerged" withgh bash "$SCRIPT" merged 12
+[ -n "$(claim_of 33)" ] && grep -q "not merged: every claim stays" "$TMP/out" \
+  && ok "it leaves the claim" || bad "it leaves the claim"
+printf '%s\n' "MERGED false docs-typo $tip" "Part of #33" "touch up" >"$GH_PR"
+expect 0 "merged on a PR that closes nothing" withgh bash "$SCRIPT" merged 13
+[ -n "$(claim_of 33)" ] && grep -q "closes no issue" "$TMP/out" \
+  && ok "it leaves every claim" || bad "it leaves every claim"
+git push -q origin --delete claim/issue-33 issue-31 issue-37
+for n in 30 31 32 33 36; do rm -f "$RECS/issue-$n"; done
+unset CLAIM_REAP_GRACE_MINUTES
+
 # claim --here drops a record that outlived its claim, rather than refusing.
 printf 'ghost\n/nowhere\n' >"$RECS/issue-26"
 cd "$TMP/app-wt"
@@ -233,6 +298,9 @@ if [ -d "$KIT" ]; then
     cmp -s "$(dirname "$SCRIPT")/$f" "$KIT/$f" && ok "scripts/$f matches the kit" \
       || bad "scripts/$f matches the kit (re-run skills/setup-claims/install.sh)"
   done
+  WF=$(dirname "$SCRIPT")/../.github/workflows/release-claim.yml
+  cmp -s "$WF" "$KIT/../workflows/release-claim.yml" && ok "release-claim.yml matches the kit" \
+    || bad "release-claim.yml matches the kit (re-run skills/setup-claims/install.sh)"
 fi
 
 echo

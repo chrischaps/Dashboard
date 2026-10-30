@@ -9,10 +9,12 @@ scripts/issue.sh list                  # who holds what, on every machine, and f
 scripts/issue.sh claim <n>             # claim and make the worktree ../Dashboard-<n>; exit 2: taken, pick another
 scripts/issue.sh claim <n> --here      # claim for the worktree you're already in (a desktop-app worktree)
 scripts/issue.sh renew <n>             # at the start of each session on long work
-scripts/issue.sh land <n>              # verify, push the branch and open a PR to main; the claim is reaped once the PR merges and closes the issue
+scripts/issue.sh land <n>              # verify, push the branch and open a PR to main; the merge closes the issue and that releases the claim
 scripts/issue.sh release <n>           # giving up: push your branch and comment where it stands first
 scripts/issue.sh reap [--dry-run]      # delete the claims whose issue is closed; the SessionStart hook runs it
 ```
+
+A claim ends when its issue closes: `.github/workflows/release-claim.yml` reaps it within a minute of the merge (or of any close), whichever machine held it, so nobody runs `release` after a merge.
 
 - **A hook enforces it.** `.claude/settings.json` runs `scripts/issue-guard.sh` before every `git commit` and `git push`. It refuses issue work (a branch named `issue-<n>`, or a commit saying `Closes #<n>`) unless this session holds the claim, from the worktree it was claimed for. A chore with no issue (a typo, a dependency bump) needs no claim: keep it off `issue-<n>` branches and out of `Closes` lines. A SessionStart hook reaps the claims on closed issues, then lists the rest.
 - **Only the session that claimed an issue renews, releases or lands it,** and only from its worktree. An existing worktree for an issue you didn't claim is another session's: leave it alone. Never delete another agent's `claim/*` branch, with one exception: a claim on a closed issue guards nothing, and `scripts/issue.sh reap` is the one way to clear it.

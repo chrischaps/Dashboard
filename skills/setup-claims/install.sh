@@ -7,6 +7,7 @@
 #
 # It writes, inside <repo-dir>:
 #   scripts/issue.sh, issue-guard.sh, issue-session.sh, issue-test.sh   the tool, vendored
+#   .github/workflows/release-claim.yml   ends a claim when its issue closes (a merge)
 #   scripts/issue.conf      this repo's settings (kept if it exists and no option is given)
 #   .claude/settings.json   the SessionStart and PreToolUse hooks, merged into what's there
 #   CLAUDE.md               the "Claiming issues" section, between claims:begin/end markers
@@ -44,11 +45,12 @@ cd "$top"
 main=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
 name=$(basename "$main")
 
-mkdir -p scripts .claude
+mkdir -p scripts .claude .github/workflows
 for f in issue.sh issue-guard.sh issue-session.sh issue-test.sh; do
   cp "$KIT/scripts/$f" "scripts/$f"
   chmod +x "scripts/$f"
 done
+cp "$KIT/workflows/release-claim.yml" .github/workflows/release-claim.yml
 
 # --- scripts/issue.conf
 if [ ! -f scripts/issue.conf ] || [ -n "$given" ]; then
@@ -103,7 +105,7 @@ node -e "$js" || die "couldn't update .claude/settings.json (needs node)"
 if [ "$land" = push ]; then
   land_text="verify, catch up with $base, fast-forward push to it, release the claim"
 else
-  land_text="verify, push the branch and open a PR to $base; the claim is reaped once the PR merges and closes the issue"
+  land_text="verify, push the branch and open a PR to $base; the merge closes the issue and that releases the claim"
 fi
 extra=""
 if [ "$accept_issue_branch" = 1 ]; then
