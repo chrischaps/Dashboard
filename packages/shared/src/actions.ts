@@ -120,7 +120,11 @@ export function dockedSkills(skills: Record<string, Skill>, projectId: string | 
 /** DESIGN.md §7: an agent launch, a skill run, or a one-shot action (attach, stop, rm). */
 export type RunKind = 'agent' | 'skill' | 'action';
 
-export type RunStatus = 'queued' | 'running' | 'done' | 'failed' | 'stopped';
+/**
+ * `blocked` (#165): a sub-issue of an epic run, waiting for what it depends on to merge. It is
+ * live (it will start by itself) but holds no slot; a merge moves it to `queued`.
+ */
+export type RunStatus = 'blocked' | 'queued' | 'running' | 'done' | 'failed' | 'stopped';
 
 /** Where a run's session works (#21 measures each; #22 offers them). */
 export type RunTarget = 'worktree' | 'checkout' | 'laptop' | 'cloud';
@@ -151,7 +155,7 @@ export interface Run {
 export const RUN_WINDOW = 100;
 
 export const isRunLive = (run: Pick<Run, 'status'>): boolean =>
-  run.status === 'queued' || run.status === 'running';
+  run.status === 'blocked' || run.status === 'queued' || run.status === 'running';
 
 // --- The dock's peek ---------------------------------------------------------------------
 

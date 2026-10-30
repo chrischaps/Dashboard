@@ -9,12 +9,16 @@ import type { Store } from '../store/store.js';
  * Nothing else writes the `run` table.
  */
 export interface Runs {
-  /** A new run, `queued` unless `status` says otherwise. */
+  /** A new run, `queued` unless `status` says otherwise (`blocked` for an epic's, #165). */
   create(start: RunStart): Run;
   /** Changes what's given and republishes the row. Throws for an unknown id. */
   update(id: string, change: RunChange): Run;
   /** Ends a run: `done`, `failed` or `stopped`, with its result, and stamps `endedAt`. */
-  finish(id: string, status: Exclude<RunStatus, 'queued' | 'running'>, result?: unknown): Run;
+  finish(
+    id: string,
+    status: Exclude<RunStatus, 'blocked' | 'queued' | 'running'>,
+    result?: unknown,
+  ): Run;
   get(id: string): Run | null;
 }
 

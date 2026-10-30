@@ -50,6 +50,11 @@ export interface LaunchOutcome {
    * session ends or goes idle; the run then moves to `running` like any launch.
    */
   queued?: { position: number } | null;
+  /**
+   * Waiting on what it depends on (#165): a sub-issue of an epic run, `blocked`, holding no slot
+   * and spawning nothing until a merge closes the last of `blockedBy`.
+   */
+  blocked?: { blockedBy: number[]; elsewhere?: string[] } | null;
 }
 
 /** "1st", "2nd", "3rd", "11th": a queue position as Signal says it. */
@@ -165,6 +170,7 @@ export function slotsUsed(o: Occupancy, now: number): number {
   let used = o.sessions.filter((s) => HOLDS_SLOT.has(s.status)).length;
   for (const r of o.runs) {
     if (r.kind !== 'agent' || !runsHere(r.target) || !isRunLive(r) || queuedPlace(r)) continue;
+    if (r.status === 'blocked') continue; // waiting on a merge, not on a slot (#165)
     if (r.sessionId && listed.has(r.sessionId)) continue; // its session counts, by its status
     if (now - Date.parse(r.startedAt) < LINK_GRACE_MS) used++;
   }
@@ -212,3 +218,71 @@ export const cancelQueuedPath = (runId: string): string =>
  */
 export const reorderQueuedPath = (runId: string): string =>
   `/api/launch/queue/${encodeURIComponent(runId)}/move`;
+
+// --- Running an epic (#165) ------------------------------------------------------------------
+//
+// Hand Signal an epic and it launches each sub-issue once what it depends on has merged. The
+// ready ones go through the budget and the queue as any launch; the rest are runs `blocked` on
+// their open blockers (`epicGraph`, #164), holding no slot. A `pr.merged` that closes a blocker
+// moves what it freed to `queued`, and the drain starts it. When every sub-issue is closed, a
+// last blocked run, the close-out, launches `/close-epic <n>` the same way. Signal never merges:
+// only a merge Chris made releases anything.
+
+/** The skill the close-out runs (`.claude/skills/close-epic`). */
+export const CLOSE_EPIC_SKILL = 'close-epic';
+
+/** `POST` (token required): `EpicRunBody` → `LaunchAnswer`, one outcome per sub-issue to run. */
+export const LAUNCH_EPIC_PATH = '/api/launch/epic';
+/** `POST` (token required): `{ projectId, epic }` → `{ runs }`, every waiting run it stopped. */
+export const CANCEL_EPIC_PATH = '/api/launch/epic/cancel';
+
+/** What a launch takes, for an epic: its sub-issues are the issues, one session each. */
+export type EpicRunBody = Omit<LaunchBody, 'issues' | 'perIssue'> & { epic: number };
+
+/**
+ * An outcome per open sub-issue it ran (started, queued or blocked) and one for the close-out,
+ * last. `alreadyRunning`: open sub-issues that had a live run already, left to it.
+ */
+export interface EpicRunAnswer extends LaunchAnswer {
+  alreadyRunning: number[];
+}
+
+/**
+ * A blocked run's `result`: the epic it belongs to, what it waits on, and what it needs to start
+ * with no request in memory (as a queued launch keeps its place). Once released, the run keeps
+ * `epic` in its `result` through the queue and its start, so the epic's runs stay findable.
+ */
+export interface EpicHold {
+  epic: number;
+  /** The open blockers in this repo, as numbers. */
+  blockedBy: number[];
+  /** Open blockers in other repos, `owner/repo#n`. They count as open until seen closed. */
+  elsewhere?: string[];
+  /** The close-out: blocked by every open sub-issue, it runs `/close-epic <epic>`. */
+  closeOut?: boolean;
+  /**
+   * A run it depends on failed or was stopped, so this branch of the graph waits on Chris. It
+   * stays blocked, and still starts by itself if its blockers close after all.
+   */
+  paused?: { by: number; status: 'failed' | 'stopped'; at: string };
+  name: string;
+  cwd: string | null;
+  worktree: string | null;
+}
+
+/** The run's hold on an epic's graph, or null when it isn't blocked. */
+export function epicHold(run: Run): EpicHold | null {
+  if (run.kind !== 'agent' || run.status !== 'blocked') return null;
+  const r = run.result as Partial<EpicHold> | null;
+  return r && typeof r === 'object' && typeof r.epic === 'number' && Array.isArray(r.blockedBy)
+    ? (r as EpicHold)
+    : null;
+}
+
+/** The epic a run was launched for, blocked, queued or started; null for any other run. */
+export function epicOf(run: Run): number | null {
+  const r = run.result as { epic?: unknown } | null;
+  return run.kind === 'agent' && r && typeof r === 'object' && typeof r.epic === 'number'
+    ? r.epic
+    : null;
+}

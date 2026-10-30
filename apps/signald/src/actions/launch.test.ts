@@ -3,18 +3,26 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type {
+  EpicRunAnswer,
+  EpicRunBody,
   IssueDetail,
   LaunchAnswer,
   LaunchBody,
+  LaunchOutcome,
   LaunchTargetInfo,
+  Run,
   Session,
   Skill,
+  SubIssueLink,
 } from '@signal/shared';
 import {
+  CANCEL_EPIC_PATH,
   LAUNCH_BUDGET_PATH,
+  LAUNCH_EPIC_PATH,
   cancelQueuedPath,
   queuedPlace,
   reorderQueuedPath,
+  slotsUsed,
 } from '@signal/shared';
 import { createApp } from '../app.js';
 import { loadConfig } from '../config.js';
@@ -1056,6 +1064,420 @@ describe('the agent budget and the launch queue (#132)', () => {
       expect(broken.json).toMatchObject({ error: expect.stringMatching(/not valid JSON/) });
       expect(readFileSync(path, 'utf8')).toBe('{ "agentBudget": 3, ');
       store.close();
+    });
+
+    describe('running an epic (#165)', () => {
+      // Epic #600: A (#601) first, then B (#602) and C (#603) both after A. D (#604), when
+      // there, depends on nothing: a sibling branch not behind A.
+      const EPIC = 600;
+      const [A, B, C, D] = [601, 602, 603, 604] as const;
+      type Ids = Record<typeof A | typeof B | typeof C | typeof D | 'close', string>;
+      const link = (n: number, dependsOn: number[] = []): SubIssueLink => ({
+        n,
+        title: `ticket ${n}`,
+        state: 'open',
+        blockedBy: null,
+        dependsOn,
+      });
+      const issue = (n: number, state: 'open' | 'closed' = 'open', links?: SubIssueLink[]) => ({
+        kind: 'issue.updated' as const,
+        issue: {
+          projectId: CAP,
+          n,
+          title: n === EPIC ? 'Run an epic' : `ticket ${n}`,
+          state,
+          labels: n === EPIC ? ['epic'] : [],
+          updatedAt: '2026-10-29T00:00:00Z',
+          claimedBy: null,
+          claimedAt: null,
+          ...(links ? { subIssueLinks: links } : {}),
+        },
+      });
+      const epicOf = (sibling = false) => {
+        const links = [link(A), link(B, [A]), link(C, [A]), ...(sibling ? [link(D)] : [])];
+        return [issue(EPIC, 'open', links), ...links.map((l) => issue(l.n))];
+      };
+      /** A PR merged by Chris, as the GitHub collector reports it. */
+      const merged = (n: number, closes: number[]) => ({
+        kind: 'pr.merged' as const,
+        pr: {
+          projectId: CAP,
+          n,
+          title: `closes ${closes.join(', ')}`,
+          url: `https://github.com/${CAP}/pull/${n}`,
+          state: 'merged' as const,
+          isDraft: false,
+          headRef: `issue-${closes[0]}`,
+          headSha: 'f'.repeat(40),
+          baseRef: 'main',
+          mergeable: 'unknown' as const,
+          mergeState: 'unknown',
+          checks: null,
+          additions: 1,
+          deletions: 0,
+          changedFiles: 1,
+          comments: 0,
+          closes,
+          issueN: closes[0] ?? null,
+          presentation: null,
+          createdAt: '2026-10-29T10:00:00Z',
+          updatedAt: '2026-10-29T11:00:00Z',
+          mergedAt: '2026-10-29T11:00:00Z',
+        },
+      });
+      const epicBody = (over: Partial<EpicRunBody> = {}): EpicRunBody => ({
+        projectId: CAP,
+        epic: EPIC,
+        skillId: null,
+        brief: '',
+        model: 'haiku',
+        mode: 'auto',
+        target: 'worktree',
+        present: false,
+        ...over,
+      });
+      /** What each launch was for: `#601`, or `/close-epic` for the close-out. */
+      const whatFor = (args: readonly string[]) =>
+        args.at(-1)!.startsWith('/close-epic')
+          ? '/close-epic'
+          : args[args.indexOf('-n') + 1]!.split(' ')[0]!;
+      const statusOf = (store: Store, ids: Partial<Ids>) =>
+        Object.fromEntries(Object.entries(ids).map(([k, id]) => [k, store.run(id)!.status]));
+      const idsOf = (outcomes: LaunchOutcome[]) =>
+        Object.fromEntries(
+          outcomes.map((o) => [
+            (o.run.result as { closeOut?: boolean } | null)?.closeOut ? 'close' : o.run.issueN!,
+            o.run.id,
+          ]),
+        ) as Ids;
+
+      /** A launcher over a store, recording every program it runs besides claude. */
+      const epicLauncher = (store: Store, claude: Claude, budget: number | null) => {
+        const spawned: (readonly string[])[] = [];
+        const l = launcher({
+          claude,
+          runs: runsOf(store),
+          snapshot: () => store.snapshot(),
+          laptop: () => null,
+          agentBudget: () => budget,
+          occupancy: () => ({ sessions: store.sessions(), runs: store.liveRuns() }),
+          spawn: (file, args) => {
+            spawned.push([file, ...args]);
+            return Promise.resolve(ok(''));
+          },
+          sleep: () => Promise.resolve(),
+          linkTimeoutMs: 0,
+        });
+        return { l, spawned };
+      };
+
+      it('a chain launches A alone; B and C wait, blocked by A, holding no slot', async () => {
+        const store = seeded();
+        store.publishAll(epicOf());
+        const { claude, launches } = manyClaude();
+        const { l } = epicLauncher(store, claude, 2);
+        const answer = await l.launchEpic(epicBody());
+        expect(answer.ok).toBe(true);
+        if (!answer.ok) return;
+        expect(answer.outcomes.map((o) => [o.run.issueN, o.run.status, o.blocked ?? null])).toEqual(
+          [
+            [A, 'running', null],
+            [B, 'blocked', { blockedBy: [A] }],
+            [C, 'blocked', { blockedBy: [A] }],
+            [EPIC, 'blocked', { blockedBy: [A, B, C] }],
+          ],
+        );
+        expect(launches.map((x) => whatFor(x.args))).toEqual(['#601']);
+        expect(answer.outcomes[1]!.run.result).toMatchObject({
+          epic: EPIC,
+          blockedBy: [A],
+          name: '#602 ticket 602',
+          worktree: expect.stringMatching(/^signal-602-/),
+        });
+        // Of a budget of 2, A alone holds a slot: three blocked runs hold none, nor queue.
+        const o = { sessions: store.sessions(), runs: store.liveRuns() };
+        expect(slotsUsed(o, Date.now())).toBe(1);
+        expect(queueOf(o.runs)).toEqual([]);
+        // A second run of the same epic is refused while this one is live.
+        expect(await l.launchEpic(epicBody())).toMatchObject({ ok: false, status: 409 });
+        store.close();
+      });
+
+      it("merging A's PR queues B and C, and the drain starts them within the budget", async () => {
+        const store = seeded();
+        store.publishAll(epicOf());
+        const { claude, launches } = manyClaude();
+        const { l, spawned } = epicLauncher(store, claude, 2);
+        const answer = await l.launchEpic(epicBody());
+        if (!answer.ok) throw new Error(answer.error);
+        const ids = idsOf(answer.outcomes);
+
+        // Nothing has merged: a release changes nothing.
+        expect(l.release()).toEqual({ released: [], ended: [] });
+
+        // A's PR merges; its issue hasn't been re-read yet, but the merge says it closes #601.
+        const { released } = l.release([{ projectId: CAP, n: A }]);
+        expect(released.map((r) => r.issueN)).toEqual([B, C]);
+        expect(statusOf(store, ids)).toEqual({
+          [A]: 'running',
+          [B]: 'queued',
+          [C]: 'queued',
+          close: 'blocked',
+        });
+        expect(store.run(ids[B])!.result).toMatchObject({
+          epic: EPIC,
+          queued: { name: '#602 ticket 602' },
+        });
+
+        // A still holds one of the two slots, so the drain starts B alone; C waits its turn.
+        await l.drain().started;
+        expect(statusOf(store, ids)).toMatchObject({ [B]: 'running', [C]: 'queued' });
+        runsOf(store).finish(ids[A], 'done'); // A's session ends
+        await l.drain().started;
+        expect(statusOf(store, ids)).toMatchObject({ [C]: 'running', close: 'blocked' });
+        expect(store.run(ids[C])!.result).toMatchObject({
+          epic: EPIC,
+          queuedAt: expect.any(String),
+        });
+
+        // B and C merge: the close-out is released, and started like any launch.
+        store.publish(issue(A, 'closed'));
+        runsOf(store).finish(ids[B], 'done');
+        runsOf(store).finish(ids[C], 'done');
+        expect(
+          l
+            .release([
+              { projectId: CAP, n: B },
+              { projectId: CAP, n: C },
+            ])
+            .released.map((r) => r.id),
+        ).toEqual([ids.close]);
+        await l.drain().started;
+        expect(store.run(ids.close)!.status).toBe('running');
+        expect(launches.map((x) => whatFor(x.args))).toEqual([
+          '#601',
+          '#602',
+          '#603',
+          '/close-epic',
+        ]);
+        expect(launches.at(-1)!.args.at(-1)).toMatch(/^\/close-epic 600\b/);
+        // Signal never merged anything: claude was only asked to start sessions and list them.
+        expect(spawned).toEqual([]);
+        expect(launches.every((x) => x.args[0] === '--bg')).toBe(true);
+        store.close();
+      });
+
+      it('a failed A leaves B and C blocked and paused, while a sibling not behind A runs', async () => {
+        const store = seeded();
+        store.publishAll(epicOf(true));
+        const { claude: works, launches } = manyClaude();
+        // claude refuses A's launch only, in its own words.
+        const claude: Claude = (args, opts) =>
+          args.includes('#601 ticket 601')
+            ? Promise.resolve({ stdout: '', stderr: 'Workspace not trusted.', exitCode: 1 })
+            : works(args, opts);
+        const { l } = epicLauncher(store, claude, null);
+        const answer = await l.launchEpic(epicBody());
+        if (!answer.ok) throw new Error(answer.error);
+        const ids = idsOf(answer.outcomes);
+        expect(statusOf(store, ids)).toEqual({
+          [A]: 'failed',
+          [B]: 'blocked',
+          [C]: 'blocked',
+          [D]: 'running',
+          close: 'blocked',
+        });
+        expect(store.run(ids[A])!.result).toEqual({ error: 'Workspace not trusted.', epic: EPIC });
+
+        const paused = l.pauseBehind(store.run(ids[A])!);
+        expect(paused.map((r) => r.id).sort()).toEqual([ids[B], ids[C], ids.close].sort());
+        expect(store.run(ids[B])!.result).toMatchObject({
+          blockedBy: [A],
+          paused: { by: A, status: 'failed' },
+        });
+        // D's PR merges; nothing behind A moves, and D's own run is untouched.
+        expect(l.release([{ projectId: CAP, n: D }]).released).toEqual([]);
+        expect(statusOf(store, ids)).toMatchObject({
+          [B]: 'blocked',
+          [C]: 'blocked',
+          [D]: 'running',
+        });
+        expect(launches.map((x) => whatFor(x.args))).toEqual(['#604']);
+        // D's ending pauses nothing: it's done, and nothing was behind it.
+        expect(l.pauseBehind(runsOf(store).finish(ids[D], 'done'))).toEqual([]);
+        store.close();
+      });
+
+      it('a sub-issue closed before it started ends stopped, and pauses nothing', async () => {
+        const store = seeded();
+        store.publishAll(epicOf());
+        const { claude } = manyClaude();
+        const { l } = epicLauncher(store, claude, null);
+        const answer = await l.launchEpic(epicBody());
+        if (!answer.ok) throw new Error(answer.error);
+        const ids = idsOf(answer.outcomes);
+        // Chris closed C by hand (a duplicate, say).
+        store.publish(issue(C, 'closed'));
+        const { ended } = l.release();
+        expect(ended.map((r) => [r.id, r.status])).toEqual([[ids[C], 'stopped']]);
+        expect(store.run(ids[C])!.result).toMatchObject({
+          skipped: '#603 closed before it started',
+        });
+        expect(l.pauseBehind(store.run(ids[C])!)).toEqual([]);
+        expect(store.run(ids.close)!.result).toMatchObject({ blockedBy: [A, B] });
+        store.close();
+      });
+
+      it('through the route: merge events release the chain, then /close-epic, no launch by hand', async () => {
+        const { config, dbPath } = setup(3);
+        const store = opened(dbPath);
+        store.publishAll(epicOf());
+        const { claude, launches } = manyClaude();
+        const app = createApp(config, { store, claude });
+        const post = (path: string, json: unknown, token: string | null = config.token) =>
+          app.request(at(path), {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              ...(token ? { 'x-signal-token': token } : {}),
+            },
+            body: JSON.stringify(json),
+          });
+
+        expect((await post(LAUNCH_EPIC_PATH, epicBody(), null)).status).toBe(403);
+        expect((await post(LAUNCH_EPIC_PATH, epicBody({ target: 'cloud' }))).status).toBe(400);
+        const res = await post(LAUNCH_EPIC_PATH, epicBody());
+        expect(res.status).toBe(200);
+        const answer = (await res.json()) as EpicRunAnswer;
+        const ids = idsOf(answer.outcomes);
+        expect(answer.alreadyRunning).toEqual([]);
+        expect(statusOf(store, ids)).toMatchObject({ [A]: 'running', [B]: 'blocked' });
+
+        // The GitHub collector sees A's PR merged: B and C start with nothing else asked.
+        store.publish(merged(700, [A]));
+        await expect.poll(() => store.run(ids[C])!.status).toBe('running');
+        expect(store.run(ids[B])!.status).toBe('running');
+        expect(store.run(ids.close)!.status).toBe('blocked');
+
+        // Then their issues close, and their PRs merge in the same poll.
+        store.publishAll([issue(A, 'closed'), merged(701, [B]), merged(702, [C])]);
+        await expect.poll(() => store.run(ids.close)!.status).toBe('queued');
+        // A, B and C still hold all three slots; the close-out takes one when their sessions end.
+        store.publishAll(
+          [0, 1, 2].map((i) => ({ kind: 'session.ended' as const, sessionId: sessionOf(i) })),
+        );
+        await expect.poll(() => store.run(ids.close)!.status).toBe('running');
+        expect(statusOf(store, ids)).toMatchObject({ [A]: 'done', [B]: 'done', [C]: 'done' });
+        expect(launches.map((x) => whatFor(x.args))).toEqual([
+          '#601',
+          '#602',
+          '#603',
+          '/close-epic',
+        ]);
+        store.close();
+      });
+
+      it('through the route: a refused A pauses its branch by itself; the sibling runs', async () => {
+        const { config, dbPath } = setup(null);
+        const store = opened(dbPath);
+        store.publishAll(epicOf(true));
+        const { claude: works, launches } = manyClaude();
+        const claude: Claude = (args, opts) =>
+          args.includes('#601 ticket 601')
+            ? Promise.resolve({ stdout: '', stderr: 'Workspace not trusted.', exitCode: 1 })
+            : works(args, opts);
+        const app = createApp(config, { store, claude });
+        const res = await app.request(at(LAUNCH_EPIC_PATH), {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-signal-token': config.token },
+          body: JSON.stringify(epicBody()),
+        });
+        const ids = idsOf(((await res.json()) as EpicRunAnswer).outcomes);
+        await expect
+          .poll(() => store.run(ids[C])!.result)
+          .toMatchObject({ paused: { by: A, status: 'failed' } });
+        expect(store.run(ids[B])!.result).toMatchObject({ paused: { by: A } });
+        expect(statusOf(store, ids)).toMatchObject({
+          [A]: 'failed',
+          [B]: 'blocked',
+          [C]: 'blocked',
+          [D]: 'running',
+        });
+        expect(launches.map((x) => whatFor(x.args))).toEqual(['#604']);
+        store.close();
+      });
+
+      it('a restart keeps blocked runs, and reads them once the collectors are ready', async () => {
+        const { config, dbPath } = setup(null);
+        const before = opened(dbPath);
+        before.publishAll(epicOf());
+        const first = manyClaude();
+        const { l } = epicLauncher(before, first.claude, null);
+        const answer = await l.launchEpic(epicBody());
+        if (!answer.ok) throw new Error(answer.error);
+        const ids = idsOf(answer.outcomes);
+        before.close();
+
+        // A merged while signald was down: no pr.merged will come for it.
+        const after = Store.open({ path: dbPath });
+        expect(statusOf(after, ids)).toMatchObject({
+          [B]: 'blocked',
+          [C]: 'blocked',
+          close: 'blocked',
+        });
+        let ready!: () => void;
+        const second = manyClaude();
+        createApp(config, {
+          store: after,
+          claude: second.claude,
+          ready: new Promise<void>((r) => (ready = r)),
+        });
+        // The GitHub collector's first pass reads #601 closed; nothing moves before it's done.
+        after.publish(issue(A, 'closed'));
+        await new Promise((r) => setTimeout(r, 20));
+        expect(statusOf(after, ids)).toMatchObject({ [B]: 'blocked', [C]: 'blocked' });
+        expect(second.launches).toHaveLength(0);
+        ready();
+        await expect.poll(() => after.run(ids[C])!.status).toBe('running');
+        expect(after.run(ids[B])!.status).toBe('running');
+        expect(after.run(ids.close)!.result).toMatchObject({ blockedBy: [B, C] });
+        after.close();
+      });
+
+      it('cancelling the epic stops what waits, and leaves what started running', async () => {
+        const { config, dbPath } = setup(1);
+        const store = opened(dbPath);
+        store.publishAll([...epicOf(true), session('a')]);
+        const { claude, launches } = manyClaude();
+        const app = createApp(config, { store, claude });
+        const { l } = epicLauncher(store, claude, 1);
+        const answer = await l.launchEpic(epicBody());
+        if (!answer.ok) throw new Error(answer.error);
+        const ids = idsOf(answer.outcomes);
+        // The budget is full: A and D queue, B and C wait on A.
+        expect(statusOf(store, ids)).toEqual({
+          [A]: 'queued',
+          [B]: 'blocked',
+          [C]: 'blocked',
+          [D]: 'queued',
+          close: 'blocked',
+        });
+        // One blocked run alone can be taken off, as a queued one can.
+        expect((await call(app, config.token, cancelQueuedPath(ids[C]))).status).toBe(200);
+        expect(store.run(ids[C])!.status).toBe('stopped');
+
+        const cancelled = await call(app, config.token, CANCEL_EPIC_PATH, {
+          projectId: CAP,
+          epic: EPIC,
+        });
+        expect(cancelled.status).toBe(200);
+        expect((cancelled.json as { runs: Run[] }).runs.map((r) => r.id).sort()).toEqual(
+          [ids[A], ids[B], ids[D], ids.close].sort(),
+        );
+        expect(store.liveRuns()).toEqual([]);
+        expect(launches).toHaveLength(0);
+        store.close();
+      });
     });
   });
 });

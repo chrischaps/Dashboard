@@ -1,11 +1,14 @@
 import {
   isRunLive,
   type AgentBudget,
+  type EpicRunAnswer,
   type LaunchAnswer,
   type LaunchTargetInfo,
+  type Run,
 } from '@signal/shared';
 import {
   checkBody,
+  checkEpicBody,
   finishEndedRuns,
   launcher,
   runsHere,
@@ -33,6 +36,12 @@ import type { RouteDeps, RouteModule } from './index.js';
  *                              a drain has taken it (it's starting), 404 for no such launch.
  *   POST /api/launch/queue/:id/move     `{ position }` (1 for next) moves a queued launch, and
  *                              answers `{ run, position }`; 409 and 404 as for cancel (#150).
+ *   POST /api/launch/epic      `EpicRunBody` → `EpicRunAnswer` (#165): a run per open sub-issue,
+ *                              ready ones started or queued, the rest `blocked` until a merge
+ *                              frees them, and a blocked `/close-epic` behind them all. 409 for
+ *                              an epic with no sub-issues read, a cycle, or one already running.
+ *   POST /api/launch/epic/cancel  `{ projectId, epic }` → `{ runs }`: its blocked and queued
+ *                              runs end `stopped`; sessions already started carry on.
  *
  * Both need the token (POSTs always do; the GET names this machine's SSH host).
  */
@@ -65,6 +74,16 @@ export const launchRoutesWith =
     // The queue drains (#132) when a slot may have freed: a session changed or ended, or a local
     // launch finished (a refusal gives its slot back). Batched to one drain per tick, after the
     // whole batch of events has landed, so a poll that lists five sessions is read as one.
+    //
+    // Epic runs (#165) settle in the same tick, before the drain: a sub-issue's run that failed
+    // or was stopped pauses what's behind it, then the blocked runs are read against their
+    // graphs, a merge's closed issues counted closed, and what has no open blocker left joins the
+    // queue the drain then starts. They're read on every issue update too, not only on a merge,
+    // so a missed `pr.merged` (signald down, a poll gap) can't leave a run blocked for ever.
+    let ready = !deps.ready;
+    let epicsDue = false;
+    const closed: { projectId: string; n: number }[] = [];
+    const ended: Run[] = [];
     let draining = false;
     const drainSoon = () => {
       if (draining) return;
@@ -72,6 +91,11 @@ export const launchRoutesWith =
       setTimeout(() => {
         draining = false;
         try {
+          for (const run of ended.splice(0)) launch.pauseBehind(run);
+          if (ready && epicsDue) {
+            epicsDue = false;
+            launch.release(closed.splice(0));
+          }
           launch.drain();
         } catch (err) {
           // A store closed under a test, most likely; the next event tries again.
@@ -82,6 +106,21 @@ export const launchRoutesWith =
     store.subscribe(({ event }) => {
       if (event.kind === 'session.ended')
         finishEndedRuns(store.snapshot(), event.sessionId, actions.runs);
+      if (event.kind === 'pr.merged') {
+        closed.push(...event.pr.closes.map((n) => ({ projectId: event.pr.projectId, n })));
+        epicsDue = true;
+        drainSoon();
+      }
+      if (event.kind === 'issue.updated') {
+        epicsDue = true;
+        drainSoon();
+      }
+      if (
+        event.kind === 'run.updated' &&
+        event.run.kind === 'agent' &&
+        (event.run.status === 'failed' || event.run.status === 'stopped')
+      )
+        ended.push(event.run);
       if (
         event.kind === 'session.status' ||
         event.kind === 'session.ended' ||
@@ -92,10 +131,14 @@ export const launchRoutesWith =
       )
         drainSoon();
     });
-    // After a restart the queue is still in the `run` table; it drains once every collector
-    // (the sessions collector among them) has made its first pass, so it counts what's live now
-    // rather than what was live when signald went down.
-    void deps.ready?.then(drainSoon);
+    // After a restart the queue, and every blocked run, is still in the `run` table; they're
+    // read once every collector (the sessions and GitHub collectors among them) has made its
+    // first pass, so they count what's live and merged now rather than when signald went down.
+    void deps.ready?.then(() => {
+      ready = true;
+      epicsDue = true;
+      drainSoon();
+    });
 
     api.get('/launch/targets', requireToken, (c) => c.json<LaunchTargetInfo[]>(launch.targets()));
 
@@ -135,6 +178,30 @@ export const launchRoutesWith =
       const done = launch.reorder(c.req.param('id'), to);
       if (!done.ok) return c.json({ error: done.error }, done.status);
       return c.json({ run: done.run, position: done.position });
+    });
+
+    // #165: run an epic, and take a whole epic run back.
+    api.post('/launch/epic', async (c) => {
+      const input: unknown = await c.req.json().catch(() => null);
+      const checked = checkEpicBody(input, store.snapshot());
+      if (!checked.ok) return c.json({ error: checked.error }, 400);
+      const done = await launch.launchEpic(checked.body);
+      if (!done.ok) return c.json({ error: done.error }, done.status);
+      return c.json<EpicRunAnswer>({
+        outcomes: done.outcomes,
+        alreadyRunning: done.alreadyRunning,
+      });
+    });
+
+    api.post('/launch/epic/cancel', async (c) => {
+      const input = (await c.req.json().catch(() => null)) as {
+        projectId?: unknown;
+        epic?: unknown;
+      } | null;
+      const { projectId, epic } = input ?? {};
+      if (typeof projectId !== 'string' || !Number.isInteger(epic))
+        return c.json({ error: 'projectId and epic, the epic issue number' }, 400);
+      return c.json({ runs: launch.cancelEpic(projectId, epic as number) });
     });
 
     api.post('/launch', async (c) => {
