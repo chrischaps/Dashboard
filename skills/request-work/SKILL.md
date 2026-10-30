@@ -51,6 +51,10 @@ allowed-tools:
   - Bash(gh issue view:*)
   - Bash(gh issue list:*)
   - Bash(gh label list:*)
+  # PRs can be the duplicate: a merged PR that already did the work (#194). Only the two
+  # reads; never `gh pr create`, `merge`, `close`, `edit` or `gh api`.
+  - Bash(gh pr list:*)
+  - Bash(gh pr view:*)
   # The same reads through the PowerShell tool, which a model on Windows sometimes picks.
   - PowerShell(node *request-work/scripts/context.mjs*)
   - PowerShell(node *request-work\scripts\context.mjs*)
@@ -59,6 +63,8 @@ allowed-tools:
   - PowerShell(gh issue view *)
   - PowerShell(gh issue list *)
   - PowerShell(gh label list *)
+  - PowerShell(gh pr list *)
+  - PowerShell(gh pr view *)
 ---
 
 # Request work
@@ -82,7 +88,7 @@ You're given:
 
 ## 2. Read the project (read-only, a few minutes at most)
 
-**Tools.** Read files with **Read**, search with **Grep** and **Glob**, write your draft with **Write**. The only commands you run are `node` on this skill's `context.mjs` and `check.mjs`, and `gh issue view`, `gh issue list`, `gh label list`, each as one plain command (the Bash tool is best). No `cat`, `sed`, `head`, `cd`, `mkdir`, `&&`, pipes or heredocs: in a Signal run anything else is refused, and the run fails.
+**Tools.** Read files with **Read**, search with **Grep** and **Glob**, write your draft with **Write**. The only commands you run are `node` on this skill's `context.mjs` and `check.mjs`, and `gh issue view`, `gh issue list`, `gh label list`, `gh pr list`, `gh pr view`, each as one plain command (the Bash tool is best). **One command per tool call:** to read an issue and its PRs, make two calls. No `cat`, `sed`, `head`, `cd`, `mkdir`, `;`, `&&`, `||`, pipes or heredocs: in a Signal run anything else is refused, and one refusal fails the whole run, however good the proposal.
 
 1. Run the context script, with this skill's folder (the base directory you were given) in place of `<skill>`:
 
@@ -95,6 +101,7 @@ You're given:
 2. **Read** the project's `CLAUDE.md` and the parts of `README.md` and `DESIGN.md` (or `docs/DESIGN.md`, `TICKETS.md`) the request touches. In DESIGN.md look for how impact and complexity are defined; if it has no such section, use the levels below.
 3. **Find the code the request touches** with Grep and Glob: the component, route, table or system it names. Read the few files that matter, **at most 12**, and only the parts that matter. Don't read the whole repo; you're scoping, not implementing.
 4. For any open or recent issue whose title is near the request, `gh issue view <n>` and read it. This is how you find duplicates and dependencies.
+5. **PRs can show a duplicate too:** a merged PR may already have made the change, or an open one may be making it. When the request sounds like something that might be done, `gh pr list --search "<words>" --state all` and `gh pr view <n>` the near ones. These two are the only `gh pr` commands you run; you never create, merge, close or comment.
 
 ## 3. Decide
 
@@ -122,7 +129,7 @@ Split where pieces **can land or be reviewed apart**, or where **one blocks anot
 
 - **`labels`**: area labels **the repo already has** (`ui`, `daemon`), from the context output. Never `impact:*`, `complexity:*`, `epic`, `requested`, `bug` or `enhancement`: the fields make those.
 - **`images`**: which of the request's image ids belong in this ticket.
-- **`duplicateOf`**: `"#n"` when an open or recently closed issue already asks for this, else `null`. If the whole request duplicates an issue, still answer with one ticket, `duplicateOf` set, and a `why` that says what (if anything) the request adds. The panel shows duplicates first.
+- **`duplicateOf`**: `"#n"` when an open or recently closed issue already asks for this, else `null`. When a PR did it, name the issue the PR closed (its `Closes #n`), or the PR itself if it closed none. If the whole request duplicates an issue, still answer with one ticket, `duplicateOf` set, and a `why` that says what (if anything) the request adds. The panel shows duplicates first.
 
 ### For a bug
 

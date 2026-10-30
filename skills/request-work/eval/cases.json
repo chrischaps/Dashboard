@@ -33,6 +33,12 @@
       "expect": { "duplicateOf": "#30" }
     },
     {
+      "id": "done-in-a-pr",
+      "what": "A request a merged PR already did (#194): the natural check is `gh pr list`, it isn't denied, and the PR or the issue it closed is the duplicate. #188 (closing #180) is merged for good, but #180 leaves the context's 30-day window by December; then the PR is how it's found.",
+      "request": "When the GitHub GraphQL budget is spent, scripts/issue.sh land can't open the PR. Has a PR already fixed this? If not, it should open the PR over REST instead.",
+      "expect": { "tickets": 1, "duplicateOf": ["#180", "#188"] }
+    },
+    {
       "id": "ask-again",
       "what": "Asked again from the proposal panel (#108): the note wins, and the four tickets become one.",
       "request": "Let me snooze a project from the Field for a day or a week. While it's snoozed it drops to the back of the Field, it stops showing in Needs you, and on my phone it's hidden until the snooze ends. The snooze should survive a restart of signald and be the same on every machine I run Signal on.\n\nAlso: add an overlay that lists every keyboard shortcut in Signal, opened with the ? key, so I can find the snooze key.",

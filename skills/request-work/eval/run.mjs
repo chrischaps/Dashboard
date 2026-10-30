@@ -145,11 +145,14 @@ function expectations(p, e) {
     );
   if (e.minDependencies !== undefined)
     check(`at least ${e.minDependencies} dependency, got ${deps}`, deps >= e.minDependencies);
-  if (e.duplicateOf)
+  // One `#n`, or a list when either will do (a PR and the issue it closed, #194).
+  if (e.duplicateOf) {
+    const any = [e.duplicateOf].flat();
     check(
-      `a ticket marked duplicateOf ${e.duplicateOf}, got ${t.map((x) => x.duplicateOf).join(', ')}`,
-      t.some((x) => x.duplicateOf === e.duplicateOf),
+      `a ticket marked duplicateOf ${any.join(' or ')}, got ${t.map((x) => x.duplicateOf).join(', ')}`,
+      t.some((x) => any.includes(x.duplicateOf)),
     );
+  }
   if (e.imagesUsed)
     check(
       'the request carries its image and a ticket uses it',
