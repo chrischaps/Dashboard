@@ -10,7 +10,12 @@ import type {
   Session,
   Skill,
 } from '@signal/shared';
-import { LAUNCH_BUDGET_PATH, cancelQueuedPath } from '@signal/shared';
+import {
+  LAUNCH_BUDGET_PATH,
+  cancelQueuedPath,
+  queuedPlace,
+  reorderQueuedPath,
+} from '@signal/shared';
 import { createApp } from '../app.js';
 import { loadConfig } from '../config.js';
 import { loadRegistryConfig, validateConfigLayer } from '../registry/config.js';
@@ -678,6 +683,77 @@ describe('the agent budget and the launch queue (#132)', () => {
     store.close();
   });
 
+  describe('reordering the queue (#150)', () => {
+    /** Three runs queued behind two working sessions, oldest first. */
+    const three = async (budget = 2) => {
+      const store = seeded();
+      store.publishAll([session('a'), session('b')]);
+      const { claude, launches } = manyClaude();
+      const l = launcherFor(store, claude, budget);
+      const { outcomes } = await l.launch(body({ issues: [557, 558] }));
+      const third = await l.launch(body({ issues: [557] }));
+      const ids = [...outcomes, ...third.outcomes].map((o) => o.run.id);
+      const queue = () => queueOf(store.liveRuns()).map((r) => r.id);
+      const keys = () => queueOf(store.liveRuns()).map((r) => queuedPlace(r)!.at);
+      return { store, l, launches, ids, queue, keys };
+    };
+    const strict = (keys: number[]) => keys.every((k, i) => i === 0 || k > keys[i - 1]!);
+
+    it('moving the third to the front starts it first when a slot frees, with no relaunch', async () => {
+      const { store, l, launches, ids, queue, keys } = await three();
+      const before = keys();
+      const joined = queuedPlace(store.run(ids[2]!)!)!.at;
+      const moved = l.reorder(ids[2]!, 1);
+      expect(moved).toMatchObject({ ok: true, position: 1 });
+      expect(queue()).toEqual([ids[2], ids[0], ids[1]]);
+      // The same keys, dealt out again: still strictly increasing, no tie, nothing spawned.
+      expect(keys()).toEqual(before);
+      expect(strict(keys())).toBe(true);
+      expect(launches).toHaveLength(0);
+      expect(queuedPlace(store.run(ids[2]!)!)!.joined).toBe(joined);
+
+      store.publish({ kind: 'session.ended', sessionId: 'a' });
+      const drained = l.drain();
+      expect(drained.runs.map((r) => r.id)).toEqual([ids[2]]);
+      const [started] = await drained.started;
+      // It starts as it was launched, the args it queued with, and says when it joined.
+      expect(started!.run.args).toEqual(store.run(ids[2]!)!.args);
+      expect(started!.run.result).toMatchObject({ queuedAt: new Date(joined).toISOString() });
+      expect(launches).toHaveLength(1);
+      expect(queue()).toEqual([ids[0], ids[1]]);
+      store.close();
+    });
+
+    it('moves a run down, and clamps a place past the end to the end', async () => {
+      const { store, l, ids, queue, keys } = await three();
+      expect(l.reorder(ids[0]!, 2)).toMatchObject({ ok: true, position: 2 });
+      expect(queue()).toEqual([ids[1], ids[0], ids[2]]);
+      expect(l.reorder(ids[1]!, 99)).toMatchObject({ ok: true, position: 3 });
+      expect(queue()).toEqual([ids[0], ids[2], ids[1]]);
+      expect(strict(keys())).toBe(true);
+      // Where it already is, nothing is rewritten.
+      const run = store.run(ids[0]!)!;
+      expect(l.reorder(ids[0]!, 1)).toMatchObject({ ok: true, position: 1 });
+      expect(store.run(ids[0]!)).toEqual(run);
+      store.close();
+    });
+
+    it('a run a drain just took is starting: 409, and the queue is unchanged', async () => {
+      const { store, l, ids, queue, keys } = await three();
+      store.publish({ kind: 'session.ended', sessionId: 'a' });
+      const drained = l.drain(); // takes ids[0] synchronously, before its spawn answers
+      expect(drained.runs.map((r) => r.id)).toEqual([ids[0]]);
+      const before = { queue: queue(), keys: keys() };
+      const refused = l.reorder(ids[0]!, 2);
+      expect(refused).toMatchObject({ ok: false, status: 409 });
+      expect({ queue: queue(), keys: keys() }).toEqual(before);
+      await drained.started;
+      expect(l.reorder(ids[0]!, 2)).toMatchObject({ ok: false, status: 409 });
+      expect(l.reorder('nope', 1)).toMatchObject({ ok: false, status: 404 });
+      store.close();
+    });
+  });
+
   it('a queued PR fixer keeps its folder and starts there', async () => {
     const store = seeded();
     store.publish(session('a'));
@@ -901,6 +977,39 @@ describe('the agent budget and the launch queue (#132)', () => {
       expect(launches[0]!.args).toContain('#558 Bots & | "quotes"');
       expect(store.run(first!)!.status).toBe('stopped');
       store.close();
+    });
+
+    it('a new order goes through the route and survives a restart (#150)', async () => {
+      const { config, dbPath } = setup(1);
+      const before = opened(dbPath);
+      before.publish(session('a'));
+      const { claude } = manyClaude();
+      const app = createApp(config, { store: before, claude });
+      const answer = await post(app, config.token, body({ issues: [557, 558] }));
+      const third = await post(app, config.token, body({ issues: [557] }));
+      const ids = [...answer.outcomes, ...third.outcomes].map((o) => o.run.id);
+
+      const move = reorderQueuedPath(ids[2]!);
+      expect((await call(app, null, move, { position: 1 })).status).toBe(403);
+      expect((await call(app, config.token, move, { position: 0 })).status).toBe(400);
+      expect(
+        (await call(app, config.token, reorderQueuedPath('nope'), { position: 1 })).status,
+      ).toBe(404);
+      const done = await call(app, config.token, move, { position: 1 });
+      expect(done).toMatchObject({ status: 200, json: { position: 1, run: { id: ids[2] } } });
+      expect(queueOf(before.liveRuns()).map((r) => r.id)).toEqual([ids[2], ids[0], ids[1]]);
+      before.close();
+
+      // The order is in the run table, so a restarted signald reads it back and starts by it.
+      const after = Store.open({ path: dbPath });
+      expect(queueOf(after.liveRuns()).map((r) => r.id)).toEqual([ids[2], ids[0], ids[1]]);
+      const second = manyClaude();
+      createApp(config, { store: after, claude: second.claude });
+      after.publish({ kind: 'session.ended', sessionId: 'a' });
+      await expect.poll(() => after.run(ids[2]!)!.status).toBe('running');
+      expect(after.run(ids[0]!)!.status).toBe('queued');
+      expect(second.launches).toHaveLength(1);
+      after.close();
     });
 
     it('the budget is read and written through the route, keeping the rest of the file (#133)', async () => {

@@ -18,6 +18,7 @@ import {
   type Skill,
   type Snapshot,
   LINK_GRACE_MS,
+  joinedAt,
   queueOf,
   queuedPlace,
   runsHere,
@@ -435,6 +436,14 @@ export interface Launcher {
    * a drain has already taken is starting, and isn't cancelled; stop its session instead.
    */
   cancel(runId: string): { ok: true; run: Run } | { ok: false; status: 404 | 409; error: string };
+  /**
+   * Moves a queued launch to `to` in the queue, 1 for next (#150), clamped to the queue's length.
+   * Synchronous as `cancel` is, and refused the same way once a drain has taken the run.
+   */
+  reorder(
+    runId: string,
+    to: number,
+  ): { ok: true; run: Run; position: number } | { ok: false; status: 404 | 409; error: string };
 }
 
 export function launcher(deps: LauncherDeps): Launcher {
@@ -675,7 +684,7 @@ export function launcher(deps: LauncherDeps): Launcher {
         // Off the queue before the first await: from here it holds a slot as a launch does.
         const next = runs.update(run.id, {
           startedAt: new Date(now).toISOString(),
-          result: { queuedAt: new Date(place.at).toISOString() },
+          result: { queuedAt: new Date(joinedAt(place)).toISOString() },
         });
         taken.push(next);
         outcomes.push(launchBg(run.args, project, place, next, null));
@@ -695,9 +704,37 @@ export function launcher(deps: LauncherDeps): Launcher {
         };
       // Synchronous, as drain is up to its spawn: a run can't be both cancelled and started.
       const stopped = runs.finish(run.id, 'stopped', {
-        cancelled: { queuedAt: new Date(place.at).toISOString(), name: place.name },
+        cancelled: { queuedAt: new Date(joinedAt(place)).toISOString(), name: place.name },
       });
       return { ok: true, run: stopped };
+    },
+
+    reorder(runId, to) {
+      const run = runs.get(runId);
+      if (!run || run.kind !== 'agent') return { ok: false, status: 404, error: 'no such launch' };
+      if (!queuedPlace(run))
+        return {
+          ok: false,
+          status: 409,
+          error: `${run.status === 'queued' ? 'it is starting' : `it is ${run.status}`}, so it's no longer queued`,
+        };
+      // The queue keeps its keys and deals them out again in the new order: they were strictly
+      // increasing, so they still are, and only the runs between the old place and the new move.
+      const queue = queueOf(occupancy().runs);
+      const keys = queue.map((r) => queuedPlace(r)!.at);
+      const order = queue.filter((r) => r.id !== runId);
+      const position = Math.min(Math.max(Math.trunc(to) || 1, 1), queue.length);
+      order.splice(position - 1, 0, run);
+      let moved = run;
+      order.forEach((r, i) => {
+        const place = queuedPlace(r)!;
+        if (place.at === keys[i]) return;
+        const next = runs.update(r.id, {
+          result: { queued: { ...place, at: keys[i]!, joined: joinedAt(place) } },
+        });
+        if (r.id === runId) moved = next;
+      });
+      return { ok: true, run: moved, position };
     },
 
     async launch(body) {

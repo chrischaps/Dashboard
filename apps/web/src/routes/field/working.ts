@@ -1,5 +1,6 @@
 import {
   issueKey,
+  joinedAt,
   type Session,
   type SessionStatus,
   type Slots,
@@ -160,7 +161,7 @@ export function queuedRows(
             },
       name: place.name,
       position,
-      ms: Math.max(0, now - place.at),
+      ms: Math.max(0, now - joinedAt(place)),
     };
   });
 }
