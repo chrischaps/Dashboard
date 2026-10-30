@@ -1,0 +1,58 @@
+/* Rearranging the queue (#151): three small marks beside a queued run's cancel. */
+
+.qm {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 2px;
+}
+
+.qm-move {
+  min-width: 18px;
+  padding: 0 3px;
+  font: inherit;
+  line-height: 1.2;
+  color: var(--muted);
+  background: none;
+  border: 0;
+  border-radius: 2px;
+  cursor: pointer;
+}
+.qm-move:hover:not(:disabled),
+.qm-move:focus-visible {
+  color: var(--attention-ink);
+  background: rgb(255 159 67 / 0.08);
+}
+.qm-move:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 1px;
+}
+.qm-move:disabled {
+  opacity: 0.25;
+  cursor: default;
+}
+
+.qm-error {
+  margin-left: 6px;
+  color: var(--alarm);
+  letter-spacing: 0.02em;
+}
+
+/* A paused session's ways back (#153): words, not marks, in the cold blue a pause is drawn in. */
+.pa {
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.pa-go {
+  padding: 0 2px;
+  color: var(--text-soft);
+  border-bottom: 1px dotted currentColor;
+  border-radius: 0;
+}
+.pa-go:hover:not(:disabled),
+.pa-go:focus-visible {
+  color: var(--ice);
+  background: rgb(207 246 255 / 0.08);
+}
+.pa-go[data-when='now'] {
+  color: var(--ice);
+}

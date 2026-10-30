@@ -285,3 +285,28 @@ button.working-main:focus-visible,
   border: 1px solid var(--edge);
   border-radius: 2px;
 }
+
+/*
+ * Paused by Chris (#153): under the queue, apart from it, in ice. A pause holds no slot, so the
+ * row is quiet; its ways back sit under it rather than behind a menu.
+ */
+.working-paused {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dotted rgb(207 246 255 / 0.18);
+}
+.working-asleep .working-glyph,
+.working-asleep .working-who {
+  color: var(--ice);
+}
+.working-asleep .working-main,
+.working-asleep .working-age {
+  color: var(--text-soft);
+}
+.working-resume {
+  padding-top: 2px;
+  font-size: var(--fs-label);
+}
+.working-pausing {
+  color: var(--ice);
+}

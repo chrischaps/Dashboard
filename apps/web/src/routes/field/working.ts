@@ -1,6 +1,10 @@
 import {
   issueKey,
   joinedAt,
+  pausedOf,
+  pausedRuns,
+  pausingOf,
+  type Run,
   type Session,
   type SessionStatus,
   type Slots,
@@ -30,6 +34,8 @@ export interface WorkingRow {
   name: string;
   /** How long it has been running, in ms; null when `startedAt` doesn't parse. */
   ms: number | null;
+  /** Asked to pause while busy (#153): it pauses at its next idle or waiting. */
+  pausing: boolean;
 }
 
 export interface WorkingView {
@@ -54,7 +60,13 @@ const leaf = (p: string) =>
 export function workingView(state: Snapshot, now = Date.now()): WorkingView {
   const busy: WorkingRow[] = [];
   const resting: WorkingRow[] = [];
+  // A paused session (#153) is drawn from its run, under the queue: its row can read working
+  // for a poll or two after the stop, and shouldn't show twice.
+  const runs = Object.values(state.runs);
+  const paused = new Set(runs.flatMap((r) => (pausedOf(r) ? [r.sessionId] : [])));
+  const pausing = new Set(runs.flatMap((r) => (pausingOf(r) ? [r.sessionId] : [])));
   for (const session of Object.values(state.sessions)) {
+    if (paused.has(session.sessionId)) continue;
     const into = BUSY.includes(session.status)
       ? busy
       : RESTING.includes(session.status)
@@ -80,6 +92,7 @@ export function workingView(state: Snapshot, now = Date.now()): WorkingView {
             },
       name: session.name || session.sessionId.slice(0, 8),
       ms: Number.isNaN(started) ? null : Math.max(0, now - started),
+      pausing: pausing.has(session.sessionId),
     });
   }
   const order = (a: WorkingRow, b: WorkingRow) =>
@@ -137,6 +150,8 @@ export interface QueuedRow {
   position: number;
   /** How long it has waited, in ms. */
   ms: number;
+  /** A paused session waiting to come back (#153), not a new launch. */
+  resumes: boolean;
 }
 
 /** The queue as the pane lists it. Hidden projects' launches still wait, so they still show. */
@@ -163,6 +178,49 @@ export function queuedRows(
       name: place.name,
       position,
       ms: Math.max(0, now - joinedAt(place)),
+      resumes: !!place.resume,
+    };
+  });
+}
+
+/** A session Chris paused to free its slot (#153), as the pane lists it, under the queue. */
+export interface PausedRow {
+  key: string;
+  runId: string;
+  projectId: string | null;
+  projectName: string;
+  issue: { n: number; title: string | null } | null;
+  name: string;
+  /** How long it has been paused, in ms. */
+  ms: number;
+  /** Why the last resume didn't take, if it didn't. */
+  error: string | null;
+}
+
+/** The paused sessions, longest paused first. They hold no slot, so the slot line skips them. */
+export function pausedRows(
+  state: Pick<Snapshot, 'projects' | 'issues' | 'runs'>,
+  now = Date.now(),
+): PausedRow[] {
+  return pausedRuns(Object.values(state.runs)).map((run: Run) => {
+    const pause = pausedOf(run)!;
+    const project = run.projectId ? state.projects[run.projectId] : undefined;
+    return {
+      key: run.id,
+      runId: run.id,
+      projectId: project ? run.projectId : null,
+      projectName: project?.name ?? run.projectId ?? '—',
+      issue:
+        run.issueN === null
+          ? null
+          : {
+              n: run.issueN,
+              title:
+                (run.projectId && state.issues[issueKey(run.projectId, run.issueN)]?.title) || null,
+            },
+      name: pause.name,
+      ms: Math.max(0, now - Date.parse(pause.at)),
+      error: pause.error ?? null,
     };
   });
 }

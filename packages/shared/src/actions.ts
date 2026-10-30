@@ -123,8 +123,10 @@ export type RunKind = 'agent' | 'skill' | 'action';
 /**
  * `blocked` (#165): a sub-issue of an epic run, waiting for what it depends on to merge. It is
  * live (it will start by itself) but holds no slot; a merge moves it to `queued`.
+ * `paused` (#153): a session Chris paused to free its slot. Its session is stopped, its run is
+ * live and holds no slot; a resume puts it back in the queue (or starts it at once).
  */
-export type RunStatus = 'blocked' | 'queued' | 'running' | 'done' | 'failed' | 'stopped';
+export type RunStatus = 'blocked' | 'queued' | 'running' | 'paused' | 'done' | 'failed' | 'stopped';
 
 /** Where a run's session works (#21 measures each; #22 offers them). */
 export type RunTarget = 'worktree' | 'checkout' | 'laptop' | 'cloud';
@@ -155,7 +157,10 @@ export interface Run {
 export const RUN_WINDOW = 100;
 
 export const isRunLive = (run: Pick<Run, 'status'>): boolean =>
-  run.status === 'blocked' || run.status === 'queued' || run.status === 'running';
+  run.status === 'blocked' ||
+  run.status === 'queued' ||
+  run.status === 'running' ||
+  run.status === 'paused';
 
 // --- The dock's peek ---------------------------------------------------------------------
 

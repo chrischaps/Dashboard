@@ -414,3 +414,11 @@ select.lf-input option {
 .lf-cancel:focus-visible {
   color: var(--bright);
 }
+
+/* #151: next, up and down beside cancel. */
+.lf-moves {
+  margin-left: 8px;
+}
+.lf-trace[data-stage='paused'] .lf-trace-where {
+  color: var(--ice);
+}

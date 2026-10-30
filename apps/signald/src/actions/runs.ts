@@ -16,7 +16,7 @@ export interface Runs {
   /** Ends a run: `done`, `failed` or `stopped`, with its result, and stamps `endedAt`. */
   finish(
     id: string,
-    status: Exclude<RunStatus, 'blocked' | 'queued' | 'running'>,
+    status: Exclude<RunStatus, 'blocked' | 'queued' | 'running' | 'paused'>,
     result?: unknown,
   ): Run;
   get(id: string): Run | null;

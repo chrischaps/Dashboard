@@ -10,15 +10,18 @@ import { useNow } from '../project/sessions/parts';
 import { PULSE_MS } from './pulse';
 import { queuedText } from '@signal/shared';
 import { cancelQueued, useBudget, useBudgetStore, useSlots } from '../../actions/launch/budget';
+import { PausedActions } from '../../actions/launch/PausedActions';
 import {
   blockedRows,
   elapsed,
   moved,
+  pausedRows,
   queuedRows,
   restingLabel,
   slotsMeta,
   workingView,
   type BlockedRow,
+  type PausedRow,
   type QueuedRow,
   type WorkingRow,
 } from './working';
@@ -45,6 +48,7 @@ export function WorkingPane() {
   const budget = useBudget();
   const queued = useMemo(() => queuedRows(slots, state, now), [slots, state, now]);
   const blocked = useMemo(() => blockedRows(state, now), [state, now]);
+  const paused = useMemo(() => pausedRows(state, now), [state, now]);
   const slotLine = slotsMeta(slots);
 
   const n = view.busy.length;
@@ -93,7 +97,7 @@ export function WorkingPane() {
         )
       }
     >
-      {n === 0 && queued.length === 0 && blocked.length === 0 ? (
+      {n === 0 && queued.length === 0 && blocked.length === 0 && paused.length === 0 ? (
         <span className="working-empty">
           <span>
             {emptyWords(fresh, 'Nothing running.')} Agents you send show up here while they work.
@@ -118,6 +122,16 @@ export function WorkingPane() {
         <ol className="working-list working-queue" aria-label="Waiting for a slot, next first">
           {queued.map((q) => (
             <QueuedItem key={q.key} row={q} of={queued.length} />
+          ))}
+        </ol>
+      )}
+      {paused.length > 0 && (
+        <ol
+          className="working-list working-paused"
+          aria-label="Paused by you: they take no slot until resumed"
+        >
+          {paused.map((p) => (
+            <PausedItem key={p.key} row={p} />
           ))}
         </ol>
       )}
@@ -167,6 +181,7 @@ function QueuedItem({ row: q, of }: { row: QueuedRow; of: number }) {
         {q.issue?.title && <span className="working-title">{q.issue.title}</span>}
       </span>
       <span className="working-who">
+        {q.resumes && '↻ resumes · '}
         {place}
         {!q.issue && ` · ${q.name}`}
       </span>
@@ -203,6 +218,76 @@ function QueuedItem({ row: q, of }: { row: QueuedRow; of: number }) {
         {busy ? '…' : '×'}
       </button>
       {error && <span className="working-acts working-error">{error}</span>}
+    </li>
+  );
+}
+
+/**
+ * A session Chris paused to free its slot (#153): how long it has rested, and its ways back. Its
+ * cancel forgets the run; the session itself stays stopped, its conversation and worktree kept.
+ */
+function PausedItem({ row: p }: { row: PausedRow }) {
+  const navigate = useNavigate();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const to = p.projectId
+    ? p.issue
+      ? projectPath(p.projectId, 'issues', { issue: p.issue.n })
+      : projectPath(p.projectId, 'board')
+    : null;
+  const forget = async () => {
+    setBusy(true);
+    setError(await cancelQueued(p.runId));
+    setBusy(false);
+  };
+  const main = (
+    <>
+      <span className="working-where">
+        <span className="working-project">{p.projectName}</span>
+        {p.issue && <span className="working-n">#{p.issue.n}</span>}
+        {p.issue?.title && <span className="working-title">{p.issue.title}</span>}
+      </span>
+      <span className="working-who">
+        paused · holds no slot
+        {!p.issue && ` · ${p.name}`}
+      </span>
+    </>
+  );
+  return (
+    <li className="working-row working-asleep">
+      <span className="working-glyph" aria-hidden="true">
+        ‖
+      </span>
+      {to ? (
+        <button
+          type="button"
+          className="working-main"
+          onClick={() => void navigate(to)}
+          aria-label={`${p.projectName}, ${p.name}: paused ${elapsed(p.ms)} ago, holding no slot`}
+        >
+          {main}
+        </button>
+      ) : (
+        <span className="working-main">{main}</span>
+      )}
+      <span className="working-age" title="paused for">
+        {elapsed(p.ms)}
+      </span>
+      <button
+        type="button"
+        className="working-cancel"
+        disabled={busy}
+        aria-label={`Forget ${p.name}: it stays stopped, its worktree kept`}
+        title="Forget the pause: the session stays stopped, and a resume by hand still wakes it"
+        onClick={() => void forget()}
+      >
+        {busy ? '…' : '×'}
+      </button>
+      <span className="working-acts working-resume">
+        <PausedActions runId={p.runId} name={p.name} />
+        {p.error && <span className="working-error"> last resume: {p.error}</span>}
+        {error && <span className="working-error">{error}</span>}
+      </span>
     </li>
   );
 }
@@ -362,6 +447,7 @@ function Row({
       <span className="working-who">
         {r.name} · {s.kind}
         {s.status !== 'working' && ` · ${s.status}`}
+        {r.pausing && <span className="working-pausing"> · ‖ pausing at its next turn</span>}
       </span>
     </>
   );

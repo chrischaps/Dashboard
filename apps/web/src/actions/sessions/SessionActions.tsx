@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import type { Session, SessionActionResponse, SessionVerb } from '@signal/shared';
 import { useSignal } from '../../store/signal';
@@ -15,6 +15,7 @@ import {
   useSessionConfirm,
   verbButtonLabel,
 } from './model';
+import { Pause } from './Pause';
 import './sessions.css';
 
 type Outcome = { tone: 'ok' | 'kept' | 'error'; text: string; discard?: string | null } | null;
@@ -80,19 +81,22 @@ export function SessionActions({ session }: { session: Session; projectId: strin
     <div className="ses-act">
       <div className="ses-verbs" role="group" aria-label={`Act on ${name}`}>
         {(['attach', 'desktop', 'stop', 'remove'] as const).map((verb) => (
-          <button
-            key={verb}
-            type="button"
-            className="ses-verb"
-            data-verb={verb}
-            data-on={confirming === verb || undefined}
-            disabled={busy !== null}
-            aria-busy={busy === verb || undefined}
-            title={TITLES[verb]}
-            onClick={() => ask(verb)}
-          >
-            {busy === verb ? BUSY_LABEL[verb] : verbButtonLabel(verb)}
-          </button>
+          <Fragment key={verb}>
+            {/* #153: Pause sits before Stop, its gentler neighbour. */}
+            {verb === 'stop' && pausable(session) && <Pause session={session} name={name} />}
+            <button
+              type="button"
+              className="ses-verb"
+              data-verb={verb}
+              data-on={confirming === verb || undefined}
+              disabled={busy !== null}
+              aria-busy={busy === verb || undefined}
+              title={TITLES[verb]}
+              onClick={() => ask(verb)}
+            >
+              {busy === verb ? BUSY_LABEL[verb] : verbButtonLabel(verb)}
+            </button>
+          </Fragment>
         ))}
       </div>
 
@@ -166,6 +170,10 @@ export function SessionActions({ session }: { session: Session; projectId: strin
     </div>
   );
 }
+
+/** A session that can be paused (#153): live here, in a project, so it has somewhere to resume. */
+const pausable = (s: Session): boolean =>
+  s.projectId !== null && (s.status === 'working' || s.status === 'waiting' || s.status === 'idle');
 
 const TITLES: Record<SessionVerb, string> = {
   attach:

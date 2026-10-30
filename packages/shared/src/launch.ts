@@ -137,6 +137,11 @@ export interface QueuedPlace {
   cwd: string | null;
   /** `Planned.worktree`, the `--worktree` name (already in `args`). */
   worktree: string | null;
+  /**
+   * A paused session waiting to come back (#153): the drain resumes it with `claude --bg
+   * --resume`, in its own worktree, rather than launching `args` afresh.
+   */
+  resume?: SessionPause;
 }
 
 /** The run's place in the queue, or null when it isn't waiting for a slot. */
@@ -164,13 +169,19 @@ export interface Occupancy {
   runs: readonly Run[];
 }
 
-/** How many slots are held now (HOLDS_SLOT's note says what holds one). */
+/**
+ * How many slots are held now (HOLDS_SLOT's note says what holds one). A paused run (#153) holds
+ * none, and nor does its session: straight after `claude stop` the row can still read working
+ * for a poll or two (`docs/spikes/claude-pause.md` §1), and the slot is free from the pause.
+ */
 export function slotsUsed(o: Occupancy, now: number): number {
   const listed = new Set(o.sessions.map((s) => s.sessionId));
-  let used = o.sessions.filter((s) => HOLDS_SLOT.has(s.status)).length;
+  const paused = new Set(o.runs.flatMap((r) => (pausedOf(r) ? [r.sessionId] : [])));
+  let used = o.sessions.filter((s) => HOLDS_SLOT.has(s.status) && !paused.has(s.sessionId)).length;
   for (const r of o.runs) {
     if (r.kind !== 'agent' || !runsHere(r.target) || !isRunLive(r) || queuedPlace(r)) continue;
     if (r.status === 'blocked') continue; // waiting on a merge, not on a slot (#165)
+    if (r.status === 'paused') continue; // stopped by a pause, until it's resumed (#153)
     if (r.sessionId && listed.has(r.sessionId)) continue; // its session counts, by its status
     if (now - Date.parse(r.startedAt) < LINK_GRACE_MS) used++;
   }
@@ -218,6 +229,80 @@ export const cancelQueuedPath = (runId: string): string =>
  */
 export const reorderQueuedPath = (runId: string): string =>
   `/api/launch/queue/${encodeURIComponent(runId)}/move`;
+
+/** Puts a queued launch back to the front, or one place earlier or later: where it should go. */
+export type QueueMove = 'next' | 'up' | 'down';
+
+/** The 1-based place a move asks signald for, from where the run is now; null for no move. */
+export function moveTarget(move: QueueMove, position: number, of: number): number | null {
+  const to = move === 'next' ? 1 : move === 'up' ? position - 1 : position + 1;
+  return to < 1 || to > of || to === position ? null : to;
+}
+
+// --- Pausing a session (#153) ----------------------------------------------------------------
+//
+// On what #152 measured (`docs/spikes/claude-pause.md`): `claude stop` then `claude --bg --resume
+// <uuid> "<prompt>"` brings back the same session, name, worktree and conversation. It's safe
+// between turns (idle, or waiting on a permission), so a pause of a busy session waits for one:
+// the run is marked `pausing` and the pause is made when the sessions collector next sees it
+// idle or waiting. Nothing in `claude agents` tells a paused session from a finished one, so the
+// run is marked `paused` before the stop, and it is what remembers the session.
+
+/** What a paused run keeps (`result.pause`): enough to bring the session back. */
+export interface SessionPause {
+  /** The full uuid: `--resume` takes it, never one rebuilt from the 8-hex id (spike §5). */
+  sessionId: string;
+  /** The session's worktree, stored at pause time: a stopped row's `cwd` reverts (spike §1). */
+  worktree: string | null;
+  name: string;
+  /** When it was paused, ISO. */
+  at: string;
+  /** Why the last resume didn't take (a copy started, claude refused), if it didn't. */
+  error?: string;
+}
+
+/** The run's pause, or null when it isn't paused. */
+export function pausedOf(run: Run): SessionPause | null {
+  if (run.kind !== 'agent' || run.status !== 'paused') return null;
+  const r = run.result as { pause?: SessionPause } | null;
+  return r && typeof r === 'object' && r.pause && typeof r.pause.sessionId === 'string'
+    ? r.pause
+    : null;
+}
+
+/** A running run asked to pause while its session was busy: when it was asked, ISO. */
+export function pausingOf(run: Run): string | null {
+  if (run.kind !== 'agent' || run.status !== 'running') return null;
+  const r = run.result as { pausing?: unknown } | null;
+  return r && typeof r === 'object' && typeof r.pausing === 'string' ? r.pausing : null;
+}
+
+/** The paused runs, longest paused first. */
+export const pausedRuns = (runs: readonly Run[]): Run[] =>
+  runs
+    .filter((r) => pausedOf(r))
+    .sort((a, b) => pausedOf(a)!.at.localeCompare(pausedOf(b)!.at) || a.id.localeCompare(b.id));
+
+/** What a resumed session is told: a resume with no prompt only wakes it (spike §1). */
+export const RESUME_PROMPT = 'You were paused and resumed. Continue where you left off.';
+
+/**
+ * Pauses a session (token required, `{ now?: boolean }`): `{ run, pausing }`. A busy session is
+ * marked `pausing` and paused at its next idle or waiting, unless `now` stops it mid-work.
+ * 409 for a session that runs elsewhere or is already paused.
+ */
+export const pauseSessionPath = (sessionId: string): string =>
+  `/api/sessions/${encodeURIComponent(sessionId)}/pause`;
+
+/**
+ * Where a resume puts a paused run: `now` starts it at once, past the budget if it's full;
+ * `next` and `last` put it at the front or the back of the queue.
+ */
+export type ResumeWhen = 'now' | 'next' | 'last';
+
+/** Resumes a paused run, or cancels a pending pause (token required, `{ when }`): `{ run }`. */
+export const resumePausedPath = (runId: string): string =>
+  `/api/launch/paused/${encodeURIComponent(runId)}/resume`;
 
 // --- Running an epic (#165) ------------------------------------------------------------------
 //

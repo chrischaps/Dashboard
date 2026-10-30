@@ -29,7 +29,8 @@ import { Pane } from '../../ui/Pane';
 import { Button } from '../../ui/primitives';
 import type { LaunchRequest } from '../launch';
 import { skillGist, skillOrigin } from '../skills/model';
-import { cancelQueued, placeIn, useSlots } from './budget';
+import { cancelQueued, placeIn, useRefusedMove, useSlots } from './budget';
+import { QueueMoves } from './QueueMoves';
 import { EpicGraph, EpicLegend } from './EpicGraph';
 import {
   epicBlocker,
@@ -540,6 +541,7 @@ function Sent({ sent, onClose }: { sent: SentLaunch; onClose: () => void }) {
 function SentRow({ outcome, stage }: { outcome: LaunchOutcome; stage: Stage }) {
   const [cancelling, setCancelling] = useState(false);
   const [cancelError, setCancelError] = useState<string | null>(null);
+  const refused = useRefusedMove(outcome.run.id);
   const cancel = async () => {
     setCancelling(true);
     setCancelError(await cancelQueued(outcome.run.id));
@@ -562,8 +564,18 @@ function SentRow({ outcome, stage }: { outcome: LaunchOutcome; stage: Stage }) {
             {cancelling ? 'cancelling…' : 'cancel'}
           </button>
         )}
+        {stage.stage === 'queued' && (
+          <QueueMoves
+            className="lf-moves"
+            runId={outcome.run.id}
+            name={outcome.name}
+            position={stage.position}
+            of={stage.of}
+          />
+        )}
       </span>
       {cancelError && <p className="label lf-warning">{cancelError}</p>}
+      {refused && stage.stage !== 'queued' && <p className="label lf-warning">{refused}</p>}
       {stage.stage === 'refused' && (
         <div className="lf-refusal">
           <pre className="lf-error">{stage.error}</pre>
@@ -592,6 +604,8 @@ function stageText(stage: Stage) {
         : stage.closeOut
           ? `◌ blocked · runs when all ${stage.waitingOn.length} close`
           : `◌ blocked · waits on ${stage.waitingOn.join(', ')}`;
+    case 'paused':
+      return '‖ paused · resume it from the Field';
     case 'starting':
       return '… starting';
     case 'linked':
