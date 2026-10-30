@@ -4,7 +4,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  CLOSE_EPIC_SKILL,
+  CLOSE_OUT_BRIEF,
   LAUNCH_MODELS,
   LAUNCH_MODES,
   type EpicEdge,
@@ -30,6 +30,7 @@ import {
   type Snapshot,
   LINK_GRACE_MS,
   RESUME_PROMPT,
+  closeOutSkill,
   epicGraph,
   epicHold,
   epicOf,
@@ -656,6 +657,28 @@ export function launcher(deps: LauncherDeps): Launcher {
     }
   };
 
+  /**
+   * `git fetch` in a project's checkout before an epic's run starts there (#163). `--worktree`
+   * cuts its branch from the checkout's `origin/<default>` as it last fetched, and a run released
+   * by a merge is there for that merge: in close-out, B and C started from the commit before A's
+   * merge, and the close-out from before theirs. Launches that start together share one fetch,
+   * since two in one checkout fight over its lock. Offline or failing, it launches as is.
+   */
+  const fetching = new Map<string, Promise<void>>();
+  const fetchFirst = (project: Project): Promise<void> => {
+    let f = fetching.get(project.id);
+    if (!f) {
+      f = spawn('git', ['fetch', '--quiet'], { cwd: project.path })
+        .then(
+          () => {},
+          () => {},
+        )
+        .finally(() => fetching.delete(project.id));
+      fetching.set(project.id, f);
+    }
+    return f;
+  };
+
   const launchBg = async (
     args: readonly string[],
     project: Project,
@@ -665,6 +688,7 @@ export function launcher(deps: LauncherDeps): Launcher {
   ): Promise<LaunchOutcome> => {
     let r: RunResult;
     let list: () => Promise<RunResult>;
+    if (!host && p.worktree && epicOf(run) !== null) await fetchFirst(project);
     if (host) {
       const dir = laptopDir(project.path);
       if (!dir) return failed(run, p, `${project.path} isn't under the home folder`);
@@ -1059,20 +1083,18 @@ export function launcher(deps: LauncherDeps): Launcher {
         skill,
       );
 
-      // The close-out: `/close-epic <n>`, blocked by every sub-issue still open.
-      const closer =
-        Object.values(state.skills).find(
-          (s) => s.name === CLOSE_EPIC_SKILL && (s.source !== 'repo' || s.projectId === project.id),
-        ) ?? null;
+      // The close-out: `/close-epic <n>`, blocked by every sub-issue still open. A project with
+      // no close-epic skill is asked in words: there `/close-epic` is an unknown command.
+      const closer = closeOutSkill(state.skills, project.id);
       const closeOut: Planned = {
         issues: [body.epic],
         name: sessionName([body.epic], new Map([[body.epic, `close out ${epic.title}`]]), null),
         prompt: launchPrompt(
-          { brief: '', present: body.present },
+          { brief: closer ? '' : CLOSE_OUT_BRIEF, present: body.present },
           project,
           [body.epic],
           titles,
-          closer ?? ({ name: CLOSE_EPIC_SKILL } as Skill),
+          closer,
         ),
         worktree: worktreeName([body.epic], closer, randomBytes(2).toString('hex')),
       };

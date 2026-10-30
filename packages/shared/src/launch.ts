@@ -1,4 +1,4 @@
-import { isRunLive, type Run, type RunTarget } from './actions.ts';
+import { isRunLive, type Run, type RunTarget, type Skill } from './actions.ts';
 import type { Session, SessionStatus } from './model.ts';
 
 // --- Launch (#22): the form's request and the daemon's answer ------------------------------
@@ -310,11 +310,42 @@ export const resumePausedPath = (runId: string): string =>
 // ready ones go through the budget and the queue as any launch; the rest are runs `blocked` on
 // their open blockers (`epicGraph`, #164), holding no slot. A `pr.merged` that closes a blocker
 // moves what it freed to `queued`, and the drain starts it. When every sub-issue is closed, a
-// last blocked run, the close-out, launches `/close-epic <n>` the same way. Signal never merges:
-// only a merge Chris made releases anything.
+// last blocked run, the close-out, launches `/close-epic <n>` the same way (or says what it does,
+// where the project has no close-epic skill). Every one of them starts from main as GitHub has
+// it: a run released by a merge is cut from the merge. Signal never merges: only a merge Chris
+// made releases anything.
 
 /** The skill the close-out runs (`.claude/skills/close-epic`). */
 export const CLOSE_EPIC_SKILL = 'close-epic';
+
+/**
+ * The close-epic skill a project's close-out can run: its own, or one installed for every
+ * project. Null where neither is: the skill lives in Signal's own repo, so in any other project
+ * `/close-epic` is an unknown command and the session does nothing (found closing out #163).
+ * There the close-out is asked in words instead (`CLOSE_OUT_BRIEF`).
+ */
+export function closeOutSkill(
+  skills: Readonly<Record<string, Skill>>,
+  projectId: string,
+): Skill | null {
+  return (
+    Object.values(skills).find(
+      (s) => s.name === CLOSE_EPIC_SKILL && (s.source !== 'repo' || s.projectId === projectId),
+    ) ?? null
+  );
+}
+
+/** The close-out where there's no close-epic skill: what the skill does, said plainly. */
+export const CLOSE_OUT_BRIEF =
+  'It is an epic, and every sub-issue of it has closed, so close it out. Start from main as ' +
+  'GitHub has it now. Check each box of its own Done when against the real, running system, ' +
+  "end to end, not by the sub-issues' tests. File each box that fails as a new sub-issue of the " +
+  'epic, and leave it open. When every box holds, tick them, comment with the evidence for each, ' +
+  'and close the epic. Merge nothing.';
+
+/** How the launch form names the close-out: `/close-epic 12`, or `a close-out of #12`. */
+export const closeOutText = (epic: number, skill: Skill | null): string =>
+  skill ? `/${CLOSE_EPIC_SKILL} ${epic}` : `a close-out of #${epic}`;
 
 /** `POST` (token required): `EpicRunBody` → `LaunchAnswer`, one outcome per sub-issue to run. */
 export const LAUNCH_EPIC_PATH = '/api/launch/epic';

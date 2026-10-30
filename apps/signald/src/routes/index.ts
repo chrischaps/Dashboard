@@ -1,6 +1,7 @@
 import type { Hono, MiddlewareHandler } from 'hono';
 import type { MergePolicy } from '@signal/shared';
 import type { Claude } from '../actions/claude.js';
+import type { LauncherDeps } from '../actions/launch.js';
 import type { Runs } from '../actions/runs.js';
 import type { Config } from '../config.js';
 import type { IssueDetails } from '../collectors/github/issue.js';
@@ -52,8 +53,10 @@ export interface RouteDeps {
    * M4's actions (#24's seam): `claude` without a shell (`actions/claude.ts`) and the `run`
    * rows (`actions/runs.ts`). Launch (#22), session control (#23) and skill runs (#26) use
    * these rather than spawning or writing `run` themselves; tests swap `claude` for a fake.
+   * `spawn` is for the other programs a launch runs (`git fetch` before an epic's run, #163);
+   * unset, the real ones.
    */
-  actions: { claude: Claude; runs: Runs };
+  actions: { claude: Claude; runs: Runs; spawn?: LauncherDeps['spawn'] };
   /** PR actions (#80): `gh` with an argument array. Tests swap it for a recorder. */
   gh: (args: string[], options?: { input?: string }) => Promise<RunResult>;
   /** A project's merge method and branch deletion, from `signal.config.json` (#80). */

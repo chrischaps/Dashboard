@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
+  closeOutSkill,
+  closeOutText,
   emptySnapshot,
   epicGraph,
   type Issue,
   type LaunchOutcome,
   type Run,
+  type Skill,
   type SubIssueLink,
 } from '@signal/shared';
 import { goCommands } from '../../command/goCommands';
@@ -24,6 +27,13 @@ import {
 
 // Run this epic (#166): the chain the issue names, A; then B and C after A.
 const P = 'chrischaps/dashboard';
+/** Signal's own close-epic, a repo skill of P's. */
+const closer = {
+  id: `repo:${P}:close-epic`,
+  name: 'close-epic',
+  source: 'repo',
+  projectId: P,
+} as Skill;
 const link = (
   n: number,
   title: string,
@@ -106,9 +116,27 @@ describe('the epic graph in the launch form (#166)', () => {
       [A, C, 'body'],
     ]);
     expect(layout.edges[0]!.d).toMatch(new RegExp(`^M${NODE_W} `));
-    expect(epicPlanText(layout, EPIC)).toBe(
+    expect(epicPlanText(layout, closeOutText(EPIC, closer))).toBe(
       `#${A} starts now, through the queue · 2 as their blockers merge · /close-epic ${EPIC} last`,
     );
+  });
+
+  it('names the close-out by the skill it will run, or in words where there is none (#163)', () => {
+    const skills = { [closer.id]: closer };
+    expect(closeOutText(EPIC, closeOutSkill(skills, P))).toBe(`/close-epic ${EPIC}`);
+    // Signal's own repo skill isn't any other project's: there it's asked for in words.
+    expect(closeOutSkill(skills, 'chrischaps/terrarium')).toBeNull();
+    expect(epicPlanText(layoutEpic(epicGraph(epic, issues())), closeOutText(EPIC, null))).toMatch(
+      new RegExp(`· a close-out of #${EPIC} last$`),
+    );
+    // One installed for every project serves them all.
+    const global = {
+      ...closer,
+      id: 'global:close-epic',
+      source: 'global',
+      projectId: null,
+    } as Skill;
+    expect(closeOutSkill({ [global.id]: global }, 'chrischaps/terrarium')).toBe(global);
   });
 
   it('says when nothing at all says a sub-issue may start first', () => {
@@ -129,7 +157,9 @@ describe('the epic graph in the launch form (#166)', () => {
     expect([...running]).toEqual([A]);
     const busy = layoutEpic(epicGraph(epic, issues()), running);
     expect(busy.nodes.find((n) => n.n === A)!.caption).toBe('already running · left to it');
-    expect(epicPlanText(busy, EPIC)).toMatch(/^nothing starts now · 2 as .* · 1 already running/);
+    expect(epicPlanText(busy, closeOutText(EPIC, closer))).toMatch(
+      /^nothing starts now · 2 as .* · 1 already running/,
+    );
   });
 
   it('refuses to start a graph it can’t trust', () => {
