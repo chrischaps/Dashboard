@@ -1,6 +1,7 @@
 import { useEffect, useMemo } from 'react';
 import { create } from 'zustand';
 import {
+  CANCEL_EPIC_PATH,
   LAUNCH_BUDGET_PATH,
   cancelQueuedPath,
   pauseSessionPath,
@@ -180,6 +181,13 @@ export async function cancelQueued(runId: string): Promise<string | null> {
     return (err as Error).message;
   }
 }
+
+/**
+ * Takes a whole epic run back (#182): every blocked and queued run of it, in one post. Sessions
+ * it already started carry on. signald's error, or null.
+ */
+export const cancelEpicRun = (projectId: string, epic: number): Promise<string | null> =>
+  post(CANCEL_EPIC_PATH, { projectId, epic });
 
 /** POSTs `json` and answers with signald's error, or null. */
 async function post(path: string, json: unknown): Promise<string | null> {

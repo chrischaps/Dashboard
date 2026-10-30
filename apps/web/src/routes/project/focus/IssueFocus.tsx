@@ -8,12 +8,19 @@ import {
   type PullRequest,
   type SubIssues,
 } from '@signal/shared';
+import { CancelEpicRun } from '../../../actions/launch/CancelEpicRun';
 import { runnableEpic } from '../../../actions/launch/model';
 import { CarriedSkillNote } from '../../../actions/skills/InstallSkill';
 import { useSignal } from '../../../store/signal';
 import { Pane } from '../../../ui/Pane';
 import { Button, Chip, asksFirst } from '../../../ui/primitives';
-import { EPIC_STEPS, epicProgress, progressText, type EpicStep } from '../../field/epicRuns';
+import {
+  EPIC_STEPS,
+  epicProgress,
+  liveEpicRun,
+  progressText,
+  type EpicStep,
+} from '../../field/epicRuns';
 import { age, webUrl } from '../../field/model';
 import { NEEDS_DECISION } from '../../field/needs';
 import { PR_PARAM } from '../route';
@@ -285,15 +292,17 @@ const STEP_WORD: Record<EpicStep, string> = {
 
 /**
  * An epic Signal is running (#165, #167): where each sub-issue stands, and the close-out after
- * them. Drawn while any run of it is live; cancelling the run takes it away.
+ * them. Drawn while any run of it is live; Cancel epic run (#182) takes back what still waits,
+ * and the section with it once no session of the run carries on.
  */
-function EpicRun({ projectId, epic }: { projectId: string; epic: number }) {
+export function EpicRun({ projectId, epic }: { projectId: string; epic: number }) {
   const runs = useSignal((s) => s.state.runs);
   const issues = useSignal((s) => s.state.issues);
   const progress = useMemo(
     () => epicProgress({ runs, issues }, projectId, epic),
     [runs, issues, projectId, epic],
   );
+  const live = useMemo(() => liveEpicRun({ runs }, projectId, epic), [runs, projectId, epic]);
   if (!progress) return null;
   return (
     <section className="ifocus-epicrun" aria-labelledby="ifocus-epicrun">
@@ -320,6 +329,7 @@ function EpicRun({ projectId, epic }: { projectId: string; epic: number }) {
           </li>
         ))}
       </ol>
+      {live && <CancelEpicRun projectId={projectId} epic={epic} live={live} />}
     </section>
   );
 }

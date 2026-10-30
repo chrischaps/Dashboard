@@ -3,6 +3,7 @@ import {
   epicOf,
   isRunLive,
   issueKey,
+  queuedPlace,
   type EpicHold,
   type Run,
   type Snapshot,
@@ -278,4 +279,40 @@ export function progressText(p: EpicProgress): string {
   return EPIC_STEPS.filter((s) => p.counts[s])
     .map((s) => `${p.counts[s]} ${s === 'review' ? 'to merge' : s}`)
     .join(' · ');
+}
+
+/**
+ * What of an epic run is live (#182), or null when none is: how many runs a cancel takes back
+ * (blocked and queued, so they never start), and the sub-issues whose sessions carry on through
+ * it, as signald's `cancelEpic` leaves them. While any is live, signald won't run the epic again.
+ */
+export interface LiveEpicRun {
+  waiting: number;
+  carryOn: number[];
+}
+
+export function liveEpicRun(state: Runs, projectId: string, epic: number): LiveEpicRun | null {
+  const live = Object.values(state.runs).filter(
+    (r) => r.projectId === projectId && epicOf(r) === epic && isRunLive(r),
+  );
+  if (live.length === 0) return null;
+  const waits = (r: Run) => !!(epicHold(r) ?? queuedPlace(r));
+  const carryOn = new Set(live.filter((r) => !waits(r) && r.issueN != null).map((r) => r.issueN!));
+  return {
+    waiting: live.filter(waits).length,
+    carryOn: [...carryOn].sort((a, b) => a - b),
+  };
+}
+
+/** "#601 carries on", "#601, #602 carry on": the sessions a cancel leaves at work. */
+export const carryOnText = (carryOn: readonly number[]): string =>
+  `${carryOn.map((n) => `#${n}`).join(', ')} ${carryOn.length === 1 ? 'carries' : 'carry'} on`;
+
+/** Why Run this epic… can't start an epic that's running already, and what would let it. */
+export function liveEpicText(epic: number, live: LiveEpicRun): string {
+  if (live.waiting === 0)
+    return `#${epic} is still running as an epic: ${carryOnText(live.carryOn)}. It can run again once ${live.carryOn.length === 1 ? 'that session ends' : 'those sessions end'}.`;
+  const waits =
+    live.waiting === 1 ? '1 run of it still waits' : `${live.waiting} runs of it still wait`;
+  return `#${epic} is already running as an epic, and ${waits}. Cancel the run to start it again from here.`;
 }
