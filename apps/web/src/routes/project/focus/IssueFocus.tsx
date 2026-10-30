@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState, type MouseEvent } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { Link, useLocation } from 'react-router';
 import {
   epicStage,
@@ -12,6 +12,7 @@ import { CarriedSkillNote } from '../../../actions/skills/InstallSkill';
 import { useSignal } from '../../../store/signal';
 import { Pane } from '../../../ui/Pane';
 import { Button, Chip, asksFirst } from '../../../ui/primitives';
+import { EPIC_STEPS, epicProgress, progressText, type EpicStep } from '../../field/epicRuns';
 import { age, webUrl } from '../../field/model';
 import { NEEDS_DECISION } from '../../field/needs';
 import { PR_PARAM } from '../route';
@@ -30,7 +31,8 @@ const DAY = 86_400_000;
  * and comment count are fetched from signald as it opens. Above the body, its decision memo
  * when one has been drafted (#68). Beside it: the presentations that show the issue's change,
  * the Vault's threads on it (#19) and the actions. An epic says how far its sub-issues are, and
- * once they're all closed, that it's ready to close out (#134).
+ * once they're all closed, that it's ready to close out (#134). While Signal runs it, where each
+ * sub-issue of the run stands (#167).
  */
 export function IssueFocus({
   projectId,
@@ -126,6 +128,7 @@ export function IssueFocus({
             aria-label="Issue body"
             aria-busy={loaded.status === 'loading'}
           >
+            <EpicRun projectId={projectId} epic={issue} />
             {epic === 'closeout' && <CloseOut issue={issue} subIssues={subIssues!} />}
             {detail?.memo && <Memo memo={detail.memo} />}
             {loaded.status === 'ok' ? (
@@ -246,6 +249,72 @@ function CloseOut({ issue, subIssues }: { issue: number; subIssues: SubIssues })
       <p className="ifocus-terms">
         <code>/close-epic {issue}</code>
       </p>
+    </section>
+  );
+}
+
+/** What each step looks like in the run's list. */
+const STEP_GLYPH: Record<EpicStep, string> = {
+  done: '✓',
+  review: '◆',
+  running: '●',
+  queued: '⧗',
+  blocked: '⧖',
+  paused: '⏸',
+  failed: '✗',
+  stopped: '■',
+  outside: '○',
+};
+
+const STEP_WORD: Record<EpicStep, string> = {
+  done: 'closed',
+  review: 'finished · PR to merge',
+  running: 'running',
+  queued: 'queued for a slot',
+  blocked: 'blocked',
+  paused: 'paused',
+  failed: 'failed',
+  stopped: 'stopped',
+  outside: 'not in this run',
+};
+
+/**
+ * An epic Signal is running (#165, #167): where each sub-issue stands, and the close-out after
+ * them. Drawn while any run of it is live; cancelling the run takes it away.
+ */
+function EpicRun({ projectId, epic }: { projectId: string; epic: number }) {
+  const runs = useSignal((s) => s.state.runs);
+  const issues = useSignal((s) => s.state.issues);
+  const progress = useMemo(
+    () => epicProgress({ runs, issues }, projectId, epic),
+    [runs, issues, projectId, epic],
+  );
+  if (!progress) return null;
+  return (
+    <section className="ifocus-epicrun" aria-labelledby="ifocus-epicrun">
+      <header className="ifocus-epicrun-head">
+        <h3 id="ifocus-epicrun" className="label">
+          ▸ epic run
+        </h3>
+        <span className="ifocus-terms">{progressText(progress)}</span>
+      </header>
+      <div className="ifocus-epicrun-bar" aria-hidden="true">
+        {EPIC_STEPS.filter((s) => progress.counts[s]).map((s) => (
+          <span key={s} data-step={s} style={{ flexGrow: progress.counts[s] }} />
+        ))}
+      </div>
+      <ol className="ifocus-epicrun-list">
+        {progress.items.map((i) => (
+          <li key={`${i.n}${i.closeOut ? 'c' : ''}`} data-step={i.step}>
+            <span className="ifocus-epicrun-glyph" aria-hidden="true">
+              {STEP_GLYPH[i.step]}
+            </span>
+            <span className="ifocus-epicrun-n">{i.closeOut ? '◈' : `#${i.n}`}</span>
+            <span className="ifocus-epicrun-title">{i.title}</span>
+            <span className="ifocus-epicrun-step">{i.note ?? STEP_WORD[i.step]}</span>
+          </li>
+        ))}
+      </ol>
     </section>
   );
 }

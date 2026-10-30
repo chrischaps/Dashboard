@@ -6,6 +6,8 @@ import { useOpenIssueFocus } from './issue-focus';
 import { needsYou, waited, type Decision } from './needs';
 import { useNavigate } from 'react-router';
 import { prFocusPath } from '../project/pr/open';
+import { projectPath } from '../project/route';
+import { heldText, stalls, type Stall } from './epicRuns';
 import { checksLabel, reviewQueue, sizeLabel, type ReviewPull } from './pulls';
 import { FreshnessTag, useFreshness } from '../../ui/Freshness';
 import './NeedsYou.css';
@@ -22,7 +24,8 @@ const PULLS_SHOWN = 4;
  * Needs you (#12): every `needs-decision` issue across the repos, oldest first. The oldest gets
  * the Decide button; the rest are one line each, over a hairline for how long each has waited.
  * Under them, the PRs ready for review (#78), oldest first, and apart from those the ones that
- * need a fix, so a red PR never reads as ready. The count is decisions plus ready PRs.
+ * need a fix, so a red PR never reads as ready. Between them, epic runs a failure has paused
+ * (#167). The count is decisions, stalled epic runs and ready PRs.
  */
 export function NeedsYou() {
   const state = useSignal((s) => s.state);
@@ -30,6 +33,7 @@ export function NeedsYou() {
   const [all, setAll] = useState(false);
   const decisions = useMemo(() => needsYou(state, now), [state, now]);
   const pulls = useMemo(() => reviewQueue(state, now), [state, now]);
+  const stalled = useMemo(() => stalls(state, now), [state, now]);
   const openIssueFocus = useOpenIssueFocus();
   const fresh = useFreshness(SOURCES);
 
@@ -42,6 +46,7 @@ export function NeedsYou() {
   const repos = new Set([
     ...decisions.map((d) => d.issue.projectId),
     ...pulls.ready.map((p) => p.pr.projectId),
+    ...stalled.map((s) => s.projectId),
   ]).size;
   const shown = all ? rest : rest.slice(0, SHOWN - 1);
   const ready = all ? pulls.ready : pulls.ready.slice(0, PULLS_SHOWN);
@@ -53,7 +58,7 @@ export function NeedsYou() {
     (pulls.fix.length - fix.length);
   const overflows =
     rest.length > SHOWN - 1 || pulls.ready.length > PULLS_SHOWN || pulls.fix.length > PULLS_SHOWN;
-  const waiting = decisions.length + pulls.ready.length;
+  const waiting = decisions.length + stalled.length + pulls.ready.length;
 
   return (
     <Pane
@@ -104,9 +109,48 @@ export function NeedsYou() {
           )}
         </>
       )}
+      <StallList stalls={stalled} />
       <PullList label="ready for review" total={pulls.ready.length} pulls={ready} kind="ready" />
       <PullList label="needs a fix" total={pulls.fix.length} pulls={fix} kind="fix" />
     </Pane>
+  );
+}
+
+/**
+ * Epic runs a failure has paused (#167): the sub-issue that failed or was stopped, and the runs
+ * behind it that wait on it. Each opens the epic's Issue focus, where the whole run stands.
+ */
+function StallList({ stalls }: { stalls: Stall[] }) {
+  const navigate = useNavigate();
+  if (stalls.length === 0) return null;
+  return (
+    <section className="needs-pulls" data-kind="stall" aria-label="stalled epic runs">
+      <h3 className="label needs-pulls-head">
+        ⏸ {stalls.length} {stalls.length === 1 ? 'epic run stalled' : 'epic runs stalled'}
+      </h3>
+      <ol className="needs-list">
+        {stalls.map((s) => (
+          <li key={s.key}>
+            <button
+              type="button"
+              className="needs-row"
+              onClick={() => void navigate(projectPath(s.projectId, 'issues', { issue: s.epic.n }))}
+              aria-label={`${s.projectName} #${s.by.n} ${s.by.status}: it ${heldText(s.held)} in epic #${s.epic.n}`}
+              title={`Epic #${s.epic.n}${s.epic.title ? ` ${s.epic.title}` : ''}: relaunch #${s.by.n}, merge a fix by hand, or cancel the run`}
+            >
+              <span className="needs-n">#{s.by.n}</span>
+              <span className="needs-row-title">{s.by.title ?? `#${s.by.n}`}</span>
+              <span className="needs-age">
+                {s.by.status} · {waited(s.days)}
+              </span>
+              <span className="needs-held">
+                {heldText(s.held)} · epic #{s.epic.n}
+              </span>
+            </button>
+          </li>
+        ))}
+      </ol>
+    </section>
   );
 }
 

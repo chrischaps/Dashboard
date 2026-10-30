@@ -1,4 +1,5 @@
 import type { Snapshot } from '@signal/shared';
+import { stalls } from './epicRuns';
 import { needsYou } from './needs';
 import { reviewQueue } from './pulls';
 
@@ -8,7 +9,7 @@ export interface FieldCounts {
   sessions: number;
   working: number;
   claims: number;
-  /** Decisions waiting plus PRs ready for review (#78). */
+  /** Decisions waiting, epic runs a failure has paused (#167) and PRs ready for review (#78). */
   needs: number;
 }
 
@@ -30,6 +31,6 @@ export function fieldCounts(state: Snapshot): FieldCounts {
     sessions: sessions.length,
     working: sessions.filter((s) => s.status === 'working').length,
     claims: issues.filter((i) => i.claimedBy).length,
-    needs: needsYou(state).length + reviewQueue(state).ready.length,
+    needs: needsYou(state).length + stalls(state).length + reviewQueue(state).ready.length,
   };
 }

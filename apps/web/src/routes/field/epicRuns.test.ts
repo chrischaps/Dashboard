@@ -1,0 +1,305 @@
+import { describe, expect, it } from 'vitest';
+import {
+  emptySnapshot,
+  slotsOf,
+  type EpicHold,
+  type Issue,
+  type Project,
+  type Run,
+  type Session,
+  type Snapshot,
+} from '@signal/shared';
+import { board } from '../project/board/lanes';
+import { fieldCounts } from './counts';
+import { blockedRuns, epicProgress, heldText, progressText, stalls, waitingText } from './epicRuns';
+import { fieldProjects } from './model';
+import { blockedRows } from './working';
+
+// The issue's own chain (#167): epic #600 with A (#601) first, then B (#602) and C (#603) both
+// after A, and the close-out after all three.
+const NOW = Date.parse('2026-10-29T15:00:00Z');
+const at = (min: number) => new Date(NOW + min * 60_000).toISOString();
+const P = 'a/capitol';
+const A = 601;
+const B = 602;
+const C = 603;
+const EPIC = 600;
+
+const project = (id: string, hidden = false): Project => ({
+  id,
+  name: id.split('/').pop()!,
+  path: `/dev/${id}`,
+  remote: `https://github.com/${id}.git`,
+  aliases: [],
+  hidden,
+  links: [],
+});
+const issue = (n: number, extra: Partial<Issue> = {}): Issue => ({
+  projectId: P,
+  n,
+  title: n === EPIC ? 'Run an epic' : `sub-issue ${n}`,
+  state: 'open',
+  labels: n === EPIC ? ['epic'] : [],
+  updatedAt: at(-600),
+  claimedBy: null,
+  claimedAt: null,
+  ...extra,
+});
+const run = (id: string, n: number, status: Run['status'], result: unknown): Run => ({
+  id,
+  kind: 'agent',
+  args: [],
+  status,
+  startedAt: at(-30),
+  endedAt: null,
+  sessionId: null,
+  result,
+  target: 'worktree',
+  url: null,
+  projectId: P,
+  issueN: n,
+  skillId: null,
+});
+const hold = (blockedBy: number[], extra: Partial<EpicHold> = {}): EpicHold => ({
+  epic: EPIC,
+  blockedBy,
+  name: `#${blockedBy.join(',')} waits`,
+  cwd: null,
+  worktree: null,
+  ...extra,
+});
+const session = (id: string, n: number): Session => ({
+  sessionId: id,
+  pid: 1,
+  projectId: P,
+  cwd: `/dev/${P}`,
+  kind: 'bg',
+  name: `#${n} sub-issue ${n}`,
+  status: 'working',
+  issueN: n,
+  rssBytes: 0,
+  startedAt: at(-29),
+  seenAt: at(0),
+});
+
+/** A running with its session; B, C and the close-out blocked on it. */
+function chain(): Snapshot {
+  const s = emptySnapshot();
+  s.projects = { [P]: project(P) };
+  for (const n of [EPIC, A, B, C]) s.issues[`${P}#${n}`] = issue(n);
+  s.issues[`${P}#${EPIC}`]!.subIssueLinks = [A, B, C].map((n) => ({
+    n,
+    title: `sub-issue ${n}`,
+    state: 'open',
+    blockedBy: null,
+    dependsOn: n === A ? [] : [A],
+  })) as Issue['subIssueLinks'];
+  s.runs = {
+    a: { ...run('a', A, 'running', { epic: EPIC }), sessionId: 'sa' },
+    b: run('b', B, 'blocked', hold([A])),
+    c: run('c', C, 'blocked', hold([A])),
+    z: run('z', EPIC, 'blocked', hold([A, B, C], { closeOut: true })),
+  };
+  s.sessions = { sa: session('sa', A) };
+  return s;
+}
+
+/** A's run failed: signald paused everything behind it (#165's `pauseBehind`). */
+function failed(): Snapshot {
+  const s = chain();
+  s.sessions = {};
+  s.runs.a = { ...s.runs.a!, status: 'failed', endedAt: at(-5), result: { epic: EPIC } };
+  const paused = { by: A, status: 'failed' as const, at: at(-5) };
+  for (const id of ['b', 'c', 'z']) {
+    const r = s.runs[id]!;
+    s.runs[id] = { ...r, result: { ...(r.result as EpicHold), paused } };
+  }
+  return s;
+}
+
+const runsOf = (s: Snapshot) => ({
+  sessions: Object.values(s.sessions),
+  runs: Object.values(s.runs),
+});
+
+describe('blocked epic runs on the Board (#167)', () => {
+  it('draws B and C as waiting on #A, and the close-out behind them all', () => {
+    const lanes = board(chain(), P, NOW);
+    const subs = lanes.blocked.filter((b) => !b.hold.closeOut);
+    expect(subs.map((b) => [b.n, waitingText(b)])).toEqual([
+      [B, `waiting on #${A}`],
+      [C, `waiting on #${A}`],
+    ]);
+    const closeOut = lanes.blocked.find((b) => b.hold.closeOut)!;
+    expect(closeOut.n).toBe(EPIC);
+    expect(closeOut.title).toBe('Run an epic');
+    // A is a session at work, not a blocked card.
+    expect(lanes.working.map((c) => c.session.issueN)).toEqual([A]);
+  });
+
+  it("leaves the slot count as it is: blocked runs hold no slot and aren't in the queue", () => {
+    const s = chain();
+    const without = emptySnapshot();
+    without.sessions = s.sessions;
+    without.runs = { a: s.runs.a! };
+    const slots = slotsOf(runsOf(s), 3, NOW);
+    expect(slots).toEqual(slotsOf(runsOf(without), 3, NOW));
+    expect(slots.used).toBe(1);
+    expect(slots.queue).toEqual([]);
+  });
+
+  it('lists them apart in the Working pane, saying the epic', () => {
+    const rows = blockedRows(chain(), NOW);
+    expect(rows.map((r) => [r.issue.n, r.note, r.closeOut, r.paused])).toEqual([
+      [B, `waiting on #${A}`, false, false],
+      [C, `waiting on #${A}`, false, false],
+      [EPIC, `waiting on #${A}, #${B}, #${C}`, true, false],
+    ]);
+    expect(rows[0]!.ms).toBe(30 * 60_000);
+  });
+
+  it('says which failure holds a paused branch', () => {
+    const lanes = board(failed(), P, NOW);
+    expect(lanes.blocked.map((b) => waitingText(b))).toEqual([
+      `paused · #${A} failed`,
+      `paused · #${A} failed`,
+      `paused · #${A} failed`,
+    ]);
+  });
+
+  it('says blockers in another repo too', () => {
+    expect(waitingText({ waitingOn: ['#4', 'a/soba#9'], paused: null })).toBe(
+      'waiting on #4, a/soba#9',
+    );
+  });
+
+  it('removes the cards when the epic run is cancelled', () => {
+    const s = chain();
+    for (const id of ['b', 'c', 'z'])
+      s.runs[id] = {
+        ...s.runs[id]!,
+        status: 'stopped',
+        result: { cancelled: { name: 'x' }, epic: EPIC, epicCancelled: true },
+      };
+    expect(board(s, P, NOW).blocked).toEqual([]);
+    expect(blockedRows(s, NOW)).toEqual([]);
+    expect(stalls(s, NOW)).toEqual([]);
+  });
+
+  it("keeps another project's blocked runs off this Board", () => {
+    expect(board(chain(), 'a/soba', NOW).blocked).toEqual([]);
+  });
+});
+
+describe('a failed sub-issue in Needs you (#167)', () => {
+  it('is one item naming B and C as held', () => {
+    const list = stalls(failed(), NOW);
+    expect(list).toHaveLength(1);
+    const [s] = list;
+    expect(s!.by).toEqual({ n: A, title: `sub-issue ${A}`, status: 'failed' });
+    expect(s!.epic).toEqual({ n: EPIC, title: 'Run an epic' });
+    expect(s!.held.map((b) => b.n)).toEqual([B, C, EPIC]);
+    expect(heldText(s!.held)).toBe(`holds #${B}, #${C} and the close-out`);
+    expect(s!.days).toBeCloseTo(5 / 1440);
+  });
+
+  it('is on the Board too, in Decide, and in the Field count', () => {
+    const s = failed();
+    expect(board(s, P, NOW).stalls.map((x) => x.by.n)).toEqual([A]);
+    expect(fieldCounts(s).needs).toBe(1);
+    expect(fieldCounts(chain()).needs).toBe(0);
+    // The project's own pane and header count it with its decisions.
+    expect(fieldProjects(s, NOW).find((p) => p.id === P)!.needs).toBe(1);
+    expect(fieldProjects(chain(), NOW).find((p) => p.id === P)!.needs).toBe(0);
+  });
+
+  it('goes once A is relaunched, or closed', () => {
+    const relaunched = failed();
+    relaunched.runs.a2 = { ...run('a2', A, 'running', null), startedAt: at(-1) };
+    expect(stalls(relaunched, NOW)).toEqual([]);
+    expect(blockedRows(relaunched, NOW).map((r) => r.note)).toContain(`waiting on #${A}`);
+
+    const closed = failed();
+    closed.issues[`${P}#${A}`]!.state = 'closed';
+    expect(stalls(closed, NOW)).toEqual([]);
+  });
+
+  it('says a stopped run as stopped, and one item per failure', () => {
+    const s = failed();
+    s.runs.a = { ...s.runs.a!, status: 'stopped' };
+    // C held by its own failure instead: two stalls on the one epic.
+    const c = s.runs.c!;
+    s.runs.c = {
+      ...c,
+      result: { ...(c.result as EpicHold), paused: { by: 650, status: 'stopped', at: at(-2) } },
+    };
+    const list = stalls(s, NOW);
+    expect(list.map((x) => [x.by.n, x.held.map((b) => b.n)])).toEqual([
+      [A, [B, EPIC]],
+      [650, [C]],
+    ]);
+    expect(heldText(list[1]!.held)).toBe(`holds #${C}`);
+  });
+
+  it("leaves a hidden project's out, as its decisions are", () => {
+    const s = failed();
+    s.projects[P] = project(P, true);
+    expect(stalls(s, NOW)).toEqual([]);
+  });
+});
+
+describe("the epic's progress in Issue focus (#167)", () => {
+  it('says each sub-issue and the close-out', () => {
+    const p = epicProgress(chain(), P, EPIC)!;
+    expect(p.items.map((i) => [i.n, i.step, i.closeOut])).toEqual([
+      [A, 'running', false],
+      [B, 'blocked', false],
+      [C, 'blocked', false],
+      [EPIC, 'blocked', true],
+    ]);
+    expect(progressText(p)).toBe('1 running · 3 blocked');
+  });
+
+  it('moves with the run: merged, queued, finished and paused', () => {
+    const s = chain();
+    s.issues[`${P}#${A}`]!.state = 'closed';
+    s.runs.a = { ...s.runs.a!, status: 'done' };
+    s.runs.b = { ...s.runs.b!, status: 'queued', result: { epic: EPIC, queued: { at: 1 } } };
+    s.runs.c = { ...s.runs.c!, status: 'done', result: { epic: EPIC } };
+    const p = epicProgress(s, P, EPIC)!;
+    expect(p.items.map((i) => i.step)).toEqual(['done', 'queued', 'review', 'blocked']);
+    expect(progressText(p)).toBe('1 done · 1 to merge · 1 queued · 1 blocked');
+
+    const f = epicProgress(failed(), P, EPIC)!;
+    expect(f.items.map((i) => [i.step, i.note])).toEqual([
+      ['failed', null],
+      ['paused', `paused · #${A} failed`],
+      ['paused', `paused · #${A} failed`],
+      ['paused', `paused · #${A} failed`],
+    ]);
+  });
+
+  it('is gone once nothing of the run is live', () => {
+    const s = failed();
+    for (const id of ['b', 'c', 'z']) s.runs[id] = { ...s.runs[id]!, status: 'stopped' };
+    expect(epicProgress(s, P, EPIC)).toBeNull();
+    expect(epicProgress(chain(), P, 999)).toBeNull();
+  });
+
+  it('marks an open sub-issue the run left to its own session', () => {
+    const s = chain();
+    delete s.runs.a;
+    const p = epicProgress(s, P, EPIC)!;
+    expect(p.items[0]).toMatchObject({ n: A, step: 'outside' });
+  });
+
+  it('falls back to the runs when the sub-issues have not been read', () => {
+    const s = chain();
+    delete s.issues[`${P}#${EPIC}`]!.subIssueLinks;
+    expect(epicProgress(s, P, EPIC)!.items.map((i) => i.n)).toEqual([A, B, C, EPIC]);
+  });
+});
+
+it('reads every blocked run when no project is named', () => {
+  expect(blockedRuns(chain()).length).toBe(3);
+});

@@ -213,6 +213,25 @@ button.working-main:focus-visible,
 .working-queued .working-who {
   color: var(--attention-ink);
 }
+
+/* Epic runs waiting on a merge (#167): under the queue, apart from it, since they hold no slot. */
+.working-blocked {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dotted var(--edge-faint);
+}
+.working-held .working-main,
+.working-held .working-age,
+.working-held .working-glyph {
+  color: var(--muted);
+}
+.working-held .working-who {
+  color: var(--text-soft);
+}
+.working-held[data-paused] .working-who,
+.working-held[data-paused] .working-glyph {
+  color: var(--alarm);
+}
 .working-pos {
   display: inline-grid;
   place-items: center;

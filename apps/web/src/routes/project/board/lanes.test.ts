@@ -145,6 +145,8 @@ describe('board', () => {
       review: [],
       landed: [],
       decide: [],
+      blocked: [],
+      stalls: [],
     });
   });
 });
