@@ -65,12 +65,35 @@ export interface Issue {
   createdAt?: string;
   /** Its sub-issues, as GitHub counts them (#134). Absent when it has none. */
   subIssues?: SubIssues;
+  /**
+   * An open epic's sub-issues and what each depends on (#164), for `epicGraph`. Only epics
+   * carry it; absent until the collector has read them.
+   */
+  subIssueLinks?: SubIssueLink[];
 }
 
 /** GitHub's `subIssuesSummary`: how many sub-issues an issue has, and how many are closed. */
 export interface SubIssues {
   total: number;
   completed: number;
+}
+
+/** One sub-issue of an epic, with both sources of its dependencies (#164). */
+export interface SubIssueLink {
+  n: number;
+  title: string;
+  state: IssueState;
+  /** GitHub's blocked-by relations, or null where the repo wouldn't give them. */
+  blockedBy: IssueRef[] | null;
+  /** The `#n`s of its body's `### Depends on` section (DESIGN.md §13), in this repo. */
+  dependsOn: number[];
+}
+
+/** An issue another one points at. `repo` is set when it lives in another repo. */
+export interface IssueRef {
+  n: number;
+  state: IssueState;
+  repo?: string;
 }
 
 export type SessionStatus = 'working' | 'waiting' | 'idle' | 'done' | 'failed';

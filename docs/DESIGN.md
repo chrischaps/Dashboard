@@ -393,6 +393,8 @@ The schema says the shape. `checkProposal` says the rest, which a schema can't: 
 6. **Sizing**: **Impact: level.** reason **Complexity: level.** reason
 7. **The request**, quoted whole under a rule.
 
+**Reading it back (#164).** Running an epic (#163) reads these lines back. For each open epic the GitHub collector asks once more, for its sub-issues with their bodies and blocked-by relations, and keeps them on the epic as `subIssueLinks`. `epicGraph` (`packages/shared/src/epics.ts`) takes the union of both sources, marking each edge `github`, `body` or `both`, and gives each sub-issue a state: `ready`, `waiting` (with what it waits on) or `done`. A blocker outside the epic is shown as external and counts as open until it's known closed. A cycle is rejected (`ok: false`), naming it: `#12 → #13 → #14 → #12`.
+
 ### Labels
 
 `ticketLabels` gives a ticket its area labels, `enhancement` or `bug` by kind, `impact:<level>`, `complexity:<level>`, `requested`, and the milestone label it joins. Joining an epic is a sub-issue link, not a label. Filing creates whichever of these a repo lacks (`REQUEST_LABELS`); area and milestone labels are the repo's own.

@@ -226,6 +226,33 @@ describe('Store', () => {
     second.close();
   });
 
+  it("keeps an epic's sub-issue links across a restart (migration 12)", () => {
+    const path = tempDb();
+    const first = Store.open({ path });
+    const subIssueLinks = [
+      { n: 2, title: 'A', state: 'open' as const, blockedBy: null, dependsOn: [] },
+      {
+        n: 3,
+        title: 'B',
+        state: 'open' as const,
+        blockedBy: [{ n: 9, state: 'closed' as const, repo: 'x/y' }],
+        dependsOn: [2],
+      },
+    ];
+    first.publishAll([
+      { kind: 'issue.updated', issue: { ...issue(1), subIssueLinks } },
+      { kind: 'issue.updated', issue: issue(2) },
+    ]);
+    const before = first.snapshot();
+    first.close();
+    const second = Store.open({ path });
+    const issues = second.snapshot().issues;
+    expect(issues['p#1']!.subIssueLinks).toEqual(subIssueLinks);
+    expect('subIssueLinks' in issues['p#2']!).toBe(false);
+    expect(issues).toEqual(before.issues);
+    second.close();
+  });
+
   it('keeps everything across a restart, and repaints well under 500 ms', () => {
     const path = tempDb();
     const first = Store.open({ path });

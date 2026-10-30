@@ -9,6 +9,7 @@ import {
   type GitState,
   type CiRun,
   type Issue,
+  type SubIssueLink,
   type Note,
   type Patch,
   type Project,
@@ -275,8 +276,9 @@ export class Store {
         const i = e.issue;
         this.stmt(
           `INSERT OR REPLACE INTO issue (project_id, n, title, state, labels, updated_at,
-             claimed_by, claimed_at, closed_at, created_at, sub_issues_total, sub_issues_completed)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             claimed_by, claimed_at, closed_at, created_at, sub_issues_total, sub_issues_completed,
+             sub_issue_links)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         ).run(
           i.projectId,
           i.n,
@@ -290,6 +292,7 @@ export class Store {
           i.createdAt ?? null,
           i.subIssues?.total ?? null,
           i.subIssues?.completed ?? null,
+          i.subIssueLinks ? json(i.subIssueLinks) : null,
         );
         return;
       }
@@ -577,6 +580,9 @@ const toIssue = (r: Row): Issue => ({
           completed: (r.sub_issues_completed as number | null) ?? 0,
         },
       }
+    : {}),
+  ...(r.sub_issue_links
+    ? { subIssueLinks: JSON.parse(str(r.sub_issue_links)) as SubIssueLink[] }
     : {}),
 });
 

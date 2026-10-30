@@ -1,5 +1,13 @@
-import type { ChecksState, CiRun, CiStatus, Issue, Mergeable, PullRequest } from '@signal/shared';
-import { branchIssue, findPresentations, isChangesRequest } from '@signal/shared';
+import type {
+  ChecksState,
+  CiRun,
+  CiStatus,
+  Issue,
+  Mergeable,
+  PullRequest,
+  SubIssueLink,
+} from '@signal/shared';
+import { branchIssue, dependsOnIssues, findPresentations, isChangesRequest } from '@signal/shared';
 import type { PullReview } from '@signal/shared';
 
 /** GitHub Actions' app id: its check suites are the ones with workflow runs. */
@@ -99,6 +107,78 @@ fragment Page on IssueConnection {
   pageInfo { hasNextPage endCursor }
   nodes { ...Fields }
 }`;
+}
+
+/** At most this many epics are read per repo per poll, newest-updated first. */
+export const EPICS_PER_POLL = 20;
+
+/**
+ * An open epic's sub-issues, with their bodies and blocked-by relations (#164), for its
+ * dependency graph. Asked only for the repo's open epics (`isEpic`), all in one query, so a
+ * repo with none pays nothing. `relations: false` leaves out `blockedBy`, for a GitHub that
+ * doesn't know the field; the bodies' `Depends on` lines are then all there is.
+ * It cost 2 points for Dashboard's three epics, 17 sub-issues (measured 2026-10-29).
+ */
+export function epicQuery(epics: number[], relations = true): string {
+  const blocked = relations
+    ? 'blockedBy(first: 20) { nodes { number state repository { nameWithOwner } } }'
+    : '';
+  return `
+query ($owner: String!, $name: String!) {
+  rateLimit { cost remaining resetAt }
+  repository(owner: $owner, name: $name) {
+${epics.map((n) => `    e${n}: issue(number: ${n}) { subIssues(first: 50) { nodes { ...Sub } } }`).join('\n')}
+  }
+}
+fragment Sub on Issue {
+  number title state body ${blocked}
+  repository { nameWithOwner }
+}`;
+}
+
+export interface SubIssueNode {
+  number: number;
+  title: string;
+  state: string;
+  body: string | null;
+  blockedBy?: {
+    nodes: ({ number: number; state: string; repository: { nameWithOwner: string } } | null)[];
+  } | null;
+  repository: { nameWithOwner: string };
+}
+
+/** What `epicQuery` answers: `e<n>` per epic, null for one GitHub couldn't find. */
+export type EpicData = Record<string, { subIssues: { nodes: (SubIssueNode | null)[] } } | null>;
+
+/**
+ * An epic's sub-issues as Signal keeps them. A sub-issue in another repo is left out: its
+ * claims and launches belong to that repo. `blockedBy` is null when relations weren't asked.
+ */
+export function toSubIssueLinks(
+  projectId: string,
+  data: EpicData[string],
+  relations: boolean,
+): SubIssueLink[] {
+  const here = projectId.toLowerCase();
+  return (data?.subIssues.nodes ?? [])
+    .filter((s): s is SubIssueNode => !!s && s.repository.nameWithOwner.toLowerCase() === here)
+    .map((s) => ({
+      n: s.number,
+      title: s.title,
+      state: s.state === 'OPEN' ? 'open' : 'closed',
+      blockedBy: relations
+        ? (s.blockedBy?.nodes ?? [])
+            .filter((b) => b !== null)
+            .map((b) => ({
+              n: b.number,
+              state: b.state === 'OPEN' ? ('open' as const) : ('closed' as const),
+              ...(b.repository.nameWithOwner.toLowerCase() === here
+                ? {}
+                : { repo: b.repository.nameWithOwner }),
+            }))
+        : null,
+      dependsOn: dependsOnIssues(s.body ?? ''),
+    }));
 }
 
 interface IssueNode {

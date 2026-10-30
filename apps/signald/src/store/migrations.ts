@@ -279,6 +279,13 @@ export const MIGRATIONS: readonly string[] = [
   ALTER TABLE issue ADD COLUMN sub_issues_total INTEGER;
   ALTER TABLE issue ADD COLUMN sub_issues_completed INTEGER;
   `,
+
+  // Migration 12 (#164, an epic's dependency graph): an open epic's sub-issues with their
+  // blocked-by relations and Depends on lines, as JSON (SubIssueLink[]). NULL for anything that
+  // isn't an open epic, and for an epic until the collector next reads it.
+  /* 12 */ `
+  ALTER TABLE issue ADD COLUMN sub_issue_links TEXT;
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

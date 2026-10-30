@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { epicStage, isEpic, subIssueProgress } from './epics.ts';
-import type { Issue } from './model.ts';
+import { dependsOnIssues, epicGraph, epicStage, isEpic, subIssueProgress } from './epics.ts';
+import type { Issue, IssueRef, SubIssueLink } from './model.ts';
+import { issueKey } from './model.ts';
 
 const issue = (over: Partial<Issue> = {}): Pick<Issue, 'state' | 'labels' | 'subIssues'> => ({
   state: 'open',
@@ -52,5 +53,166 @@ describe('epics (#134)', () => {
       '1/1 sub-issue closed',
     );
     expect(subIssueProgress(issue())).toBeNull();
+  });
+});
+
+// #164: A is #11, B #12, C #13, the epic #10, as in Request Work's three-ticket chain.
+const P = 'me/repo';
+const link = (
+  n: number,
+  over: { state?: 'open' | 'closed'; blockedBy?: IssueRef[] | null; dependsOn?: number[] } = {},
+): SubIssueLink => ({
+  n,
+  title: `ticket ${n}`,
+  state: over.state ?? 'open',
+  blockedBy: over.blockedBy === undefined ? [] : over.blockedBy,
+  dependsOn: over.dependsOn ?? [],
+});
+const by = (...ns: number[]): IssueRef[] => ns.map((n) => ({ n, state: 'open' }));
+const epic = (...links: SubIssueLink[]) => ({ projectId: P, n: 10, subIssueLinks: links });
+const snapshot = (states: Record<number, 'open' | 'closed'>) =>
+  Object.fromEntries(Object.entries(states).map(([n, state]) => [issueKey(P, +n), { state }]));
+/** Each node's state, or what it waits on. */
+const states = (g: ReturnType<typeof epicGraph>) =>
+  Object.fromEntries(g.nodes.map((n) => [n.n, n.waitingOn.length ? n.waitingOn : n.state]));
+
+describe('epicGraph (#164)', () => {
+  const chain = epic(link(11), link(12, { blockedBy: by(11) }), link(13, { blockedBy: by(11) }));
+
+  it('marks A ready and B and C waiting on A in the chain A; B, C after A', () => {
+    const g = epicGraph(chain, snapshot({ 11: 'open', 12: 'open', 13: 'open' }));
+    expect(g.ok).toBe(true);
+    expect(g.nodes).toEqual([
+      { n: 11, title: 'ticket 11', state: 'ready', waitingOn: [] },
+      { n: 12, title: 'ticket 12', state: 'waiting', waitingOn: ['#11'] },
+      { n: 13, title: 'ticket 13', state: 'waiting', waitingOn: ['#11'] },
+    ]);
+    expect(g.edges).toEqual([
+      { from: '#11', to: 12, source: 'github', external: false },
+      { from: '#11', to: 13, source: 'github', external: false },
+    ]);
+  });
+
+  it('frees B and C, and changes nothing else, once the snapshot has A closed', () => {
+    const before = epicGraph(chain, snapshot({ 11: 'open', 12: 'open', 13: 'open' }));
+    const after = epicGraph(chain, snapshot({ 11: 'closed', 12: 'open', 13: 'open' }));
+    expect(states(after)).toEqual({ 11: 'done', 12: 'ready', 13: 'ready' });
+    expect(after.edges).toEqual(before.edges);
+    expect(after.nodes.map((n) => n.n)).toEqual(before.nodes.map((n) => n.n));
+  });
+
+  it('waits on both sides of a diamond, and frees the bottom only when both close', () => {
+    const diamond = epic(
+      link(14, { blockedBy: by(12, 13) }),
+      link(13, { blockedBy: by(11) }),
+      link(12, { blockedBy: by(11) }),
+      link(11),
+    );
+    expect(states(epicGraph(diamond, snapshot({ 11: 'closed', 12: 'open' })))).toEqual({
+      11: 'done',
+      12: 'ready',
+      13: 'ready',
+      14: ['#12', '#13'],
+    });
+    expect(states(epicGraph(diamond, snapshot({ 11: 'closed', 12: 'closed' })))).toMatchObject({
+      14: ['#13'],
+    });
+    // Blockers come first, whatever order GitHub listed them in.
+    expect(epicGraph(diamond, {}).nodes.map((n) => n.n)).toEqual([11, 12, 13, 14]);
+  });
+
+  it('rejects a cycle, naming the issues in it, and still comes back', () => {
+    const g = epicGraph(
+      epic(
+        link(11),
+        link(12, { blockedBy: by(11, 14) }),
+        link(13, { blockedBy: by(12) }),
+        link(14, { blockedBy: by(13) }),
+        link(15, { blockedBy: by(14) }),
+      ),
+      {},
+    );
+    expect(g.ok).toBe(false);
+    if (g.ok) return;
+    expect(g.cycle).toEqual([12, 13, 14]);
+    expect(g.error).toBe('Dependency cycle: #12 → #13 → #14 → #12');
+    expect(g.nodes.map((n) => n.n)).toEqual([11, 12, 13, 14, 15]);
+    // An issue that names itself isn't a cycle: it's ignored.
+    expect(epicGraph(epic(link(11, { dependsOn: [11] })), {}).ok).toBe(true);
+  });
+
+  it('finds a relation the repo would not give from the Depends on line', () => {
+    // blockedBy null: the repo answered 404 for relations, so the bodies are all there is.
+    const g = epicGraph(
+      epic(link(11, { blockedBy: null }), link(12, { blockedBy: null, dependsOn: [11] })),
+      snapshot({ 11: 'open' }),
+    );
+    expect(states(g)).toEqual({ 11: 'ready', 12: ['#11'] });
+    expect(g.edges).toEqual([{ from: '#11', to: 12, source: 'body', external: false }]);
+  });
+
+  it('takes the union of both sources and says where each edge came from', () => {
+    const g = epicGraph(
+      epic(link(11), link(12), link(13, { blockedBy: by(11), dependsOn: [11, 12] })),
+      {},
+    );
+    expect(g.edges).toEqual([
+      { from: '#11', to: 13, source: 'both', external: false },
+      { from: '#12', to: 13, source: 'body', external: false },
+    ]);
+  });
+
+  it('shows a blocker outside the epic as external, open until it is known closed', () => {
+    const g = epicGraph(
+      epic(
+        link(11, { dependsOn: [5] }),
+        link(12, { blockedBy: [{ n: 7, state: 'closed' }] }),
+        link(13, { blockedBy: [{ n: 3, state: 'open', repo: 'them/lib' }] }),
+        link(14, { dependsOn: [99] }),
+      ),
+      snapshot({ 5: 'open' }),
+    );
+    expect(states(g)).toEqual({ 11: ['#5'], 12: 'ready', 13: ['them/lib#3'], 14: ['#99'] });
+    expect(g.external).toEqual([
+      { ref: '#5', n: 5, state: 'open' },
+      { ref: '#7', n: 7, state: 'closed' },
+      { ref: 'them/lib#3', n: 3, repo: 'them/lib', state: 'open' },
+      { ref: '#99', n: 99, state: 'unknown' },
+    ]);
+    expect(g.edges.every((e) => e.external)).toBe(true);
+  });
+
+  it('has an empty graph for an epic whose links are not read yet', () => {
+    expect(epicGraph({ projectId: P, n: 10 }, {})).toEqual({
+      ok: true,
+      epic: 10,
+      nodes: [],
+      edges: [],
+      external: [],
+    });
+  });
+});
+
+describe('dependsOnIssues (#164)', () => {
+  it("reads Request Work's Depends on section, and none of its other relations", () => {
+    expect(
+      dependsOnIssues(
+        '### Scope\n- see #3\n\n### Depends on\n#164, #165. Part of #163. Blocks #166.\n\n### Risks\n#9',
+      ),
+    ).toEqual([164, 165]);
+    expect(dependsOnIssues('### Depends on\nNothing. Part of #163. Blocks #165, #166.')).toEqual(
+      [],
+    );
+    expect(dependsOnIssues('### Depends on\r\n#4.\r\n\r\n---\r\n> Depends on #8')).toEqual([4]);
+  });
+
+  it('skips a ticket named by its title, and a ref into another repo', () => {
+    expect(dependsOnIssues('### Depends on\n"Add the thing", #12, other/repo#4.')).toEqual([12]);
+  });
+
+  it('reads a hand-written Depends on line when there is no section', () => {
+    expect(dependsOnIssues('Some text.\n\n**Depends on:** #12 and #14\n')).toEqual([12, 14]);
+    expect(dependsOnIssues('- Depends on #3. Blocks #4.')).toEqual([3]);
+    expect(dependsOnIssues('This depends on nothing; see #3.')).toEqual([]);
   });
 });
