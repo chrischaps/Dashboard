@@ -12,6 +12,7 @@ import { fieldCounts } from './field/counts';
 import { FIELD_SIDE } from './field/seams';
 import { HiddenList, HideTab } from './field/Hidden';
 import { UsageMeter } from './field/UsageMeter';
+import { GithubMeter } from './field/GithubMeter';
 import { isTyping } from '../keys/typing';
 import './Field.css';
 
@@ -87,6 +88,7 @@ export function Field() {
         <BuildNotice where="field" />
         <span className="field-bar-gap" />
         <UsageMeter now={now} />
+        <GithubMeter now={now} />
         <span className="field-stat" data-tone="live">
           ● {counts.working} working
         </span>

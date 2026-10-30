@@ -6,7 +6,9 @@ import {
   STREAM_WINDOW,
   issueKey,
   pullKey,
+  quotaMoved,
   type GitState,
+  type GithubQuota,
   type CiRun,
   type Issue,
   type SubIssueLink,
@@ -58,6 +60,8 @@ export class Store {
   private build: ServedBuild | null = null;
   /** Each collector's health (#31). Also in memory: a restart starts every source afresh. */
   private sources: Sources = {};
+  /** GitHub's hourly budget (#181). In memory too: it's an hour's reading, not history. */
+  private quota: GithubQuota | null = null;
 
   static open(options: StoreOptions): Store {
     if (options.path !== ':memory:') mkdirSync(dirname(options.path), { recursive: true });
@@ -128,6 +132,25 @@ export class Store {
     this.publish({ kind: 'source.health', health: next });
   }
 
+  /** The latest GitHub quota reading (#181), for the heartbeat. */
+  githubQuota(): GithubQuota | null {
+    return this.quota;
+  }
+
+  /**
+   * A new reading of GitHub's budget (#181). A new window, a pause or a change of tone is
+   * published as `github.quota`; a reading that only moves the numbers is kept here and goes
+   * out with the next snapshot or heartbeat, so a minute's polling doesn't crowd the Stream's
+   * window the way #31's clock-only reads would.
+   */
+  reportQuota(next: GithubQuota): void {
+    if (!quotaMoved(this.quota, next)) {
+      this.quota = next;
+      return;
+    }
+    this.publish({ kind: 'github.quota', quota: next });
+  }
+
   /** The id of the last logged event, 0 if there are none. */
   cursor(): number {
     return (this.stmt('SELECT coalesce(max(id), 0) AS id FROM event').get() as { id: number }).id;
@@ -169,6 +192,7 @@ export class Store {
         ),
       },
       build: this.build,
+      github: this.quota,
       sources: this.sources,
       stream: this.stmt(
         'SELECT id, at, kind, project_id, ref, summary FROM event ORDER BY id DESC LIMIT ?',
@@ -497,6 +521,10 @@ export class Store {
       // The served build (#126): logged for the Stream, kept only in memory.
       case 'build.checked':
         this.build = e.build;
+        return;
+      // GitHub quota (#181): logged for the Stream, kept only in memory.
+      case 'github.quota':
+        this.quota = e.quota;
         return;
       // Source health (#31): logged for the Stream, kept only in memory.
       case 'source.health':

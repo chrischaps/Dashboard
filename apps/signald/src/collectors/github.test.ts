@@ -5,6 +5,7 @@ import { Store } from '../store/store.js';
 import { contextFor } from './collector.js';
 import { githubCollector, githubPoller, githubProjects, type GithubOptions } from './github.js';
 import { parseGhOutput, rateLimitWait } from './github/response.js';
+import { BUILT_IN_CONFIG } from '../registry/config.js';
 import { toCiRuns } from './github/query.js';
 
 const T0 = Date.parse('2026-10-28T12:00:00Z');
@@ -642,8 +643,146 @@ describe('github rate limits (simulated; no real quota is used)', () => {
     );
     await new Promise((r) => setTimeout(r, 50));
     await stop();
-    expect(calls).toHaveLength(1);
+    // One poll, and the quota read beside it (#181), which this fake can't answer.
+    expect(calls.filter((args) => args[1] === 'graphql')).toHaveLength(1);
+    expect(calls.filter((args) => args[1] === 'rate_limit')).toHaveLength(1);
     expect(logs.join('\n')).toMatch(/pausing until/);
+  });
+});
+
+describe('the GitHub quota (#181, simulated)', () => {
+  /** A poll's answer with every rate-limit header GitHub sends, and the query's cost. */
+  const spent = (used: number, cost: number): RunResult => {
+    const json = body({ open: [issueNode(1)] });
+    json.data.rateLimit = { ...json.data.rateLimit, cost, remaining: 5000 - used };
+    const headers = {
+      'X-Ratelimit-Limit': 5000,
+      'X-Ratelimit-Remaining': 5000 - used,
+      'X-Ratelimit-Reset': RESET,
+      'X-Ratelimit-Resource': 'graphql',
+      'X-Ratelimit-Used': used,
+    };
+    return used >= 5000
+      ? { ...exhausted(), stdout: http(403, headers, { message: 'API rate limit exceeded' }) }
+      : { stdout: http(200, headers, json), stderr: '', exitCode: 0 };
+  };
+
+  it("puts the reading in the store, with Signal's share the sum of its queries' cost", async () => {
+    const answers = [spent(1200, 3), spent(1260, 5), spent(1150, 4), spent(1300, 2)];
+    let i = 0;
+    const { store, clock, poller } = setup(() => answers[i++]!);
+    store.publishAll(
+      ['a/one', 'a/two'].map((id) => ({ kind: 'project.upserted' as const, project: project(id) })),
+    );
+    await poller.tick();
+    clock.advance(60_000);
+    await poller.tick();
+
+    const quota = store.snapshot().github!;
+    expect(quota.signalUsed).toBe(3 + 5 + 4 + 2);
+    // 1,150 came from the other counter, after 1,260: the meter stays at the highest.
+    expect(quota.graphql).toEqual({
+      limit: 5000,
+      used: 1300,
+      resetAt: new Date(RESET * 1000).toISOString(),
+    });
+    expect(quota.pausedUntil).toBeNull();
+    expect(quota.reserve).toBe(BUILT_IN_CONFIG.githubReserve);
+  });
+
+  it('logs a quota event only when the window, the pause or the tone changes', async () => {
+    const used = [1200, 1300, 3900, 4000];
+    let i = 0;
+    const { store, clock, poller } = setup(() => spent(used[i++]!, 1));
+    store.publish({ kind: 'project.upserted', project: project('a/b') });
+    const logged = () => store.since(0)!.filter((p) => p.event.kind === 'github.quota').length;
+    await poller.tick();
+    expect(logged()).toBe(1);
+    clock.advance(60_000);
+    await poller.tick();
+    // 1,300: the numbers moved, the tone didn't. It waits for the heartbeat.
+    expect(logged()).toBe(1);
+    expect(store.githubQuota()!.graphql!.used).toBe(1300);
+    // A quiet repo waits two minutes now.
+    clock.advance(120_000);
+    await poller.tick();
+    // 3,900 is past 75%: amber.
+    expect(logged()).toBe(2);
+  });
+
+  it("shows a spent hour and its reset, and Signal's health points at the meter", async () => {
+    let i = 0;
+    const { store, poller } = setup(() => (i++ === 0 ? spent(4990, 4) : spent(5000, 0)));
+    store.publishAll(
+      ['a/one', 'a/two'].map((id) => ({ kind: 'project.upserted' as const, project: project(id) })),
+    );
+    await poller.tick();
+
+    const quota = store.snapshot().github!;
+    expect(quota.graphql).toMatchObject({ used: 5000, limit: 5000 });
+    expect(quota.graphql!.resetAt).toBe(new Date(RESET * 1000).toISOString());
+    expect(quota.pausedUntil).toBe(new Date(RESET * 1000).toISOString());
+    const health = store.sourceHealth().github!;
+    expect(health.problem).toMatchObject({
+      code: 'rate-limited',
+      message: "GitHub's hour is spent: 5,000 of 5,000 GraphQL points used, 4 of them Signal's",
+    });
+    expect(health.problem!.hint).toMatch(/GitHub meter in the Field's header/);
+  });
+
+  it('reads both budgets with `gh api rate_limit`, while polling waits', async () => {
+    const calls: string[][] = [];
+    const store = Store.open({ path: ':memory:' });
+    const poller = githubPoller(contextFor(store, 'github'), {
+      now: () => new Date(T0),
+      gh: async (args) => {
+        calls.push(args);
+        return {
+          stdout: JSON.stringify({
+            resources: {
+              core: { limit: 5000, used: 46, remaining: 4954, reset: RESET + 600 },
+              graphql: { limit: 5000, used: 4870, remaining: 130, reset: RESET },
+            },
+          }),
+          stderr: '',
+          exitCode: 0,
+        };
+      },
+    });
+    await poller.readQuota();
+    expect(calls).toEqual([['api', 'rate_limit']]);
+    expect(store.snapshot().github).toMatchObject({
+      graphql: { used: 4870 },
+      core: { used: 46, limit: 5000 },
+      signalUsed: 0,
+      observedAt: new Date(T0).toISOString(),
+    });
+  });
+
+  it('keeps the last reading when the free read fails, and says so once', async () => {
+    const logs: string[] = [];
+    let fail = false;
+    const store = Store.open({ path: ':memory:' });
+    const poller = githubPoller(contextFor(store, 'github'), {
+      now: () => new Date(T0),
+      log: (m) => logs.push(m),
+      gh: async () =>
+        fail
+          ? { stdout: '', stderr: 'error connecting to api.github.com', exitCode: 1 }
+          : {
+              stdout: JSON.stringify({
+                resources: { graphql: { limit: 5000, used: 10, reset: RESET } },
+              }),
+              stderr: '',
+              exitCode: 0,
+            },
+    });
+    await poller.readQuota();
+    fail = true;
+    await poller.readQuota();
+    await poller.readQuota();
+    expect(store.snapshot().github!.graphql!.used).toBe(10);
+    expect(logs).toEqual(["couldn't read the quota; the meter shows the last"]);
   });
 });
 

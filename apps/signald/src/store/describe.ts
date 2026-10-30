@@ -126,6 +126,15 @@ export function describe(e: SignalEvent): Description {
         summary: `serving ${b.branch ?? '(detached)'} @ ${b.commit.slice(0, 7)} · ${against}`,
       };
     }
+    // GitHub quota (#181)
+    case 'github.quota': {
+      const { graphql: g, signalUsed, pausedUntil } = e.quota;
+      const n = (v: number) => v.toLocaleString('en-US');
+      const parts = [g ? `${n(g.used)} of ${n(g.limit)} GraphQL points` : 'no GraphQL reading'];
+      if (g) parts.push(`Signal's ${n(signalUsed)}`);
+      if (pausedUntil) parts.push(`Signal paused until ${pausedUntil.slice(11, 16)} UTC`);
+      return { projectId: null, ref: 'github-quota', summary: `github: ${parts.join(' · ')}` };
+    }
     // Source health (#31)
     case 'source.health': {
       const h = e.health;

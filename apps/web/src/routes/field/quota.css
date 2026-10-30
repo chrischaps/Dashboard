@@ -1,0 +1,110 @@
+/* The GitHub meter (#181): the usage meter's bar, split by who spent the hour. */
+
+.quota-track {
+  width: 80px;
+  overflow: visible;
+}
+
+.quota-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  transition:
+    width var(--t-settle) var(--ease),
+    left var(--t-settle) var(--ease);
+}
+/* Signal's share: the bright part, lit like the usage fill. */
+.quota-fill[data-part='signal'] {
+  background: var(--tone);
+  box-shadow: 0 0 8px var(--tone);
+}
+/* Everything else: the same tone, dimmed and hatched, so the split reads without colour. */
+.quota-fill[data-part='others'] {
+  background: repeating-linear-gradient(
+    -45deg,
+    var(--tone) 0 2px,
+    color-mix(in srgb, var(--tone) 35%, transparent) 2px 4px
+  );
+  opacity: 0.6;
+}
+
+/* Where Signal stops for the reserve. */
+.quota-reserve {
+  background: var(--alarm);
+  opacity: 0.9;
+}
+
+.quota-paused {
+  color: var(--alarm);
+  letter-spacing: 0.02em;
+}
+
+/* --- The detail: what each part of the bar is ------------------------------------------- */
+
+.quota-detail {
+  width: min(360px, calc(100vw - 32px));
+  padding-bottom: 12px;
+}
+
+.quota-big {
+  --tone: var(--signal);
+  margin: 2px 0 14px;
+}
+.quota-big[data-tone='amber'] {
+  --tone: var(--attention);
+}
+.quota-big[data-tone='red'] {
+  --tone: var(--alarm);
+}
+.quota-big .quota-track {
+  display: block;
+  width: 100%;
+  height: 8px;
+}
+
+.quota-rows {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 5px 16px;
+  margin: 0 0 10px;
+  color: var(--text-soft);
+}
+.quota-rows dt {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.quota-rows dd {
+  margin: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+.quota-rows .quota-aside {
+  margin-top: -4px;
+  padding-left: 18px;
+  font-size: var(--fs-label);
+  color: var(--muted);
+}
+
+.quota-key {
+  display: inline-block;
+  width: 10px;
+  height: 4px;
+  background: var(--edge-faint);
+}
+.quota-key[data-part='signal'] {
+  background: var(--signal);
+  box-shadow: 0 0 6px var(--signal);
+}
+.quota-key[data-part='others'] {
+  background: repeating-linear-gradient(-45deg, var(--signal) 0 2px, transparent 2px 4px);
+  opacity: 0.6;
+}
+.quota-key[data-part='reserve'] {
+  width: 1px;
+  height: 10px;
+  margin: 0 4px;
+  background: var(--alarm);
+}

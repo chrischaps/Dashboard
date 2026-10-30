@@ -2,7 +2,14 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { emptySnapshot, reduce, type Issue, type Patch, type SignalEvent } from '@signal/shared';
+import {
+  emptySnapshot,
+  reduce,
+  type GithubQuota,
+  type Issue,
+  type Patch,
+  type SignalEvent,
+} from '@signal/shared';
 import { MIGRATIONS, SCHEMA_VERSION } from './migrations.js';
 import { Store } from './store.js';
 
@@ -181,6 +188,34 @@ describe('Store', () => {
     });
     expect(patches.reduce(reduce, before)).toEqual(snap);
     expect(snap.stream[0]!.summary).toBe('usage: session 60% · week 40% · h');
+  });
+
+  it('logs the GitHub quota when it moves a window, a pause or a tone, and holds the rest (#181)', () => {
+    const store = Store.open({ path: ':memory:' });
+    const quota = (used: number, pausedUntil: string | null = null): GithubQuota => ({
+      observedAt: '2026-10-30T17:00:00.000Z',
+      graphql: { limit: 5000, used, resetAt: '2026-10-30T17:31:37.000Z' },
+      core: null,
+      signalUsed: 900,
+      reserve: 200,
+      pausedUntil,
+    });
+    const logged = () => store.since(0)!.filter((p) => p.event.kind === 'github.quota');
+    store.reportQuota(quota(1200)); // the first reading
+    store.reportQuota(quota(1300)); // numbers only: held for the heartbeat
+    expect(logged()).toHaveLength(1);
+    expect(store.githubQuota()!.graphql!.used).toBe(1300);
+    expect(store.snapshot().github!.graphql!.used).toBe(1300);
+    store.reportQuota(quota(3800)); // amber
+    store.reportQuota(quota(4810, '2026-10-30T17:31:37.000Z')); // red, and Signal waits
+    expect(logged().map((p) => p.entry.summary)).toEqual([
+      "github: 1,200 of 5,000 GraphQL points · Signal's 900",
+      "github: 3,800 of 5,000 GraphQL points · Signal's 900",
+      "github: 4,810 of 5,000 GraphQL points · Signal's 900 · Signal paused until 17:31 UTC",
+    ]);
+    // A client that applies the logged patches lands where the store is.
+    const replayed = store.since(0)!.reduce(reduce, emptySnapshot());
+    expect(replayed.github).toEqual(store.snapshot().github);
   });
 
   it('bridges a Last-Event-ID gap, or says it cannot', () => {
