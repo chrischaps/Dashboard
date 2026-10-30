@@ -288,6 +288,20 @@ describe('signal.config.json and config.local.json', () => {
       ]);
   });
 
+  it('leaves 1,500 GitHub points for agents unless githubReserve says otherwise (#179)', () => {
+    expect(BUILT_IN_CONFIG.githubReserve).toBe(1_500);
+    expect(mergeConfig({}, { githubReserve: 800 }).config.githubReserve).toBe(800);
+    expect(validateConfigLayer({ githubReserve: 0 })).toEqual({
+      ok: true,
+      layer: { githubReserve: 0 },
+    });
+    for (const bad of [-1, 2.5, '1500', null])
+      expect(validateConfigLayer({ githubReserve: bad })).toEqual({
+        ok: false,
+        errors: ['githubReserve must be a whole number of GitHub points, 0 or more'],
+      });
+  });
+
   it('defaults a merge to squash, keeping the branch, and finds a project by id or folder', () => {
     const config = {
       projects: {
@@ -323,6 +337,7 @@ describe('signal.config.json and config.local.json', () => {
       hydrateVault: false,
       laptop: null,
       agentBudget: null,
+      githubReserve: BUILT_IN_CONFIG.githubReserve,
     });
     expect(sources).toEqual({
       roots: 'local',
@@ -333,6 +348,7 @@ describe('signal.config.json and config.local.json', () => {
       hydrateVault: 'built-in',
       laptop: 'built-in',
       agentBudget: 'built-in',
+      githubReserve: 'built-in',
     });
   });
 
@@ -357,6 +373,7 @@ describe('signal.config.json and config.local.json', () => {
         'hydrateVault ← built-in default',
         'laptop   ← built-in default',
         'agentBudget ← built-in default',
+        'githubReserve ← built-in default',
       ]);
 
       writeFileSync(join(home, 'config.local.json'), '{ "roots": [1] }');

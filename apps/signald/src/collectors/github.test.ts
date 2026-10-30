@@ -87,6 +87,21 @@ const ok = (repo: RepoFixture, remaining = 4000): RunResult => ({
   exitCode: 0,
 });
 
+/**
+ * A good answer from an active repo, with `remaining` points left before RESET and a poll that
+ * cost `cost` (#179).
+ */
+function paced(remaining: number, opts: { cost?: number; limit?: number } = {}): RunResult {
+  const json = body({ open: [issueNode(1, '2026-10-28T11:50:00Z')] });
+  json.data.rateLimit.cost = opts.cost ?? 1;
+  const headers: Record<string, number> = {
+    'X-Ratelimit-Remaining': remaining,
+    'X-Ratelimit-Reset': RESET,
+  };
+  if (opts.limit) headers['X-Ratelimit-Limit'] = opts.limit;
+  return { stdout: http(200, headers, json), stderr: '', exitCode: 0 };
+}
+
 /** The hourly budget spent: 403, remaining 0, and when it comes back. */
 const exhausted = (): RunResult => ({
   stdout: http(
@@ -501,6 +516,91 @@ describe('github rate limits (simulated; no real quota is used)', () => {
     await poller.tick();
     expect(openCount('a/b')).toBe(1);
     expect(poller.pausedUntil()).toBe(RESET * 1000);
+  });
+
+  it('leaves the agents 1,500 points by default, and says it chose to wait (#179)', async () => {
+    // 1,400 left: above the old reserve of 200, below the new one.
+    const { store, clock, calls, poller, openCount } = setup(() => paced(1_400, { limit: 5_000 }));
+    store.publish({ kind: 'project.upserted', project: project('a/b') });
+    await poller.tick();
+    expect(openCount('a/b')).toBe(1);
+    expect(poller.pausedUntil()).toBe(RESET * 1000);
+    const health = store.snapshot().sources.github!;
+    expect(health.okAt).not.toBeNull();
+    expect(health.problem).toMatchObject({
+      code: 'reserve',
+      message: expect.stringMatching(/^Signal paused until .+ to leave GitHub quota for agents$/),
+      hint: expect.stringMatching(/1,400 of 5,000 GitHub points.*last 1,500.*reads again at/),
+    });
+
+    // Nothing is asked until the reset, and then reading starts again.
+    clock.advance(10 * 60_000);
+    await poller.tick();
+    expect(calls).toHaveLength(1);
+    expect(store.snapshot().sources.github!.problem?.code).toBe('reserve');
+    clock.advance(RESET * 1000 - clock.at());
+    await poller.tick();
+    expect(calls).toHaveLength(2);
+  });
+
+  it('takes the reserve from the config instead', async () => {
+    const { store, poller } = setup(() => paced(1_400), { reserve: 1_000 });
+    store.publish({ kind: 'project.upserted', project: project('a/b') });
+    await poller.tick();
+    expect(poller.pausedUntil()).toBe(0);
+    expect(store.snapshot().sources.github!.state).toBe('ok');
+  });
+
+  it('still says GitHub asked when the hour is really spent', async () => {
+    const { store, poller } = setup(() => exhausted());
+    store.publish({ kind: 'project.upserted', project: project('a/b') });
+    await poller.tick();
+    expect(store.snapshot().sources.github!.problem).toMatchObject({
+      code: 'rate-limited',
+      message: 'GitHub asked Signal to wait',
+    });
+  });
+
+  it('stretches the active interval when the points above the reserve would run out (#179)', async () => {
+    // 300 above the reserve with 30 minutes to go, and a poll costing 20 every minute wants 600:
+    // twice what's there, so the minute becomes two.
+    const { store, clock, poller, logs } = setup(() => paced(1_800, { cost: 20 }));
+    store.publish({ kind: 'project.upserted', project: project('a/b') });
+    await poller.tick();
+    const state = poller.schedule().get('a/b')!;
+    expect(state.intervalMs).toBe(60_000);
+    expect(state.cost).toBe(20);
+    expect(poller.pace()).toBeCloseTo(2);
+    expect(state.nextAt).toBe(T0 + 120_000);
+    expect(poller.pausedUntil()).toBe(0);
+    expect(logs.join('\n')).toMatch(/pacing: 300 points above the reserve/);
+
+    // A minute on, nothing is due; at two minutes it polls again.
+    clock.advance(60_000);
+    expect(await poller.tick()).toBeGreaterThan(0);
+    expect(poller.schedule().get('a/b')!.nextAt).toBe(T0 + 120_000);
+  });
+
+  it('keeps the minute while the budget lasts the hour', async () => {
+    const { store, poller } = setup(() => paced(4_000, { cost: 20 }));
+    store.publish({ kind: 'project.upserted', project: project('a/b') });
+    await poller.tick();
+    expect(poller.pace()).toBe(1);
+    expect(poller.schedule().get('a/b')!.nextAt).toBe(T0 + 60_000);
+  });
+
+  it('paces on the lowest reading of the hour, never stretching past the reset', async () => {
+    // GitHub's counter wobbles: 1,510 then 3,900 in the same hour. The 3,900 is not believed.
+    let n = 0;
+    const { store, clock, poller } = setup(() => paced(n++ === 0 ? 1_510 : 3_900, { cost: 20 }));
+    store.publish({ kind: 'project.upserted', project: project('a/b') });
+    await poller.tick();
+    // 10 points above the reserve: the next poll waits for the reset, not 60 minutes.
+    expect(poller.schedule().get('a/b')!.nextAt).toBe(RESET * 1000);
+    clock.advance(RESET * 1000 - 60_000 - T0);
+    store.publish({ kind: 'project.upserted', project: project('a/c') });
+    await poller.tick();
+    expect(poller.pace()).toBeGreaterThan(1);
   });
 
   it('runs as a collector through a limit without an unhandled error', async () => {

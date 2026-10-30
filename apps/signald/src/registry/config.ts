@@ -47,6 +47,12 @@ export interface RegistryConfig {
    * Per machine, and read per launch, so an edit takes without a restart.
    */
   agentBudget: number | null;
+  /**
+   * GraphQL points of the hourly budget the GitHub poller leaves for everything else on the
+   * account (#179): the agents' `gh`, other machines' Signals. The budget is shared, so Signal
+   * pauses below this many and paces itself down well before it. Read at startup.
+   */
+  githubReserve: number;
 }
 
 export interface ProjectConfig {
@@ -86,6 +92,7 @@ export const CONFIG_FIELDS: ConfigField[] = [
   'hydrateVault',
   'laptop',
   'agentBudget',
+  'githubReserve',
 ];
 
 /** Where the merged config's values came from. */
@@ -101,6 +108,8 @@ export const BUILT_IN_CONFIG: RegistryConfig = {
   hydrateVault: false,
   laptop: null,
   agentBudget: null,
+  // #179: Signal alone spends ~2,100 of the 5,000 an hour; 200 left the agents nothing.
+  githubReserve: 1_500,
 };
 
 /** What a fresh machine's `config.local.json` starts as. */
@@ -167,6 +176,12 @@ export function validateConfigLayer(input: unknown): Validated {
     else if (typeof b !== 'number' || !Number.isInteger(b) || b < 1)
       errors.push('agentBudget must be a whole number of sessions, 1 or more, or null');
     else layer.agentBudget = b;
+  }
+  if (input.githubReserve !== undefined) {
+    const r = input.githubReserve;
+    if (typeof r !== 'number' || !Number.isInteger(r) || r < 0)
+      errors.push('githubReserve must be a whole number of GitHub points, 0 or more');
+    else layer.githubReserve = r;
   }
 
   if (input.links !== undefined) {
@@ -256,6 +271,7 @@ export function mergeConfig(
     'hydrateVault',
     'laptop',
     'agentBudget',
+    'githubReserve',
   ] as const) {
     if (local[field] !== undefined) {
       Object.assign(config, { [field]: local[field] });
