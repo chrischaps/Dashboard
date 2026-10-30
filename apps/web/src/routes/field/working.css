@@ -310,3 +310,6 @@ button.working-main:focus-visible,
 .working-pausing {
   color: var(--ice);
 }
+.working-row[data-pausing] .working-glyph {
+  color: var(--ice);
+}

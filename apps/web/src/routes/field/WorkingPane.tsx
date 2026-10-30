@@ -445,9 +445,10 @@ function Row({
         {r.issue?.title && <span className="working-title">{r.issue.title}</span>}
       </span>
       <span className="working-who">
+        {/* First, so the pane's ellipsis never cuts it off (#153). */}
+        {r.pausing && <span className="working-pausing">‖ pausing at its next turn · </span>}
         {r.name} · {s.kind}
         {s.status !== 'working' && ` · ${s.status}`}
-        {r.pausing && <span className="working-pausing"> · ‖ pausing at its next turn</span>}
       </span>
     </>
   );
@@ -459,16 +460,17 @@ function Row({
       data-tone={st.tone}
       data-pulse={pulse === undefined ? undefined : pulse % 2}
       data-open={open || undefined}
+      data-pausing={r.pausing || undefined}
     >
       <span className="working-glyph" aria-hidden="true">
-        {st.glyph}
+        {r.pausing ? '‖' : st.glyph}
       </span>
       {to ? (
         <button
           type="button"
           className="working-main"
           onClick={() => void navigate(to)}
-          aria-label={`${r.projectName}, ${what}: ${r.name} is ${s.status}, running ${elapsed(r.ms)}. ${r.issue ? 'Open in Issue focus' : 'Open the Sessions tab'}`}
+          aria-label={`${r.projectName}, ${what}: ${r.name} is ${s.status}${r.pausing ? ', pausing at its next turn' : ''}, running ${elapsed(r.ms)}. ${r.issue ? 'Open in Issue focus' : 'Open the Sessions tab'}`}
         >
           {main}
         </button>
