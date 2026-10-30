@@ -20,16 +20,23 @@ import {
   type Occupancy,
   type Project,
   type QueuedPlace,
+  type ResumeWhen,
   type Run,
   type RunTarget,
+  type Session,
+  type SessionPause,
+  type SessionStatus,
   type Skill,
   type Snapshot,
   LINK_GRACE_MS,
+  RESUME_PROMPT,
   epicGraph,
   epicHold,
   epicOf,
   issueKey,
   joinedAt,
+  pausedOf,
+  pausingOf,
   queueOf,
   queuedPlace,
   runsHere,
@@ -531,7 +538,48 @@ export interface Launcher {
   pauseBehind(ended: Run): Run[];
   /** Ends every blocked and queued run of the epic, `stopped`. Started sessions carry on. */
   cancelEpic(projectId: string, epic: number): Run[];
+  /**
+   * Pauses a background session here (#153). Idle or waiting (or `now`): the run is marked
+   * `paused` first, then `claude stop`; a refused stop puts it back. Busy: the run is marked
+   * `pausing`, and `settle` pauses it at its next idle or waiting. A session Signal didn't
+   * launch gets a run here, so the queue can bring it back. The caller drains after.
+   */
+  pause(sessionId: string, now?: boolean): Promise<Paused>;
+  /**
+   * Brings a paused run back (#153): `now` resumes it at once, past the budget; `next` and
+   * `last` queue it, where the drain resumes it. A pending pause is called off instead.
+   */
+  resume(runId: string, when: ResumeWhen): Promise<Resumed>;
+  /**
+   * Pauses each `pausing` run whose session has reached a safe moment, and ends each resumed
+   * run whose session is gone past the resume's grace. Run on every sessions tick.
+   */
+  settle(): Run[];
 }
+
+export type Paused =
+  { ok: true; run: Run; pausing: boolean } | { ok: false; status: 404 | 409 | 502; error: string };
+export type Resumed =
+  { ok: true; run: Run; started?: LaunchOutcome } | { ok: false; status: 404 | 409; error: string };
+
+/** Moments a pause is safe at (`docs/spikes/claude-pause.md`): between turns, never mid-command. */
+const SAFE_TO_PAUSE: ReadonlySet<SessionStatus> = new Set(['idle', 'waiting', 'done']);
+
+/**
+ * A resumed session drops off `claude agents` between its stop and its wake, so the sessions
+ * collector can say it ended just as it comes back. Its run doesn't follow that for this long.
+ */
+export const RESUME_GRACE_MS = 30_000;
+
+/** When a running run was last resumed (#153), epoch ms, or null. */
+const resumedAt = (run: Run): number | null => {
+  const r = run.result as { resumed?: { at?: unknown } } | null;
+  const at = r && typeof r === 'object' && typeof r.resumed?.at === 'string' ? r.resumed.at : null;
+  return at ? Date.parse(at) : null;
+};
+
+/** A session in a worktree claude made (`--worktree`), by its folder. */
+const inWorktree = (cwd: string): boolean => /[\\/]\.claude[\\/]worktrees[\\/]/.test(cwd);
 
 export function launcher(deps: LauncherDeps): Launcher {
   const spawn = deps.spawn ?? spawnRun;
@@ -736,7 +784,127 @@ export function launcher(deps: LauncherDeps): Launcher {
     return texts;
   };
 
-  return {
+  // --- Pause and resume (#153) ---------------------------------------------------------------
+
+  /** A pause the session's run keeps until it's back: what `claude --bg --resume` needs. */
+  const pauseOf = (run: Run, session: Session): SessionPause => {
+    const r = run.result as { worktree?: unknown } | null;
+    const worktree = typeof r?.worktree === 'string' ? r.worktree : session.cwd || null;
+    return {
+      sessionId: session.sessionId,
+      worktree,
+      name: session.name || session.sessionId.slice(0, 8),
+      at: new Date().toISOString(),
+    };
+  };
+
+  /** The run's result without a pending pause, for when it carries on running. */
+  const withoutPausing = (run: Run): Record<string, unknown> => {
+    const rest = { ...((run.result ?? {}) as Record<string, unknown>) };
+    delete rest.pausing;
+    return rest;
+  };
+
+  /** Marks the run paused, then stops its session; a refused stop puts the run back. */
+  const pauseNow = async (run: Run, session: Session): Promise<Paused> => {
+    const before = withoutPausing(run);
+    const project = run.projectId ? deps.snapshot().projects[run.projectId] : undefined;
+    // Recorded before the stop: once stopped, `claude agents` can't tell it from a finished one.
+    const paused = runs.update(run.id, {
+      status: 'paused',
+      result: { pause: pauseOf(run, session), ...epicField(run) },
+    });
+    let r: RunResult;
+    try {
+      r = await claude(['stop', session.sessionId.slice(0, 8)], { cwd: project?.path });
+    } catch (err) {
+      r = { stdout: '', stderr: (err as Error).message, exitCode: -1 };
+    }
+    if (r.exitCode !== 0) {
+      runs.update(run.id, { status: 'running', result: before });
+      return { ok: false, status: 502, error: refusal(r) };
+    }
+    return { ok: true, run: paused, pausing: false };
+  };
+
+  /** Puts a paused run back to `paused`, saying why the resume didn't take. */
+  const backToPaused = (run: Run, pause: SessionPause, error: string): LaunchOutcome => {
+    const back = runs.update(run.id, {
+      status: 'paused',
+      result: { pause: { ...pause, error }, ...epicField(run) },
+    });
+    return { run: back, name: pause.name, ok: false, error };
+  };
+
+  /**
+   * `claude --bg --resume <uuid> "<prompt>"` in the session's own worktree (spike, "For #153"
+   * step 3). Synchronous up to its first await, so the run holds its slot before anything is
+   * spawned. A copy (another id came back) is stopped at once and the run stays paused (§5).
+   */
+  const resumeNow = async (run: Run, pause: SessionPause): Promise<LaunchOutcome> => {
+    const project = run.projectId ? deps.snapshot().projects[run.projectId] : undefined;
+    if (!project) return backToPaused(run, pause, `${run.projectId} is no longer a project here`);
+    const shortId = pause.sessionId.slice(0, 8);
+    const now = new Date().toISOString();
+    const started = runs.update(run.id, {
+      status: 'running',
+      startedAt: now,
+      sessionId: pause.sessionId,
+      result: {
+        shortId,
+        ...(pause.worktree ? { worktree: pause.worktree } : {}),
+        resumed: { at: now, pausedAt: pause.at },
+        ...epicField(run),
+      },
+    });
+    const list = () => claude(['agents', '--json', '--all'], { cwd: project.path });
+    try {
+      // A wake with no prompt leaves the session running: resuming that would start a copy.
+      const listed = await list().catch(() => null);
+      const row = listed?.exitCode === 0 ? findAgent(listed.stdout, shortId) : null;
+      if (row?.pid) await claude(['stop', shortId], { cwd: project.path });
+      const r = await claude(['--bg', '--resume', pause.sessionId, RESUME_PROMPT], {
+        cwd: pause.worktree ?? project.path,
+        handsOff: true,
+      });
+      const bg = r.exitCode === 0 ? parseBackgrounded(r.stdout) : null;
+      if (!bg)
+        return backToPaused(
+          run,
+          pause,
+          r.exitCode === 0 ? `no session id in: ${plain(r.stdout)}` : refusal(r),
+        );
+      if (bg.shortId !== shortId) {
+        await claude(['stop', bg.shortId], { cwd: project.path }).catch(() => null);
+        return backToPaused(
+          run,
+          pause,
+          `claude started a copy (${bg.shortId}) instead of waking ${shortId}, so Signal stopped the copy`,
+        );
+      }
+    } catch (err) {
+      return backToPaused(run, pause, (err as Error).message);
+    }
+    void link(run.id, shortId, list, true).then((linked) => deps.onLinked?.(linked));
+    return { run: runs.get(run.id) ?? started, name: pause.name, ok: true, error: null };
+  };
+
+  /** A paused run's place in the queue: at the back, or ahead of everything waiting. */
+  const enqueueResume = (run: Run, pause: SessionPause, when: 'next' | 'last'): Run => {
+    const queue = queueOf(occupancy().runs);
+    const first = queue[0] ? queuedPlace(queue[0])!.at : null;
+    const place: QueuedPlace = {
+      at: when === 'next' && first !== null ? first - 1 : nextAt(),
+      joined: Date.now(),
+      name: pause.name,
+      cwd: pause.worktree,
+      worktree: null,
+      resume: pause,
+    };
+    return runs.update(run.id, { status: 'queued', result: { queued: place, ...epicField(run) } });
+  };
+
+  const self: Launcher = {
     targets: () => targetsFor(deps.laptop()),
 
     async launchPlanned(body, p) {
@@ -772,6 +940,12 @@ export function launcher(deps: LauncherDeps): Launcher {
           runs.finish(run.id, 'failed', { error: `${run.projectId} is no longer a project here` });
           continue;
         }
+        if (place.resume) {
+          // A paused session coming back (#153): resumed, not launched afresh.
+          outcomes.push(resumeNow(run, place.resume));
+          taken.push(runs.get(run.id)!);
+          continue;
+        }
         // Off the queue before the first await: from here it holds a slot as a launch does.
         const next = runs.update(run.id, {
           startedAt: new Date(now).toISOString(),
@@ -793,12 +967,29 @@ export function launcher(deps: LauncherDeps): Launcher {
           ok: true,
           run: runs.finish(run.id, 'stopped', { cancelled: { name: hold.name }, epic: hold.epic }),
         };
+      // A paused session (#153) is forgotten: its run ends, the session stays stopped, and
+      // `claude --bg --resume` still brings it back by hand.
+      const pause = pausedOf(run);
+      if (pause)
+        return {
+          ok: true,
+          run: runs.finish(run.id, 'stopped', { cancelled: { name: pause.name }, pause }),
+        };
       const place = queuedPlace(run);
       if (!place)
         return {
           ok: false,
           status: 409,
           error: `${run.status === 'queued' ? 'it is starting' : `it is ${run.status}`}, so it's no longer queued`,
+        };
+      // A queued resume goes back to waiting paused, rather than ending.
+      if (place.resume)
+        return {
+          ok: true,
+          run: runs.update(run.id, {
+            status: 'paused',
+            result: { pause: place.resume, ...epicField(run) },
+          }),
         };
       // Synchronous, as drain is up to its spawn: a run can't be both cancelled and started.
       const stopped = runs.finish(run.id, 'stopped', {
@@ -1076,15 +1267,112 @@ export function launcher(deps: LauncherDeps): Launcher {
       else outcomes.push(...(await Promise.all(rest.map(one))));
       return { outcomes };
     },
+
+    async pause(sessionId, now = false) {
+      const o = occupancy();
+      const session = o.sessions.find((s) => s.sessionId === sessionId);
+      if (!session) return { ok: false, status: 404, error: 'no such session' };
+      if (session.kind !== 'background')
+        return {
+          ok: false,
+          status: 409,
+          error: 'an interactive session: Signal pauses only --bg ones',
+        };
+      const mine = o.runs.filter((r) => r.kind === 'agent' && r.sessionId === sessionId);
+      if (mine.some((r) => r.status === 'paused'))
+        return { ok: false, status: 409, error: 'it is already paused' };
+      let run = mine.find((r) => r.status === 'running');
+      if (run && !runsHere(run.target))
+        return { ok: false, status: 409, error: `it runs on the ${run.target}, not here` };
+      if (!session.projectId || !deps.snapshot().projects[session.projectId])
+        return {
+          ok: false,
+          status: 409,
+          error: "it isn't in a project Signal knows, so there's nowhere to resume it",
+        };
+      // Launched from a terminal or the app: a run of its own, so the queue can bring it back.
+      run ??= runs.create({
+        kind: 'agent',
+        args: [],
+        status: 'running',
+        sessionId,
+        target: inWorktree(session.cwd) ? 'worktree' : 'checkout',
+        projectId: session.projectId,
+        issueN: session.issueN,
+        result: { adopted: true, worktree: session.cwd },
+      });
+      if (!now && !SAFE_TO_PAUSE.has(session.status)) {
+        if (pausingOf(run)) return { ok: true, run, pausing: true };
+        const pausing = runs.update(run.id, {
+          result: { ...withoutPausing(run), pausing: new Date().toISOString() },
+        });
+        return { ok: true, run: pausing, pausing: true };
+      }
+      return pauseNow(run, session);
+    },
+
+    async resume(runId, when) {
+      const run = runs.get(runId);
+      if (!run || run.kind !== 'agent') return { ok: false, status: 404, error: 'no such run' };
+      if (pausingOf(run))
+        return { ok: true, run: runs.update(run.id, { result: withoutPausing(run) }) };
+      const queued = queuedPlace(run)?.resume;
+      const pause = pausedOf(run) ?? queued;
+      if (!pause) return { ok: false, status: 409, error: `it is ${run.status}, not paused` };
+      if (when === 'now') {
+        const started = await resumeNow(run, pause);
+        return { ok: true, run: started.run, started };
+      }
+      if (queued) {
+        const moved = self.reorder(run.id, when === 'next' ? 1 : Number.MAX_SAFE_INTEGER);
+        return moved.ok ? { ok: true, run: moved.run } : moved;
+      }
+      return { ok: true, run: enqueueResume(run, pause, when) };
+    },
+
+    settle() {
+      const o = occupancy();
+      const sessions = new Map(o.sessions.map((s) => [s.sessionId, s]));
+      const now = Date.now();
+      const settled: Run[] = [];
+      for (const run of o.runs) {
+        if (run.status !== 'running' || !run.sessionId) continue;
+        const session = sessions.get(run.sessionId);
+        if (pausingOf(run) && session && SAFE_TO_PAUSE.has(session.status)) {
+          // Marked paused before its first await, so the next settle doesn't pause it twice.
+          void pauseNow(run, session);
+          settled.push(runs.get(run.id)!);
+          continue;
+        }
+        // Resumed, and its session ended inside the grace, when its run didn't follow the end.
+        const at = resumedAt(run);
+        if (at !== null && !session && now - at > RESUME_GRACE_MS)
+          settled.push(runs.finish(run.id, 'done'));
+      }
+      return settled;
+    },
   };
+  return self;
 }
 
 /**
  * Agent runs follow their session: when the sessions collector says a linked session ended
- * (stopped or removed), its run is done. Cloud runs have no session to follow (#21 §6).
+ * (stopped or removed), its run is done. Cloud runs have no session to follow (#21 §6), and a
+ * paused one (#153) stays paused.
  */
-export function finishEndedRuns(state: Snapshot, sessionId: string, runs: Runs): void {
-  for (const run of Object.values(state.runs))
-    if (run.kind === 'agent' && run.sessionId === sessionId && run.status === 'running')
-      runs.finish(run.id, 'done');
+export function finishEndedRuns(
+  state: Snapshot,
+  sessionId: string,
+  runs: Runs,
+  now = Date.now(),
+): void {
+  for (const run of Object.values(state.runs)) {
+    // A paused run (#153) isn't `running`, so the stop that paused it never ends it.
+    if (run.kind !== 'agent' || run.sessionId !== sessionId || run.status !== 'running') continue;
+    // Just resumed: the end is its stop catching up with the collector. `settle` ends it later
+    // if the session doesn't come back.
+    const at = resumedAt(run);
+    if (at !== null && now - at < RESUME_GRACE_MS) continue;
+    runs.finish(run.id, 'done');
+  }
 }

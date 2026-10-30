@@ -89,6 +89,8 @@ export type Stage =
    * `#12` or `owner/repo#12`. `paused`: a run it depends on failed or was stopped.
    */
   | { stage: 'blocked'; waitingOn: string[]; closeOut: boolean; paused: number | null }
+  /** Paused by Chris to free its slot (#153): its session is stopped until a resume. */
+  | { stage: 'paused' }
   /** claude said yes; `claude agents` hasn't listed the session yet. */
   | { stage: 'starting' }
   /** The run knows its session id; the sessions collector hasn't seen it yet. */
@@ -119,6 +121,7 @@ export function stageOf(
       closeOut: !!hold.closeOut,
       paused: hold.paused?.by ?? null,
     };
+  if (r.status === 'paused') return { stage: 'paused' };
   if (r.target === 'cloud') return { stage: 'cloud', url: r.url };
   if (!r.sessionId)
     return isRunLive(r) ? { stage: 'starting' } : { stage: 'ended', status: r.status };

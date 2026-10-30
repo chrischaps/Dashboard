@@ -1,5 +1,6 @@
 import type { SessionVerb } from '@signal/shared';
 import { projectPath } from '../../routes/project/route';
+import { pauseSession } from '../launch/budget';
 import type { Command, CommandSource } from '../seams';
 import { CONFIRMS, VERB_LABEL, isManaged, postSessionAction, useSessionConfirm } from './model';
 
@@ -24,6 +25,20 @@ export const sessionCommands: CommandSource = ({ state, projectId }) =>
     .flatMap((s) => {
       const name = s.name || s.sessionId.slice(0, 8);
       const verbs: SessionVerb[] = ['attach', 'desktop', 'stop', 'remove'];
+      // #153: from the bar, a pause is always the safe one, at the session's next turn.
+      const pause: Command[] =
+        s.projectId !== null && (s.status === 'working' || s.status === 'waiting')
+          ? [
+              {
+                id: `session:pause:${s.sessionId}`,
+                label: `Pause · ${name}`,
+                group: 'session',
+                hint: 'frees its slot at its next turn; resume it from the Field',
+                keywords: [s.sessionId.slice(0, 8), ...(s.issueN ? [`#${s.issueN}`] : [])],
+                run: () => void pauseSession(s.sessionId),
+              },
+            ]
+          : [];
       return verbs
         .filter((verb) => !CONFIRMS.has(verb) || s.projectId !== null)
         .map((verb): Command => ({
@@ -37,5 +52,6 @@ export const sessionCommands: CommandSource = ({ state, projectId }) =>
             navigate(projectPath(s.projectId!, 'sessions'));
             useSessionConfirm.getState().ask(s.sessionId, verb);
           },
-        }));
+        }))
+        .concat(pause);
     });

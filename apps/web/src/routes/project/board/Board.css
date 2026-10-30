@@ -263,3 +263,32 @@ a.board-card-body:focus-visible {
 .board-card[data-tone='paused'] .board-card-note {
   color: var(--alarm);
 }
+
+/* Controls under a card, outside its link (#151, #153). */
+.board-card-actions {
+  display: flex;
+  justify-content: flex-end;
+  padding: 2px 6px 4px;
+  font-size: var(--fs-label);
+}
+
+/*
+ * Paused by Chris (#153): a card with a double edge in ice, still and cold. It isn't waiting for
+ * a slot (dashed amber) or held up by a failure (alarm); it's resting until it's asked back.
+ */
+.board-card[data-tone='asleep'] .board-card-body {
+  color: var(--text-soft);
+  background: rgb(207 246 255 / 0.03);
+  box-shadow: inset 0 0 0 1px rgb(207 246 255 / 0.12);
+  border-left: 4px double var(--ice);
+}
+.board-card[data-tone='asleep'] .board-n,
+.board-card[data-tone='asleep'] .board-card-note {
+  color: var(--ice);
+}
+.board-asleep-error {
+  color: var(--alarm);
+}
+.board-asleep-claim {
+  color: var(--ice);
+}

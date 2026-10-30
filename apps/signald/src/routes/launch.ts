@@ -1,6 +1,7 @@
 import {
   isRunLive,
   type AgentBudget,
+  type ResumeWhen,
   type EpicRunAnswer,
   type LaunchAnswer,
   type LaunchTargetInfo,
@@ -42,6 +43,13 @@ import type { RouteDeps, RouteModule } from './index.js';
  *                              an epic with no sub-issues read, a cycle, or one already running.
  *   POST /api/launch/epic/cancel  `{ projectId, epic }` → `{ runs }`: its blocked and queued
  *                              runs end `stopped`; sessions already started carry on.
+ *   POST /api/sessions/:sessionId/pause  `{ now? }` → `{ run, pausing }` (#153): beside the
+ *                              session verbs, but here, since a pause frees a slot the drain
+ *                              fills. Idle or waiting: paused at once. Busy: `pausing` until its
+ *                              next idle or waiting, unless `now`. 409 for one already paused.
+ *   POST /api/launch/paused/:id/resume   `{ when: 'now' | 'next' | 'last' }` → `{ run }`: `now`
+ *                              resumes it at once, past the budget; the others queue it. On a
+ *                              `pausing` run it calls the pause off.
  *
  * Both need the token (POSTs always do; the GET names this machine's SSH host).
  */
@@ -92,6 +100,8 @@ export const launchRoutesWith =
         draining = false;
         try {
           for (const run of ended.splice(0)) launch.pauseBehind(run);
+          // A pause waiting for a safe moment (#153) is made before the drain counts the slots.
+          launch.settle();
           if (ready && epicsDue) {
             epicsDue = false;
             launch.release(closed.splice(0));
@@ -127,7 +137,7 @@ export const launchRoutesWith =
         (event.kind === 'run.updated' &&
           event.run.kind === 'agent' &&
           runsHere(event.run.target) &&
-          !isRunLive(event.run))
+          (!isRunLive(event.run) || event.run.status === 'paused'))
       )
         drainSoon();
     });
@@ -178,6 +188,28 @@ export const launchRoutesWith =
       const done = launch.reorder(c.req.param('id'), to);
       if (!done.ok) return c.json({ error: done.error }, done.status);
       return c.json({ run: done.run, position: done.position });
+    });
+
+    // #153: pause a session to free its slot, and bring it back.
+    api.post('/sessions/:sessionId/pause', async (c) => {
+      const input = (await c.req.json().catch(() => null)) as { now?: unknown } | null;
+      const done = await launch.pause(c.req.param('sessionId'), input?.now === true);
+      if (!done.ok) return c.json({ error: done.error }, done.status);
+      drainSoon();
+      return c.json({ run: done.run, pausing: done.pausing });
+    });
+
+    api.post('/launch/paused/:id/resume', async (c) => {
+      const input = (await c.req.json().catch(() => null)) as { when?: unknown } | null;
+      const when = input?.when ?? 'last';
+      if (when !== 'now' && when !== 'next' && when !== 'last')
+        return c.json({ error: "when: 'now', 'next' or 'last'" }, 400);
+      const done = await launch.resume(c.req.param('id'), when as ResumeWhen);
+      if (!done.ok) return c.json({ error: done.error }, done.status);
+      drainSoon();
+      if (done.started && !done.started.ok)
+        return c.json({ error: done.started.error, run: done.run }, 502);
+      return c.json({ run: done.run });
     });
 
     // #165: run an epic, and take a whole epic run back.

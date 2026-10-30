@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
 import { Link } from 'react-router';
-import { issueKey, queuedText } from '@signal/shared';
+import { issueKey, pausedOf, pausedRuns, queuedText } from '@signal/shared';
 import { useSlots } from '../../../actions/launch/budget';
+import { PausedActions } from '../../../actions/launch/PausedActions';
+import { QueueMoves } from '../../../actions/launch/QueueMoves';
 import { heldText, waitingText } from '../../field/epicRuns';
 import { useSignal } from '../../../store/signal';
 import { Pane } from '../../../ui/Pane';
@@ -14,11 +16,21 @@ import { board, type WorkingCard } from './lanes';
 import './Board.css';
 
 /**
- * `queued`: a launch waiting for a slot (#133), at the foot of Working. Under it, `blocked`: an
- * epic run waiting on a merge, and `paused`: one held behind a failure (#167).
+ * `queued`: a launch waiting for a slot (#133), at the foot of Working. Under it, `asleep`: a
+ * session Chris paused to free its slot (#153), then `blocked`: an epic run waiting on a merge,
+ * and `paused`: one held behind a failure (#167).
  */
 type Tone =
-  'live' | 'idle' | 'signal' | 'review' | 'landed' | 'attention' | 'queued' | 'blocked' | 'paused';
+  | 'live'
+  | 'idle'
+  | 'signal'
+  | 'review'
+  | 'landed'
+  | 'attention'
+  | 'queued'
+  | 'asleep'
+  | 'blocked'
+  | 'paused';
 
 /**
  * The Board tab (#14): six lanes side by side, Working · Idle · Claimed · Review · Landed
@@ -39,6 +51,11 @@ export function Board({ projectId }: { projectId: string }) {
   // #133: this project's launches waiting for a slot, each with its place in the whole queue.
   const slots = useSlots();
   const queued = slots.queue.filter((q) => q.run.projectId === projectId);
+  // #153: this project's paused sessions, longest paused first. They hold no slot.
+  const asleep = useMemo(
+    () => pausedRuns(Object.values(state.runs)).filter((r) => r.projectId === projectId),
+    [state.runs, projectId],
+  );
   const issueTitle = (n: number) => state.issues[issueKey(projectId, n)]?.title;
 
   const focus = (n: number) => projectPath(projectId, 'board', { issue: n });
@@ -87,6 +104,7 @@ export function Board({ projectId }: { projectId: string }) {
         meta={[
           waiting ? `${waiting} waiting on you` : 'sessions in flight',
           queued.length > 0 && `${queued.length} queued`,
+          asleep.length > 0 && `${asleep.length} paused by you`,
           held > 0 && `${held} waiting on a merge`,
           paused > 0 && `${paused} paused`,
         ]
@@ -104,12 +122,41 @@ export function Board({ projectId }: { projectId: string }) {
             title={(run.issueN != null && issueTitle(run.issueN)) || place.name}
             note={
               <>
-                ⧗ {queuedText(position, slots.queue.length)} · waiting for a slot
+                {place.resume ? '↻' : '⧗'} {queuedText(position, slots.queue.length)} ·{' '}
+                {place.resume ? 'resumes when a slot frees' : 'waiting for a slot'}
                 {slots.budget !== null && ` · ${slots.used} / ${slots.budget} slots`}
               </>
             }
+            actions={
+              <QueueMoves
+                runId={run.id}
+                name={place.name}
+                position={position}
+                of={slots.queue.length}
+              />
+            }
           />
         ))}
+        {asleep.map((run) => {
+          const pause = pausedOf(run)!;
+          return (
+            <Card
+              key={run.id}
+              tone="asleep"
+              n={run.issueN}
+              to={run.issueN != null ? focus(run.issueN) : undefined}
+              title={(run.issueN != null && issueTitle(run.issueN)) || pause.name}
+              note={
+                <>
+                  ‖ paused {ago(now - Date.parse(pause.at))} · holds no slot
+                  {pause.error && <span className="board-asleep-error"> · {pause.error}</span>}
+                </>
+              }
+              hint={`Stopped between turns; its conversation and worktree are kept${pause.worktree ? ` (${pause.worktree})` : ''}`}
+              actions={<PausedActions runId={run.id} name={pause.name} />}
+            />
+          );
+        })}
         {lanes.blocked.map((b) => (
           <Card
             key={b.key}
@@ -167,6 +214,9 @@ export function Board({ projectId }: { projectId: string }) {
                   </span>
                 )}
                 {issue.state === 'closed' && ' · closed'}
+                {asleep.some((r) => r.issueN === issue.n) && (
+                  <span className="board-asleep-claim"> · ‖ paused here, claim kept</span>
+                )}
                 {closeout && <CloseOut />}
               </>
             }
@@ -405,6 +455,7 @@ function Card({
   facts,
   hint,
   flagged,
+  actions,
 }: {
   tone: Tone;
   /** A Review card's state, which colours its edge. */
@@ -417,6 +468,8 @@ function Card({
   facts?: ReactNode;
   hint?: string;
   flagged?: boolean;
+  /** Controls beside the card, outside its link: a queued run's moves, a paused one's resume. */
+  actions?: ReactNode;
 }) {
   const body = (
     <>
@@ -443,6 +496,7 @@ function Card({
       ) : (
         <span className="board-card-body">{body}</span>
       )}
+      {actions && <span className="board-card-actions">{actions}</span>}
     </li>
   );
 }
