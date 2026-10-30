@@ -26,6 +26,13 @@
 #                                             pushes to it and releases; pr mode
 #                                             pushes the branch and opens a PR
 #   scripts/issue.sh mine <n> [--offline]     exit 0 if you hold n here (hooks)
+#   scripts/issue.sh reap [--dry-run]         delete every claim whose issue is
+#                                             closed, whoever holds it
+#
+# A pr-mode land leaves its claim on origin until the PR merges, and the
+# merge closes the issue, so reap is where those claims end; the SessionStart
+# hook runs it. It is the one way to delete another agent's claim: a closed
+# issue's claim guards nothing.
 #
 # --override is for a human who knows the holder is gone (a session they
 # closed, a machine that's off). Agents use it only when asked to. The reason
@@ -54,6 +61,8 @@
 #   CLAIM_AGENT_ID   name to claim under (default <host>-<time>-<random>);
 #                    when set, renew, release and land refuse a claim made
 #                    under another name
+#   CLAIM_REAP_GRACE_MINUTES  how long reap spares the claim of a just-closed
+#                    issue, in case it's reopened (default 10)
 #   CLAIM_NO_GH=1    skip GitHub calls (labels, comments, issue state, PRs); for tests
 #
 # The canonical copy is skills/setup-claims in chrischaps/Dashboard; each repo
@@ -68,6 +77,7 @@ base="" land="" verify="" accept_issue_branch=""
 
 REMOTE=${CLAIM_REMOTE:-origin}
 TTL_HOURS=${CLAIM_TTL_HOURS:-24}
+REAP_GRACE=${CLAIM_REAP_GRACE_MINUTES:-10}
 LAND_MODE=${CLAIM_LAND:-${land:-push}}
 DEFAULT_VERIFY=${CLAIM_VERIFY:-${verify:-}}
 ISSUE_BRANCH_CLAIMS=${accept_issue_branch:-}
@@ -75,7 +85,7 @@ LABEL=claimed
 
 die() { echo "issue.sh: $*" >&2; exit 1; }
 
-usage() { sed -n '12,28p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+usage() { sed -n '12,30p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
 
 gh_on() { [ "${CLAIM_NO_GH:-}" != 1 ]; }
 
@@ -120,6 +130,47 @@ remote_claim() {
   git fetch -q "$REMOTE" "$ref" 2>/dev/null || true
   echo "$sha $(git log -1 --format=%ct "$sha")"
 }
+
+# Every claim on origin, one "<n> <sha>" line each, in issue order.
+remote_claims() {
+  git ls-remote "$REMOTE" 'refs/heads/claim/issue-*' \
+    | awk '{ n = $2; sub(/.*\/issue-/, "", n) } n ~ /^[0-9]+$/ { print n, $1 }' | sort -n
+}
+
+# Fetches the claim commits, so their messages and times can be read: in one
+# fetch, or one at a time if a claim went away since it was listed.
+fetch_claims() { # <n>...
+  local n refs=()
+  for n in "$@"; do refs+=("$(ref_of "$n")"); done
+  [ ${#refs[@]} -gt 0 ] || return 0
+  git fetch -q "$REMOTE" "${refs[@]}" 2>/dev/null && return 0
+  for n in "$@"; do git fetch -q "$REMOTE" "$(ref_of "$n")" 2>/dev/null || true; done
+}
+
+# "<n> <STATE> <minutes since it closed, or ->" for each issue GitHub knows,
+# in one GraphQL call. A number with no issue fails the whole batch, so then
+# it asks one issue at a time.
+JQ_STATE='"\(.number) \(.state) \(if .closedAt then ((now - (.closedAt | fromdateiso8601)) / 60 | floor) else "-" end)"'
+issue_states() { # <n>...
+  local n q="" out
+  [ $# -gt 0 ] || return 0
+  for n in "$@"; do
+    q+=" i$n: issueOrPullRequest(number: $n) { ...on Issue { number state closedAt } ...on PullRequest { number state closedAt } }"
+  done
+  if out=$(gh api graphql -F owner='{owner}' -F repo='{repo}' \
+      -f query="query(\$owner: String!, \$repo: String!) { repository(owner: \$owner, name: \$repo) {$q } }" \
+      -q ".data.repository[] | select(. != null) | $JQ_STATE" 2>/dev/null); then
+    echo "$out"
+    return 0
+  fi
+  for n in "$@"; do gh issue view "$n" --json number,state,closedAt -q "$JQ_STATE" 2>/dev/null || true; done
+}
+
+# The "<STATE> <minutes>" of n in issue_states' output (or the sha of n in
+# remote_claims'), or nothing.
+state_of() { awk -v n="$1" '$1 == n { $1 = ""; print substr($0, 2) }' <<<"$2"; }
+
+is_closed() { [ "$1" = CLOSED ] || [ "$1" = MERGED ]; }
 
 # The sha of origin's issue-<n> branch, when such branches count as claims.
 issue_branch_claim() {
@@ -205,14 +256,21 @@ cmd_mine() {
 }
 
 cmd_list() {
-  local found=0 ref sha n
-  while read -r sha ref; do
-    [ -n "$sha" ] || continue
+  local found=0 ref sha n claims states="" state mins note closed=()
+  claims=$(remote_claims)
+  if [ -n "$claims" ]; then
     found=1
-    n=${ref##*/issue-}
-    git fetch -q "$REMOTE" "$ref" 2>/dev/null || true
-    printf '#%-5s %-40s %s ago\n' "$n" "$(agent_of "$sha")" "$(age_text "$(git log -1 --format=%ct "$sha")")"
-  done < <(git ls-remote "$REMOTE" 'refs/heads/claim/issue-*')
+    # shellcheck disable=SC2046
+    fetch_claims $(cut -d' ' -f1 <<<"$claims")
+    # shellcheck disable=SC2046
+    ! gh_on || states=$(issue_states $(cut -d' ' -f1 <<<"$claims"))
+    while read -r n sha; do
+      note=""
+      read -r state mins <<<"$(state_of "$n" "$states")"
+      if is_closed "${state:-}"; then note="  issue closed"; closed+=("#$n"); fi
+      printf '#%-5s %-40s %s ago%s\n' "$n" "$(agent_of "$sha")" "$(age_text "$(git log -1 --format=%ct "$sha")")" "$note"
+    done <<<"$claims"
+  fi
   if [ "$ISSUE_BRANCH_CLAIMS" = 1 ]; then
     while read -r sha ref; do
       [ -n "$sha" ] || continue
@@ -221,6 +279,8 @@ cmd_list() {
     done < <(git ls-remote "$REMOTE" 'refs/heads/issue-*')
   fi
   [ "$found" = 1 ] || echo "no claims"
+  [ ${#closed[@]} -eq 0 ] \
+    || echo "${#closed[@]} of these are on closed issues (${closed[*]}); scripts/issue.sh reap releases them"
 }
 
 held() { # <n> <holder> <claim time or empty> <worktree>
@@ -271,7 +331,12 @@ cmd_claim() {
       || die "branch issue-$n already exists here. If it's stale, push or drop its work, delete it, and claim again"
   fi
   if [ -n "$here" ] && [ -f "$(record_of "$n")" ]; then
-    die "this checkout already has a record for #$n ($(record_of "$n")): another session's claim, or a stale one"
+    # A record is written after its claim's push, so if origin has no claim
+    # now, the record outlived one released or reaped elsewhere: drop it.
+    [ -z "$steal" ] && [ -z "$(git ls-remote "$REMOTE" "$ref")" ] \
+      || die "this checkout already has a record for #$n ($(record_of "$n")): another session's claim, or a stale one"
+    echo "dropped this checkout's record of #$n: its claim is gone from $REMOTE"
+    rm -f "$(record_of "$n")"
   fi
 
   agent=${CLAIM_AGENT_ID:-$(hostname)-$(now)-$RANDOM}
@@ -353,6 +418,73 @@ cmd_release() {
   echo "released #$n"
 }
 
+# reap [--dry-run]: delete the claims whose issue is closed, whoever holds
+# them, drop the claimed label, and drop this checkout's records of claims
+# that are gone from origin. Each delete is leased on the sha just listed, so
+# a claim renewed or stolen meanwhile stays. A claim on an open issue, or on
+# a number GitHub doesn't answer for, is never touched.
+cmd_reap() {
+  local dry="" claims states n sha state mins specs=() leases=() reaped=() kept=() flag spec _rest recs=() rec
+  case ${1:-} in --dry-run) dry=1 ;; "") ;; *) die "reap: unknown option $1" ;; esac
+  gh_on || die "reap reads issue states from GitHub, so it can't run with CLAIM_NO_GH=1"
+  claims=$(remote_claims)
+  if [ -n "$claims" ]; then
+    # shellcheck disable=SC2046
+    fetch_claims $(cut -d' ' -f1 <<<"$claims")
+    # shellcheck disable=SC2046
+    states=$(issue_states $(cut -d' ' -f1 <<<"$claims"))
+    while read -r n sha; do
+      read -r state mins <<<"$(state_of "$n" "$states")"
+      is_closed "${state:-}" || continue
+      case $mins in ''|*[!0-9]*) continue ;; esac
+      if [ "$mins" -lt "$REAP_GRACE" ]; then
+        echo "kept #$n: closed ${mins}m ago, under the ${REAP_GRACE}m grace in case it's reopened"
+        continue
+      fi
+      if [ -n "$dry" ]; then
+        echo "would reap #$n: $(agent_of "$sha")'s claim, issue closed $(age_text $(( $(now) - mins * 60 ))) ago"
+      else
+        specs+=(":$(ref_of "$n")")
+        leases+=("--force-with-lease=$(ref_of "$n"):$sha")
+      fi
+    done <<<"$claims"
+  fi
+  if [ ${#specs[@]} -gt 0 ]; then
+    # One push for every delete; --porcelain says which of them went through.
+    while IFS=$'\t' read -r flag spec _rest; do
+      case $flag in
+        -) reaped+=("${spec##*/issue-}") ;;
+        '!') kept+=("${spec##*/issue-}") ;;
+      esac
+    done < <(git push --porcelain "${leases[@]}" "$REMOTE" "${specs[@]}" 2>/dev/null || true)
+    [ ${#kept[@]} -eq 0 ] || echo "kept $(printf '#%s ' "${kept[@]}")(changed since listed: renewed or stolen)"
+    if [ ${#reaped[@]} -gt 0 ]; then
+      gh issue edit "${reaped[@]}" --remove-label "$LABEL" >/dev/null 2>&1 || true
+      for n in "${reaped[@]}"; do rm -f "$(record_of "$n")"; done
+      echo "reaped ${#reaped[@]} claim(s) on closed issues: $(printf '#%s ' "${reaped[@]}")"
+    fi
+  fi
+  # A record outliving its claim is inert (every use checks origin too), but
+  # it blocks claim --here and clutters the session start. Records are listed
+  # before origin is, and each is written after its claim's push, so a claim
+  # made meanwhile is never taken for a gone one.
+  for rec in "$(record_dir)"/issue-*; do
+    [ -f "$rec" ] || continue
+    recs+=("${rec##*/issue-}")
+  done
+  [ ${#recs[@]} -gt 0 ] || return 0
+  claims=$(remote_claims)
+  for n in "${recs[@]}"; do
+    [ -z "$(state_of "$n" "$claims")" ] || continue
+    if [ -n "$dry" ]; then
+      echo "would drop this checkout's record of #$n: its claim is gone from $REMOTE"
+    else
+      rm -f "$(record_of "$n")"
+      echo "dropped this checkout's record of #$n: its claim is gone from $REMOTE"
+    fi
+  done
+}
+
 run_verify() { echo "verifying: $1"; bash -c "$1" || die "verify failed; fix it, commit, land again"; }
 
 cmd_land() {
@@ -367,8 +499,9 @@ cmd_land() {
     || echo "issue.sh: warning: no commit says 'Closes #$n'" >&2
 
   if [ "$LAND_MODE" = pr ]; then
-    # The branch goes up for review; the claim stays until the PR merges
-    # (release it then), so nobody else picks the issue up meanwhile.
+    # The branch goes up for review; the claim stays until the PR merges and
+    # closes the issue (reap clears it then), so nobody else picks the issue
+    # up meanwhile.
     branch=$(git branch --show-current)
     [ -n "$branch" ] && [ "$branch" != "$b" ] || die "land in pr mode needs a work branch, not $b"
     [ -z "$verify" ] || run_verify "$verify"
@@ -383,7 +516,7 @@ cmd_land() {
     else
       echo "pushed $branch"
     fi
-    echo "the claim on #$n stays until the PR merges; then run: scripts/issue.sh release $n"
+    echo "the claim on #$n stays until the PR merges and closes the issue; the next session start (or scripts/issue.sh reap) clears it then"
     return 0
   fi
 
@@ -434,5 +567,6 @@ case ${1:-} in
   release) shift; cmd_release "$@" ;;
   land) shift; cmd_land "$@" ;;
   mine) shift; cmd_mine "$@" ;;
+  reap) shift; cmd_reap "$@" ;;
   *) usage ;;
 esac

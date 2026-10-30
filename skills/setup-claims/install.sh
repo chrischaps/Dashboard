@@ -103,7 +103,7 @@ node -e "$js" || die "couldn't update .claude/settings.json (needs node)"
 if [ "$land" = push ]; then
   land_text="verify, catch up with $base, fast-forward push to it, release the claim"
 else
-  land_text="verify, push the branch and open a PR to $base; release <n> once it merges"
+  land_text="verify, push the branch and open a PR to $base; the claim is reaped once the PR merges and closes the issue"
 fi
 extra=""
 if [ "$accept_issue_branch" = 1 ]; then
