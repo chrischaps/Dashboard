@@ -53,7 +53,7 @@ export function usageCollector(options: UsageOptions = {}): Collector {
           health.fail({
             code: 'no-reading',
             message: 'no usage reading yet',
-            hint: 'Add scripts/usage-hook.sh to the Claude Code status line; a reading lands after the next reply.',
+            hint: 'Wire the status line from the usage meter on the Field (it calls ~/.signal/usage-hook.sh); a reading lands after the next reply.',
           });
           return;
         }
@@ -105,7 +105,7 @@ export function newestReading(
   log: (message: string) => void = () => {},
 ): UsageReading | null {
   if (!existsSync(dir)) {
-    log(`no ${dir} yet: add scripts/usage-hook.sh to the status line`);
+    log(`no ${dir} yet: wire usage-hook.sh into the status line from the Field's usage meter`);
     return null;
   }
   let best: UsageReading | null = null;

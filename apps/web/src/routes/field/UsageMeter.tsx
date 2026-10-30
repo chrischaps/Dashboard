@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { usageSparkline, usageTone, USAGE_HISTORY_HOURS } from '@signal/shared';
 import { useSignal } from '../../store/signal';
 import { meter } from './usage';
+import { UsageSetup } from './UsageSetup';
 import './usage.css';
 
 /**
@@ -29,15 +30,8 @@ export function UsageMeter({ now }: { now: number }) {
     };
   }, [open]);
 
-  if (m.state === 'none')
-    return (
-      <div className="usage" data-state="none" role="status">
-        <span className="usage-label">usage</span>
-        <span className="usage-note">
-          no reading yet · add <code>scripts/usage-hook.sh</code> to the status line
-        </span>
-      </div>
-    );
+  // #158: no reading yet, and the one click that wires the hook into the status line.
+  if (m.state === 'none') return <UsageSetup />;
 
   const summary = m.bars
     .map((b) => `${b.label} ${b.pct === null ? b.note : `${Math.round(b.pct)}%, ${b.note}`}`)

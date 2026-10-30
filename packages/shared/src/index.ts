@@ -50,6 +50,8 @@ export * from './presentations.ts';
 export * from './pulls.ts';
 // Claude usage (#88): the session and weekly limits, from the status line.
 export * from './usage.ts';
+// #158: wiring the usage hook into Claude Code's status line from the empty meter.
+export * from './statusline.ts';
 // #126: the commit Signal is serving, and how it stands against main.
 export * from './build.ts';
 // #31: each collector's health, and how old the data on screen is.

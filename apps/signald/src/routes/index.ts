@@ -18,6 +18,8 @@ import { requestWorkRoutes, type CarriedSkillDeps } from './request-work.js';
 import { sessionRoutes } from './sessions.js';
 import { skillRunRoutes } from './skill-runs.js';
 import { skillRoutes } from './skills.js';
+import { statusLineRoutes } from './statusline.js';
+import type { StatusLineDeps } from '../statusline/wire.js';
 import { requestRoutes, type FilingDeps } from './requests.js';
 import { sweepRoutes, type SweepDeps } from './sweep.js';
 import { threadRoutes } from './threads.js';
@@ -81,6 +83,8 @@ export interface RouteDeps {
    * change shows without waiting on a file watcher. Absent in the demo and in most tests.
    */
   registry?: { reload(): void };
+  /** #158: the usage hook in Claude Code's status line, and the files that wiring touches. */
+  statusline: StatusLineDeps;
 }
 
 export type RouteModule = (api: Hono, deps: RouteDeps) => void;
@@ -123,4 +127,6 @@ export const ROUTES: RouteModule[] = [
   requestRoutes,
   /** #154: POST /api/projects/hidden, hide a project from the UI or bring it back. */
   hiddenRoutes,
+  /** #158: GET /api/statusline, POST /api/statusline/{wire,unwire}, from the empty usage meter. */
+  statusLineRoutes,
 ];

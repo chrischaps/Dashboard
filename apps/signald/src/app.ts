@@ -18,6 +18,7 @@ import { ROUTES, type RouteDeps } from './routes/index.js';
 import type { CarriedSkillDeps } from './routes/request-work.js';
 import type { SweepDeps } from './routes/sweep.js';
 import { run } from './run.js';
+import { statusLineDefaults, type StatusLineDeps } from './statusline/wire.js';
 import { Uploads } from './uploads/uploads.js';
 import { vaultQuery, type VaultQuery } from './vault/query.js';
 import { guardHostAndOrigin, requireToken, requireTokenToAct, withoutToken } from './security.js';
@@ -69,6 +70,8 @@ export interface Services {
   ready?: Promise<void>;
   /** #154: the registry collector, re-read after a route writes the config; main.ts passes it. */
   registry?: RouteDeps['registry'];
+  /** #158: the settings file, the hook and the checks the wiring uses. Tests pass temp ones. */
+  statusline?: Partial<StatusLineDeps>;
 }
 
 export function createApp(config: Config, services: Services = {}): Hono {
@@ -125,6 +128,12 @@ export function createApp(config: Config, services: Services = {}): Hono {
     filing: services.filing,
     ready: services.ready,
     registry: services.registry,
+    statusline: {
+      ...statusLineDefaults(config.home),
+      projects: () =>
+        Object.values(store.snapshot().projects).map((p) => ({ name: p.name, path: p.path })),
+      ...services.statusline,
+    },
   };
   for (const mount of ROUTES) mount(api, deps);
   app.route('/api', api);
