@@ -34,13 +34,13 @@ The build signs the exe, the installer and the uninstaller with `apps/desktop/sc
 
 ### Claude usage on the Field
 
-The usage meter (#88) reads the `rate_limits` block Claude Code passes to its status line. On each machine, add one line to your status line script, after it reads its input:
+The usage meter (#88) reads the `rate_limits` block Claude Code passes to its status line, through `scripts/usage-hook.sh`. signald keeps a copy of the hook at `~/.signal/usage-hook.sh`, refreshed on each start. On each machine, click **wire the status line** on the Field's empty meter (#158). It backs up `~/.claude/settings.json` to `~/.signal/backups/`, then sets `statusLine` to call the hook, wrapping any status line you have whole, so it runs and prints as before:
 
-```bash
-printf '%s' "$input" | bash ~/dev/Dashboard/scripts/usage-hook.sh
+```json
+"statusLine": { "type": "command", "command": "bash ~/.signal/usage-hook.sh bash -c '<your command, each ' written as '\\''>'" }
 ```
 
-Or, with no status line script of your own, wrap one: `"command": "bash ~/dev/Dashboard/scripts/usage-hook.sh bash ~/.claude/statusline-command.sh"`. The hook writes `~/.signal/usage/<host>.json`. Set `SIGNAL_USAGE_DIR` to a synced folder, for both the hook and signald, to see the newest reading from any machine.
+A second click changes nothing, and **undo** puts back only `statusLine`. Where Signal won't write the file (it isn't plain JSON, the status line isn't a command, or Windows has no Git Bash), the meter says why and gives the line to paste. A reading lands after the next reply, for Pro and Max accounts. By hand instead, add one line to your own status line script, after it reads its input: `printf '%s' "$input" | bash ~/.signal/usage-hook.sh`. The hook writes `~/.signal/usage/<host>.json`. Set `SIGNAL_USAGE_DIR` to a synced folder, for both the hook and signald, to see the newest reading from any machine.
 
 ## Layout
 

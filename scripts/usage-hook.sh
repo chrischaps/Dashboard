@@ -4,12 +4,14 @@
 # where signald's usage collector reads it: $SIGNAL_USAGE_DIR/<host>.json, ~/.signal/usage by
 # default. Point every machine at one synced folder to see the newest reading from any of them.
 #
-# Use it either way:
-#   1. Inside your own status line script, before it prints:
-#        printf '%s' "$input" | bash ~/dev/Dashboard/scripts/usage-hook.sh
-#   2. As a wrapper, in ~/.claude/settings.json ("statusLine": {"type": "command", ...}):
-#        bash ~/dev/Dashboard/scripts/usage-hook.sh bash ~/.claude/statusline-command.sh
-#      It saves the input, then runs the rest of the line with the same input on stdin.
+# The easy way is "wire the status line" on the Field's empty usage meter (#158). signald keeps
+# a copy of this script at ~/.signal/usage-hook.sh and wraps your status line command whole:
+#   bash ~/.signal/usage-hook.sh bash -c '<your command, each ' in it written as '\''>'
+# It saves the input, then runs the rest of the line with the same input on stdin and exits
+# with its status, so the line prints (or blanks on a failure) exactly as it did before.
+#
+# Or by hand, inside your own status line script, before it prints:
+#   printf '%s' "$input" | bash ~/.signal/usage-hook.sh
 #
 # Needs no jq: it writes the input as it came, and only when it carries rate_limits, so a
 # session that hasn't had a reply yet never overwrites a good reading.
@@ -25,6 +27,8 @@ case $input in
     ;;
 esac
 if [ $# -gt 0 ]; then
+  # The line's own status: Claude Code blanks a status line whose command fails (#157, try 10).
   printf '%s' "$input" | "$@"
+  exit $?
 fi
 exit 0

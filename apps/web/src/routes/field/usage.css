@@ -92,6 +92,93 @@
   color: var(--ice);
 }
 
+/* --- Empty: the hook isn't in the status line yet, or no reply has come since (#158) ------- */
+
+.usage-act {
+  padding: 2px 9px;
+  border: 1px solid var(--edge-faint);
+  background: transparent;
+  color: var(--text-soft);
+  font: inherit;
+  cursor: pointer;
+}
+.usage-act[data-primary='true'] {
+  border-color: var(--edge);
+  color: var(--signal);
+}
+.usage-act:hover:not(:disabled),
+.usage-act[aria-expanded='true'] {
+  border-color: var(--edge-lit);
+  color: var(--text);
+}
+.usage-act:focus-visible {
+  outline: 1px solid var(--edge-lit);
+  outline-offset: 2px;
+}
+.usage-act:disabled {
+  cursor: progress;
+  opacity: 0.6;
+}
+
+/* Wired, and waiting on a reply: the word glows once, softly, like a trace finding its line. */
+.usage-wired {
+  color: var(--signal);
+  text-shadow: 0 0 8px var(--signal);
+  animation: usage-wired-in var(--t-settle) var(--ease) both;
+}
+@keyframes usage-wired-in {
+  from {
+    text-shadow: 0 0 0 transparent;
+    opacity: 0.4;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .usage-wired {
+    animation: none;
+  }
+}
+.usage-hook {
+  margin-left: 8px;
+  font-size: var(--fs-label);
+  color: var(--ice);
+  opacity: 0.8;
+}
+.usage-said {
+  font-size: var(--fs-label);
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.usage-more {
+  display: grid;
+  gap: 8px;
+  padding-bottom: 14px;
+  color: var(--text-soft);
+}
+.usage-more p,
+.usage-more ul {
+  margin: 0;
+}
+.usage-more ul {
+  padding-left: 16px;
+}
+.usage-more code {
+  color: var(--ice);
+  overflow-wrap: anywhere;
+}
+.usage-paste {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.usage-paste code {
+  flex: 1;
+  padding: 6px 8px;
+  border: 1px solid var(--edge-faint);
+  background: var(--glass-tint);
+  font-size: var(--fs-label);
+}
+
 .usage-source {
   font-size: var(--fs-label);
   color: var(--muted);

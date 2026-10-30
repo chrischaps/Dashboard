@@ -22,9 +22,19 @@ import { namedByRuns, Uploads } from './uploads/uploads.js';
 import { VaultIndex } from './vault/index.js';
 import { vaultQuery } from './vault/query.js';
 import { Store } from './store/store.js';
+import { installHook } from './statusline/wire.js';
 import { launchUrl } from './security.js';
 
 const config = loadConfig();
+// #158: the status line calls Signal's own copy of the usage hook, so it never names a
+// checkout. Copied on each start, the copy keeps up with this one.
+if (!config.fake) {
+  try {
+    installHook(config.home);
+  } catch (e) {
+    console.log(`usage: couldn't copy the usage hook: ${(e as Error).message}`);
+  }
+}
 const opening = performance.now();
 const store = Store.open({ path: config.dbPath });
 const openMs = performance.now() - opening;
