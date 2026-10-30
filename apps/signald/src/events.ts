@@ -48,6 +48,7 @@ export function eventsRoute(store: Store, options: EventsOptions = {}): Hono {
             at: new Date().toISOString(),
             cursor,
             sources: store.sourceHealth(),
+            github: store.githubQuota(),
           } satisfies Heartbeat,
           undefined,
           retryMs,
@@ -71,6 +72,7 @@ export function eventsRoute(store: Store, options: EventsOptions = {}): Hono {
             at: new Date().toISOString(),
             cursor,
             sources: store.sourceHealth(),
+            github: store.githubQuota(),
           } satisfies Heartbeat),
         heartbeatMs,
       );

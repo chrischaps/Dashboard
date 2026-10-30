@@ -54,6 +54,8 @@ export * from './usage.ts';
 export * from './build.ts';
 // #31: each collector's health, and how old the data on screen is.
 export * from './sources.ts';
+// #181: GitHub's hourly budget, and how much of it is Signal's.
+export * from './quota.ts';
 // Approve & merge (#80) and the PR actions #81 reuses: merge, update, ready, close, comment.
 export * from './pr-actions.ts';
 // Request changes (#81): line comments as one review, handed back to the agent.

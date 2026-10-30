@@ -95,7 +95,7 @@ describe('GET /events', () => {
     expect(patch).toMatchObject({ event: 'patch', id: '2' });
     expect((JSON.parse(patch!.data!) as Patch).event.kind).toBe('issue.updated');
     const beat = frames.find((f) => f.event === 'heartbeat')!;
-    expect(JSON.parse(beat.data!)).toMatchObject({ cursor: 2 });
+    expect(JSON.parse(beat.data!)).toMatchObject({ cursor: 2, github: null }); // #181: the quota rides along
     expect(beat.id).toBeUndefined();
   });
 

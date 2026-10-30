@@ -13,6 +13,7 @@ import type { Run, Skill } from './actions.ts';
 import type { Usage, UsageReading } from './usage.ts';
 import type { ServedBuild } from './build.ts';
 import type { SourceHealth, Sources } from './sources.ts';
+import type { GithubQuota } from './quota.ts';
 
 /**
  * Everything a collector can tell the store (DESIGN.md §10). Each one is applied to SQLite,
@@ -58,6 +59,9 @@ export type SignalEvent =
   | { kind: 'usage.reading'; reading: UsageReading }
   // #126: the commit this signald runs, read at start and again against `origin/main` (not stored).
   | { kind: 'build.checked'; build: ServedBuild }
+  // #181: GitHub's hourly budget began a new window, paused Signal or changed tone (not in the
+  // Stream). The readings in between ride the heartbeat.
+  | { kind: 'github.quota'; quota: GithubQuota }
   // #31: a collector started or stopped failing (not stored; the clock rides the heartbeat).
   | { kind: 'source.health'; health: SourceHealth };
 
@@ -91,6 +95,8 @@ export interface Snapshot {
   usage: Usage;
   /** The commit this signald runs and how it stands against main (#126); null until read. */
   build: ServedBuild | null;
+  /** GitHub's hourly budget and Signal's share of it (#181); null until the first read. */
+  github: GithubQuota | null;
   /** How each collector last fared, and when it last read (#31). */
   sources: Sources;
   /** The most recent Stream rows, newest first. */
@@ -105,6 +111,8 @@ export interface Heartbeat {
   cursor: number;
   /** Every source's health (#31), so how old the data is stays current between events. */
   sources?: Sources;
+  /** The latest GitHub quota reading (#181), so the meter keeps up between events. */
+  github?: GithubQuota | null;
 }
 
 /** How many Stream rows a snapshot carries and the UI keeps. */

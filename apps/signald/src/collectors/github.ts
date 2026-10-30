@@ -1,5 +1,6 @@
 import type {
   CiRun,
+  GithubQuota,
   Issue,
   Project,
   PullRequest,
@@ -23,6 +24,7 @@ import {
   type IssuePage,
   type RepoData,
 } from './github/query.js';
+import { quotaTracker } from './github/quota.js';
 import { parseGhOutput, rateLimitWait, type GhResponse } from './github/response.js';
 import { ghProblem } from './problems.js';
 import type { SourceProblem } from '@signal/shared';
@@ -45,6 +47,8 @@ export interface GithubOptions {
   concurrency?: number;
   /** The longest the loop sleeps, so a project the registry adds is picked up soon. */
   wakeMs?: number;
+  /** How often the budget is read with `gh api rate_limit` (#181), which costs nothing. */
+  quotaMs?: number;
   log?: (message: string) => void;
 }
 
@@ -83,9 +87,13 @@ export function githubCollector(options: GithubOptions = {}): Collector {
         })();
       };
       loop();
+      // #181: the budget is read on its own clock, so the meter stays current while polling waits.
+      void poller.readQuota();
+      const quota = setInterval(() => void poller.readQuota(), options.quotaMs ?? 60_000);
       return async () => {
         stopped = true;
         clearTimeout(timer);
+        clearInterval(quota);
         await running;
       };
     },
@@ -97,6 +105,8 @@ export interface GithubPoller {
   tick(): Promise<number>;
   /** When polling resumes after GitHub asked us to wait, or 0. */
   pausedUntil(): number;
+  /** Reads the budget with `gh api rate_limit` (free) and hands it to the meter (#181). */
+  readQuota(): Promise<void>;
   /** Each repo's schedule, for tests and the manual script. */
   schedule(): ReadonlyMap<string, Readonly<RepoState>>;
 }
@@ -118,6 +128,13 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
   const health = ctx.health('github', quietMs);
   let pausedUntil = 0;
   let firstRound = true;
+  // #181: the budget as Signal's own queries and the free read see it, and Signal's share.
+  const quota = quotaTracker({ reserve, now });
+  const shareQuota = () => {
+    const reading = quota.reading(now(), pausedUntil);
+    if (reading) ctx.quota(reading);
+  };
+  let quotaFailing = false;
 
   /** Records a wait GitHub asked for. Returns true if polling should stop now. */
   const honour = (res: GhResponse, stderr: string): boolean => {
@@ -134,6 +151,7 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
   const query = async (args: string[]) => {
     const result = await gh(['api', 'graphql', '-i', ...args]);
     const res = parseGhOutput(result.stdout);
+    quota.observe(res);
     return { result, res, limited: honour(res, result.stderr) };
   };
 
@@ -251,12 +269,13 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
           ...(await Promise.all(due.slice(i, i + concurrency).map(([id, s]) => pollRepo(id, s)))),
         );
       }
-      if (outcomes.includes('ok')) health.ok();
+      // #181: a pause says so even when a repo read before it, since nothing more is read until then.
+      if (outcomes.includes('ok') && now().getTime() >= pausedUntil) health.ok();
       else if (outcomes.includes('limited') || now().getTime() < pausedUntil)
         health.fail({
           code: 'rate-limited',
-          message: 'GitHub asked Signal to wait',
-          hint: `Reading resumes by ${new Date(pausedUntil).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} on its own; nothing to do.`,
+          message: spentMessage(quota.reading(now(), pausedUntil)),
+          hint: `Reading resumes by ${new Date(pausedUntil).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} on its own. The GitHub meter in the Field's header shows who spent the hour.`,
         });
       else {
         const failed = outcomes.filter((o): o is SourceProblem => typeof o === 'object');
@@ -274,12 +293,27 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
         log(`${repos.size} repos, ${open} open issues`);
       }
 
+      shareQuota();
       const later = now().getTime();
       if (later < pausedUntil) return pausedUntil - later;
       const soonest = Math.min(...[...repos.values()].map((s) => s.nextAt), later + wakeMs);
       return Math.max(1_000, Math.min(soonest - later, wakeMs));
     },
     pausedUntil: () => pausedUntil,
+    async readQuota() {
+      let read = false;
+      try {
+        const result = await gh(['api', 'rate_limit']);
+        read = result.exitCode === 0 && quota.observeRateLimit(result.stdout);
+      } catch {
+        // Counted as a failed read below.
+      }
+      if (read === quotaFailing) {
+        quotaFailing = !read;
+        log(read ? 'reading the quota again' : "couldn't read the quota; the meter shows the last");
+      }
+      shareQuota();
+    },
     schedule: () => repos,
   };
 }
@@ -479,6 +513,15 @@ function sameRuns(a: CiRun[], b: CiRun[]): boolean {
 }
 
 const runKey = (r: CiRun) => [r.id, r.status, r.conclusion, r.updatedAt, r.workflow, r.runNumber];
+
+/** Signal's health while it waits (#181): how much of the hour is gone, and how much was Signal's. */
+export function spentMessage(q: GithubQuota | null): string {
+  const g = q?.graphql;
+  if (!q || !g) return 'GitHub asked Signal to wait';
+  const n = (v: number) => v.toLocaleString('en-US');
+  const spent = g.used >= g.limit ? 'spent' : 'nearly spent';
+  return `GitHub's hour is ${spent}: ${n(g.used)} of ${n(g.limit)} GraphQL points used, ${n(Math.min(q.signalUsed, g.used))} of them Signal's`;
+}
 
 function problem(result: RunResult, res: GhResponse): string {
   const message =

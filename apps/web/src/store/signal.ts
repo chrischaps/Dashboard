@@ -42,12 +42,17 @@ export const useSignal = create<SignalStore>()((set) => ({
       lastPatchId: patch.entry.id,
       heardAt: Date.now(),
     })),
-  // A heartbeat carries every source's health (#31), so data ages stay true between events.
+  // A heartbeat carries every source's health (#31), so data ages stay true between events, and
+  // the GitHub quota (#181), whose readings between events travel only this way.
   applyHeartbeat: (heartbeat) =>
     set((s) => ({
       link: 'live',
       heardAt: Date.now(),
-      ...(heartbeat.sources ? { state: { ...s.state, sources: heartbeat.sources } } : {}),
+      state: {
+        ...s.state,
+        ...(heartbeat.sources ? { sources: heartbeat.sources } : {}),
+        ...(heartbeat.github !== undefined ? { github: heartbeat.github } : {}),
+      },
     })),
   setLink: (link) => set({ link }),
 }));

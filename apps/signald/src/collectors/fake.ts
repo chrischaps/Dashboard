@@ -4,6 +4,7 @@ import {
   issueKey,
   SOURCE_NAMES,
   type Issue,
+  type GithubQuota,
   type IssueDetail,
   type Session,
   type SignalEvent,
@@ -74,7 +75,10 @@ export function fakeCollector(intervalMs = 1000): Collector {
       const timer = setInterval(() => {
         ctx.publish(step(ctx, ++tick, new Date()));
         for (const source of health) source.ok();
+        // GitHub quota (#181): the hour fills, Signal's share with it.
+        ctx.quota(quotaAt(new Date()));
       }, intervalMs);
+      ctx.quota(quotaAt(new Date()));
       // Usage (#88): a week of hourly readings once, then one every ten ticks.
       if (!ctx.snapshot().usage.latest) ctx.publish(...usageWeek(new Date()));
       const usage = setInterval(
@@ -232,6 +236,27 @@ export function usageAt(at: Date): UsageReading {
       resetsAt: new Date((hours - sinceReset + 7 * 24) * 3_600_000).toISOString(),
     },
     tiers: {},
+  };
+}
+
+/**
+ * A believable GitHub quota at `at` (#181): the window starts on the hour, Signal spends about
+ * 35 points a minute, and the agents spend faster as the hour goes on, so its last minutes run amber.
+ */
+export function quotaAt(at: Date): GithubQuota {
+  const start = new Date(at);
+  start.setUTCMinutes(0, 0, 0);
+  const minute = (at.getTime() - start.getTime()) / 60_000;
+  const signal = Math.round(minute * 35);
+  const agents = Math.round(minute * 25 + (minute / 60) ** 3 * 900);
+  const reset = new Date(start.getTime() + 3_600_000).toISOString();
+  return {
+    observedAt: at.toISOString(),
+    graphql: { limit: 5000, used: Math.min(5000, signal + agents), resetAt: reset },
+    core: { limit: 5000, used: Math.round(minute * 0.8), resetAt: reset },
+    signalUsed: signal,
+    reserve: 200,
+    pausedUntil: null,
   };
 }
 

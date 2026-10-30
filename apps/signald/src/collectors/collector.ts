@@ -1,4 +1,4 @@
-import type { SignalEvent, SourceName, SourceProblem } from '@signal/shared';
+import type { GithubQuota, SignalEvent, SourceName, SourceProblem } from '@signal/shared';
 import type { Store } from '../store/store.js';
 
 /**
@@ -15,6 +15,8 @@ export interface CollectorContext {
    * `fail()` with what's wrong and the fix. `everyMs` is how often it reads when well.
    */
   health(source: SourceName, everyMs: number): SourceReporter;
+  /** A reading of GitHub's hourly budget (#181), for the Field's meter. */
+  quota(reading: GithubQuota): void;
 }
 
 export interface SourceReporter {
@@ -47,6 +49,13 @@ export function contextFor(store: Store, name: string): CollectorContext {
       ok: () => store.reportSource(source, everyMs, null),
       fail: (problem) => store.reportSource(source, everyMs, problem),
     }),
+    quota: (reading) => {
+      try {
+        store.reportQuota(reading);
+      } catch (err) {
+        console.error(`collector ${name}: quota failed`, err);
+      }
+    },
   };
 }
 
