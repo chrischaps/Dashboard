@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Patch } from '@signal/shared';
 import { diffRegistry, registryCollector } from '../collectors/registry.js';
 import { contextFor } from '../collectors/collector.js';
@@ -17,6 +17,8 @@ import {
   mergePolicyFor,
   projectConfigFor,
   validateConfigLayer,
+  writeAgentBudget,
+  writeHidden,
   type RegistryConfig,
 } from './config.js';
 import { issueNumber, parsePorcelain, repoId, scanRegistry } from './scan.js';
@@ -366,6 +368,113 @@ describe('signal.config.json and config.local.json', () => {
       rmSync(home, { recursive: true, force: true });
     }
   });
+});
+
+describe('hiding a project from the UI (#154)', () => {
+  // A machine's Signal home and a shared file, in a temp folder of their own.
+  const homes: string[] = [];
+  const setup = (local: unknown, shared: unknown = { hidden: ['ardour/ardour'] }) => {
+    const home = mkdtempSync(join(tmpdir(), 'signal-home-'));
+    homes.push(home);
+    const sharedPath = join(home, 'signal.config.json');
+    writeFileSync(sharedPath, JSON.stringify(shared));
+    const localPath = join(home, 'config.local.json');
+    if (local !== undefined)
+      writeFileSync(localPath, typeof local === 'string' ? local : JSON.stringify(local));
+    const read = () => JSON.parse(readFileSync(localPath, 'utf8')) as Record<string, unknown>;
+    return { home, sharedPath, localPath, read };
+  };
+  afterAll(() => homes.forEach((h) => rmSync(h, { recursive: true, force: true })));
+  const soba = { id: SOBA, labels: ['Soba', 'Modular'] };
+
+  it('adds the id, keeping the other fields and the shared list on the first write', () => {
+    const { home, sharedPath, read } = setup({ roots: ['D:/code'], agentBudget: 3 });
+    const written = writeHidden(home, soba, true, sharedPath);
+    expect(written).toMatchObject({ ok: true, hidden: ['ardour/ardour', SOBA] });
+    expect(read()).toEqual({ roots: ['D:/code'], agentBudget: 3, hidden: ['ardour/ardour', SOBA] });
+    // The merged list is what scan applies: the shared repo is still hidden.
+    expect(loadRegistryConfig(home, sharedPath).config.hidden).toEqual(['ardour/ardour', SOBA]);
+  });
+
+  it('writes nothing twice, and starts a missing file from the defaults', () => {
+    const { home, sharedPath, read } = setup(undefined);
+    writeHidden(home, soba, true, sharedPath);
+    writeHidden(home, soba, true, sharedPath);
+    expect(read()).toEqual({ ...DEFAULT_LOCAL_CONFIG, hidden: ['ardour/ardour', SOBA] });
+  });
+
+  it('removes every entry that names the project, by id, name or folder, any case', () => {
+    const { home, sharedPath, read } = setup({
+      hidden: ['x/y', 'someone/SOBA', 'modular', 'Soba'],
+    });
+    const written = writeHidden(home, soba, false, sharedPath);
+    expect(written).toMatchObject({ ok: true, hidden: ['x/y'] });
+    expect(read().hidden).toEqual(['x/y']);
+  });
+
+  it('brings back a repo the shared file hides, on this machine only', () => {
+    const { home, sharedPath, read } = setup(
+      { roots: ['~/dev'] },
+      { hidden: ['ardour/ardour', SOBA] },
+    );
+    writeHidden(home, soba, false, sharedPath);
+    expect(read().hidden).toEqual(['ardour/ardour']);
+    expect(JSON.parse(readFileSync(sharedPath, 'utf8'))).toEqual({
+      hidden: ['ardour/ardour', SOBA],
+    });
+  });
+
+  it("leaves a file that doesn't parse or validate alone, and says so", () => {
+    for (const bad of ['{ "roots": ', '[1, 2]', JSON.stringify({ hidden: 'soba' })]) {
+      const { home, sharedPath, localPath } = setup(bad);
+      const written = writeHidden(home, soba, true, sharedPath);
+      expect(written.ok).toBe(false);
+      if (!written.ok) expect(written.error).toContain('so it was left alone');
+      expect(readFileSync(localPath, 'utf8')).toBe(bad);
+    }
+  });
+
+  it('keeps writing the budget the same way (#133)', () => {
+    const { home, read } = setup({ roots: ['D:/code'], hidden: ['x/y'] });
+    expect(writeAgentBudget(home, 4)).toMatchObject({ ok: true });
+    expect(read()).toEqual({ roots: ['D:/code'], hidden: ['x/y'], agentBudget: 4 });
+    expect(writeAgentBudget(home, 0).ok).toBe(false);
+  });
+
+  it('the registry applies it on reload, and again after a restart', async () => {
+    const { home, sharedPath } = setup({ roots: [root] });
+    const store = Store.open({ path: ':memory:' });
+    const start = () => {
+      const registry = registryCollector({ home, sharedConfigPath: sharedPath, log: () => {} });
+      return { registry, stop: registry.start(contextFor(store, 'registry')) };
+    };
+    const first = start();
+    const stop = await first.stop;
+    try {
+      expect(store.snapshot().projects[SOBA]?.hidden).toBe(false);
+      writeHidden(home, soba, true, sharedPath);
+      first.registry.reload();
+      await vi.waitFor(() => expect(store.snapshot().projects[SOBA]?.hidden).toBe(true), {
+        timeout: 5_000,
+      });
+    } finally {
+      await stop();
+    }
+    // A restart reads the file: still hidden. Then brought back.
+    const second = start();
+    const stopAgain = await second.stop;
+    try {
+      expect(store.snapshot().projects[SOBA]?.hidden).toBe(true);
+      writeHidden(home, soba, false, sharedPath);
+      second.registry.reload();
+      await vi.waitFor(() => expect(store.snapshot().projects[SOBA]?.hidden).toBe(false), {
+        timeout: 5_000,
+      });
+    } finally {
+      await stopAgain();
+      store.close();
+    }
+  }, 30_000);
 });
 
 describe('parsing', () => {

@@ -14,12 +14,16 @@ export interface FieldCounts {
 
 /**
  * The counts the Field bar draws. One function, so the bar, the Needs you pane and the tray
- * icon can never disagree: they all count with the same selectors.
+ * icon can never disagree: they all count with the same selectors. A hidden project's issues
+ * and sessions aren't counted (#154), as its pane and its Working rows aren't drawn.
  */
 export function fieldCounts(state: Snapshot): FieldCounts {
-  const issues = Object.values(state.issues).filter((i) => i.state === 'open');
+  const shown = (projectId: string | null) => !projectId || !state.projects[projectId]?.hidden;
+  const issues = Object.values(state.issues).filter(
+    (i) => i.state === 'open' && shown(i.projectId),
+  );
   const sessions = Object.values(state.sessions).filter(
-    (s) => s.status !== 'done' && s.status !== 'failed',
+    (s) => s.status !== 'done' && s.status !== 'failed' && shown(s.projectId),
   );
   return {
     open: issues.length,

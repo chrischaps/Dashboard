@@ -8,6 +8,7 @@ import { connectEvents } from './store/connect';
 import { reportToTray } from './desktop/tray';
 import { openKeysHelp } from './keys/help';
 import { HelpOverlay } from './keys/HelpOverlay';
+import { HideToastSlot } from './actions/hide/HideToast';
 
 export function Shell() {
   // One live line to signald for the whole app; every screen reads the store.
@@ -41,6 +42,8 @@ export function Shell() {
       <RequestSlot />
       {/* #30: every key binding, the ones that work here lit; opened with ?. */}
       <HelpOverlay />
+      {/* #154: a project hidden or brought back, with its undo. */}
+      <HideToastSlot />
     </div>
   );
 }

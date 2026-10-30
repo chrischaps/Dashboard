@@ -348,15 +348,51 @@ export function loadRegistryConfig(
 }
 
 /**
- * Sets `agentBudget` in this machine's config.local.json (#133), from the Working pane. It reads
- * the file, changes that one field, checks the result with the validator startup uses, and
- * writes it through a temporary file and a rename, so a hand edit's other fields survive and a
- * reader never sees half a file. A file that doesn't parse or validate as it stands is left
- * alone and said: fixing it is a person's job, and writing over it would lose what they meant.
+ * Sets `agentBudget` in this machine's config.local.json (#133), from the Working pane. It
+ * changes that one field through `writeLocalConfig`, so a hand edit's other fields survive.
  */
 export function writeAgentBudget(
   home: string,
   budget: number | null,
+): { ok: true; path: string } | { ok: false; error: string } {
+  return writeLocalConfig(home, () => ({ agentBudget: budget }));
+}
+
+/**
+ * Hides a project from Signal's UI, or brings it back (#154), by adding its id to `hidden` in
+ * this machine's config.local.json or taking out every entry that names it (its id, name or
+ * folder, any case, as `scan` matches them). A local `hidden` replaces the shared one whole
+ * (`mergeConfig`), so the first write seeds it from the list in force, shared entries and all:
+ * writing only the new repo would bring back every repo `signal.config.json` hides.
+ */
+export function writeHidden(
+  home: string,
+  project: { id: string; labels: string[] },
+  hidden: boolean,
+  sharedPath = DEFAULT_SHARED_CONFIG_PATH,
+): { ok: true; path: string; hidden: string[] } | { ok: false; error: string } {
+  const labels = new Set([project.id, ...project.labels].map((l) => l.toLowerCase()));
+  const names = (entry: string) => labels.has(entry.toLowerCase());
+  let list: string[] = [];
+  const written = writeLocalConfig(home, (local) => {
+    const now = local.hidden ?? loadRegistryConfig(home, sharedPath).config.hidden;
+    if (!hidden) list = now.filter((entry) => !names(entry));
+    else list = now.some(names) ? [...now] : [...now, project.id];
+    return { hidden: list };
+  });
+  return written.ok ? { ...written, hidden: list } : written;
+}
+
+/**
+ * Changes some fields of this machine's config.local.json. It reads the file, merges in what
+ * `change` returns, checks the result with the validator startup uses, and writes it through a
+ * temporary file and a rename, so a hand edit's other fields survive and a reader never sees
+ * half a file. A file that doesn't parse or validate as it stands is left alone and said:
+ * fixing it is a person's job, and writing over it would lose what they meant.
+ */
+function writeLocalConfig(
+  home: string,
+  change: (local: ConfigLayer) => ConfigLayer,
 ): { ok: true; path: string } | { ok: false; error: string } {
   const path = join(home, LOCAL_CONFIG_FILE);
   let parsed: unknown = { ...DEFAULT_LOCAL_CONFIG };
@@ -371,14 +407,14 @@ export function writeAgentBudget(
     }
     if (!isObject(parsed))
       return { ok: false, error: `${path} is not a JSON object, so it was left alone` };
-    const now = validateConfigLayer(parsed);
-    if (!now.ok)
-      return {
-        ok: false,
-        error: `${path} is invalid, so it was left alone:\n  ${now.errors.join('\n  ')}`,
-      };
   }
-  const next = { ...(parsed as Record<string, unknown>), agentBudget: budget };
+  const now = validateConfigLayer(parsed);
+  if (!now.ok)
+    return {
+      ok: false,
+      error: `${path} is invalid, so it was left alone:\n  ${now.errors.join('\n  ')}`,
+    };
+  const next = { ...(parsed as Record<string, unknown>), ...change(now.layer) };
   const checked = validateConfigLayer(next);
   if (!checked.ok) return { ok: false, error: checked.errors.join('; ') };
   mkdirSync(dirname(path), { recursive: true });

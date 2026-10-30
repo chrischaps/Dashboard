@@ -265,8 +265,18 @@ describe('every UI action on main is in the command bar', () => {
   });
 
   it("leaves out what the UI doesn't show: hidden projects and their issues", () => {
-    const ids = [...byId(ctx(null)).keys()];
+    // Bar the way back (#154), which the Field's Hidden list also offers.
+    const ids = [...byId(ctx(null)).keys()].filter((id) => !id.startsWith('project:show:'));
     expect(ids.some((id) => id.includes('old/hidden'))).toBe(false);
+  });
+
+  it("a pane's hide tab, and the Hidden list's bring back (#154)", () => {
+    const cmds = byId(ctx(null));
+    for (const p of Object.values(STATE.projects)) {
+      expect(cmds.has(`project:hide:${p.id}`)).toBe(!p.hidden);
+      expect(cmds.has(`project:show:${p.id}`)).toBe(p.hidden);
+    }
+    expect(Object.values(STATE.projects).some((p) => p.hidden)).toBe(true);
   });
 });
 

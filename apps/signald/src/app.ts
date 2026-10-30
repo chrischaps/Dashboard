@@ -65,6 +65,8 @@ export interface Services {
   filing?: RouteDeps['filing'];
   /** #132: settles when the collectors have made their first pass; main.ts passes it. */
   ready?: Promise<void>;
+  /** #154: the registry collector, re-read after a route writes the config; main.ts passes it. */
+  registry?: RouteDeps['registry'];
 }
 
 export function createApp(config: Config, services: Services = {}): Hono {
@@ -117,6 +119,7 @@ export function createApp(config: Config, services: Services = {}): Hono {
     },
     filing: services.filing,
     ready: services.ready,
+    registry: services.registry,
   };
   for (const mount of ROUTES) mount(api, deps);
   app.route('/api', api);

@@ -11,6 +11,7 @@ import { goCommands } from '../command/goCommands';
 import { reviewCommands } from '../command/reviewCommands';
 import { skillRunCommands } from './runs/commands';
 import { requestCommands } from './request/commands';
+import { hideCommands } from './hide/hide';
 import { HaikuPanel } from './runs/HaikuPanel';
 import { SweepPanel } from './runs/sweep/SweepPanel';
 import { ProposalPanel } from './runs/proposal/ProposalPanel';
@@ -72,6 +73,8 @@ export const COMMAND_SOURCES: CommandSource[] = [
   reviewCommands,
   /** #107: "request work in <project>" and "report a bug in <project>". */
   requestCommands,
+  /** #154: "hide <project> from Signal", and "bring back <project>" for each hidden one. */
+  hideCommands,
 ];
 
 /** Every command for this context, in COMMAND_SOURCES order. The bar (#25) ranks them. */

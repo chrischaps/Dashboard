@@ -48,9 +48,15 @@ void uploads.prune(namedByRuns(store.db)).then((gone) => {
 // #132: the launch queue drains once the collectors' first pass says what's live now.
 let collectorsReady!: () => void;
 const ready = new Promise<void>((resolve) => (collectorsReady = resolve));
+// #154: the routes tell the registry when they've written config.local.json.
+const registry = registryCollector({
+  home: config.home,
+  sharedConfigPath: config.sharedConfigPath,
+});
 const app = createApp(config, {
   store,
   ready,
+  registry,
   // The demo has no GitHub; its issues are read from the fake (#68), so Issue focus opens.
   ...(config.fake ? { issues: fakeIssueDetails(() => store.snapshot()) } : {}),
   sizes: worktrees,
@@ -64,7 +70,7 @@ const collectors: Collector[] = config.fake
   ? [buildCollector(), fakeCollector()]
   : [
       buildCollector(),
-      registryCollector({ home: config.home, sharedConfigPath: config.sharedConfigPath }),
+      registry,
       gitCollector(),
       claimsCollector(),
       sessionsCollector(),

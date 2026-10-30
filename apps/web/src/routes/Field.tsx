@@ -10,6 +10,7 @@ import { loadPins, loadView, savePins, saveView, type FieldView } from './field/
 import { ProjectPane } from './field/ProjectPane';
 import { fieldCounts } from './field/counts';
 import { FIELD_SIDE } from './field/seams';
+import { HiddenList, HideTab } from './field/Hidden';
 import { UsageMeter } from './field/UsageMeter';
 import { isTyping } from '../keys/typing';
 import './Field.css';
@@ -99,6 +100,8 @@ export function Field() {
           <span className="dot" aria-hidden="true" />
           {link}
         </span>
+        {/* #154: the projects hidden here, and the way back. */}
+        <HiddenList />
         {!narrow && (
           <>
             {!list && Object.keys(pins).length > 0 && (
@@ -117,7 +120,11 @@ export function Field() {
       <div className="field-layout">
         {projects.length === 0 ? (
           <p className="field-empty label">
-            {link === 'live' ? 'no projects found yet' : 'waiting for signald…'}
+            {link !== 'live'
+              ? 'waiting for signald…'
+              : Object.keys(state.projects).length > 0
+                ? 'every project is hidden · bring one back from ◌ hidden'
+                : 'no projects found yet'}
           </p>
         ) : list ? (
           <ProjectList projects={projects} />
@@ -307,6 +314,7 @@ function Stage({
               }}
             >
               <ProjectPane project={byId.get(p.id)!} tilt={live ? 0 : tilt} />
+              {!live && <HideTab project={p} tilt={tilt} depth={p.depth} />}
             </div>
           );
         })}
@@ -315,7 +323,7 @@ function Stage({
         <span>depth · since last touch</span>
         <span data-tone="live">— agent trace</span>
         <span>··· shared code</span>
-        <span>drag or alt + arrows to arrange · L for list</span>
+        <span>drag or alt + arrows to arrange · L for list · hover to hide</span>
       </div>
     </section>
   );
@@ -339,6 +347,7 @@ function ProjectList({ projects }: { projects: FieldProject[] }) {
       {projects.map((p) => (
         <li key={p.id} data-project-pane={p.id}>
           <ProjectPane project={p} fill />
+          <HideTab project={p} />
         </li>
       ))}
     </ol>
