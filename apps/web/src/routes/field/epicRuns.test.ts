@@ -11,7 +11,16 @@ import {
 } from '@signal/shared';
 import { board } from '../project/board/lanes';
 import { fieldCounts } from './counts';
-import { blockedRuns, epicProgress, heldText, progressText, stalls, waitingText } from './epicRuns';
+import {
+  blockedRuns,
+  epicProgress,
+  heldText,
+  liveEpicRun,
+  liveEpicText,
+  progressText,
+  stalls,
+  waitingText,
+} from './epicRuns';
 import { fieldProjects } from './model';
 import { blockedRows } from './working';
 
@@ -302,4 +311,40 @@ describe("the epic's progress in Issue focus (#167)", () => {
 
 it('reads every blocked run when no project is named', () => {
   expect(blockedRuns(chain()).length).toBe(3);
+});
+
+describe('what Cancel epic run takes back (#182)', () => {
+  it('counts the blocked and queued runs, and names the sessions that carry on', () => {
+    expect(liveEpicRun(chain(), P, EPIC)).toEqual({ waiting: 3, carryOn: [A] });
+    const s = chain();
+    s.runs.b = {
+      ...s.runs.b!,
+      status: 'queued',
+      result: { epic: EPIC, queued: { at: 1, name: 'b' } },
+    };
+    expect(liveEpicRun(s, P, EPIC)).toEqual({ waiting: 3, carryOn: [A] });
+  });
+
+  it('finds the paused branch behind a failure, with nothing to carry on', () => {
+    expect(liveEpicRun(failed(), P, EPIC)).toEqual({ waiting: 3, carryOn: [] });
+    expect(liveEpicText(EPIC, { waiting: 3, carryOn: [] })).toBe(
+      `#${EPIC} is already running as an epic, and 3 runs of it still wait. Cancel the run to start it again from here.`,
+    );
+  });
+
+  it('is gone once cancelled; a started session alone still holds the epic', () => {
+    const s = failed();
+    for (const id of ['b', 'c', 'z']) s.runs[id] = { ...s.runs[id]!, status: 'stopped' };
+    expect(liveEpicRun(s, P, EPIC)).toBeNull();
+
+    const running = chain();
+    for (const id of ['b', 'c', 'z'])
+      running.runs[id] = { ...running.runs[id]!, status: 'stopped' };
+    expect(liveEpicRun(running, P, EPIC)).toEqual({ waiting: 0, carryOn: [A] });
+    expect(liveEpicText(EPIC, { waiting: 0, carryOn: [A] })).toBe(
+      `#${EPIC} is still running as an epic: #${A} carries on. It can run again once that session ends.`,
+    );
+    expect(liveEpicRun(chain(), P, 999)).toBeNull();
+    expect(liveEpicRun(chain(), 'a/soba', EPIC)).toBeNull();
+  });
 });

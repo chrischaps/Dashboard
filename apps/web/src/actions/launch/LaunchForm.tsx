@@ -32,6 +32,8 @@ import { Button } from '../../ui/primitives';
 import type { LaunchRequest } from '../launch';
 import { skillGist, skillOrigin } from '../skills/model';
 import { cancelQueued, placeIn, useRefusedMove, useSlots } from './budget';
+import { liveEpicRun, liveEpicText } from '../../routes/field/epicRuns';
+import { CancelEpicRun } from './CancelEpicRun';
 import { QueueMoves } from './QueueMoves';
 import { EpicGraph, EpicLegend } from './EpicGraph';
 import {
@@ -115,6 +117,11 @@ export function LaunchForm({ request, onClose }: { request: LaunchRequest; onClo
     [epicIssue, issueState],
   );
   const layout = useMemo(() => (graph ? layoutEpic(graph, running) : null), [graph, running]);
+  // signald runs an epic only while no run of it is live (#182): say so, and offer the cancel.
+  const live = useMemo(
+    () => (epicN === null ? null : liveEpicRun({ runs }, projectId, epicN)),
+    [runs, projectId, epicN],
+  );
   // `/close-epic n` where the project has that skill; elsewhere signald asks for it in words.
   const closeOut = epicN === null ? '' : closeOutText(epicN, closeOutSkill(skills, projectId));
 
@@ -156,7 +163,12 @@ export function LaunchForm({ request, onClose }: { request: LaunchRequest; onClo
     perIssue,
     present: prefs.present,
   };
-  const blocker = epicN === null ? launchBlocker(body) : epicBlocker(epicIssue, graph, running);
+  const blocker =
+    epicN === null
+      ? launchBlocker(body)
+      : live
+        ? `#${epicN} is already running`
+        : epicBlocker(epicIssue, graph, running);
   const cloud = target === 'cloud';
   const slots = useSlots();
   const startsNow = layout ? layout.nodes.filter((n) => n.look === 'ready').length : 0;
@@ -430,7 +442,20 @@ export function LaunchForm({ request, onClose }: { request: LaunchRequest; onClo
               </ol>
             )}
 
-            {error && (
+            {epicN !== null && live && (
+              <div className="lf-epic-live" role="status">
+                <p>{liveEpicText(epicN, live)}</p>
+                <CancelEpicRun
+                  projectId={projectId}
+                  epic={epicN}
+                  live={live}
+                  onCancelled={() => setError(null)}
+                />
+              </div>
+            )}
+
+            {/* signald's 409 says what the panel above says, and goes with the run. */}
+            {error && !(live && epicN !== null) && (
               <pre className="lf-error" role="alert">
                 {error}
               </pre>

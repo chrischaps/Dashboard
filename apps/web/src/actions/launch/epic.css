@@ -199,3 +199,50 @@
 .lf-trace[data-stage='blocked'] .lf-trace-name {
   color: var(--text-soft);
 }
+
+/*
+ * Cancel epic run (#182): a quiet ghost under the run's lines, with what it takes back beside it.
+ * It turns attention only under the pointer, since it stops things.
+ */
+.cancel-epic {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  margin-top: 10px;
+}
+.button.cancel-epic-go {
+  min-height: 32px;
+  padding: 6px 12px;
+  font-size: 11px;
+}
+.button.cancel-epic-go:hover:not(:disabled),
+.button.cancel-epic-go:focus-visible {
+  color: var(--attention-ink);
+  border-color: var(--attention-edge);
+  box-shadow: 0 0 18px rgb(255 159 67 / 0.2);
+}
+.cancel-epic-note {
+  font-size: var(--fs-small);
+  color: var(--muted);
+}
+.cancel-epic-error {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: var(--fs-small);
+  color: var(--alarm);
+}
+
+/* Run this epic… on an epic already running (#182): said plainly, with the same cancel. */
+.lf-epic-live {
+  margin: 0;
+  padding: 10px 12px;
+  border-left: 2px solid var(--attention);
+  background: rgb(255 159 67 / 0.06);
+}
+.lf-epic-live p {
+  margin: 0;
+  font-size: var(--fs-small);
+  line-height: 1.5;
+  color: var(--attention-ink);
+}
