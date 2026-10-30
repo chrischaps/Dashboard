@@ -2,16 +2,19 @@ import { existsSync } from 'node:fs';
 import { cp, mkdir, readdir, readFile, rename } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 import {
-  REQUEST_WORK_SKILL,
-  type RequestWorkInstalled,
+  CARRIED_SKILLS,
+  isCarriedSkill,
+  type CarriedSkillInstalled,
+  type CarriedSkillName,
+  type CarriedSkillStatus,
   type RequestWorkStatus,
 } from '@signal/shared';
 import type { RunResult } from '../run.js';
 import type { RouteModule } from './index.js';
 
-/** Where the skill comes from and goes to. Tests point both at temp folders. */
-export interface RequestWorkDeps {
-  /** Signal's own copy: `skills/request-work` in this checkout. */
+/** Where carried skills come from and go to. Tests point both at temp folders. */
+export interface CarriedSkillDeps {
+  /** Signal's own copies: `skills/` in this checkout, one folder per name in `CARRIED_SKILLS`. */
   source: string;
   /** `~/.claude/skills`, where Claude Code (and the skills collector) finds global skills. */
   skillsDir: string;
@@ -24,21 +27,26 @@ const GH_FRESH_MS = 60_000;
 const isEval = (rel: string) => /^eval([\\/]|$)/.test(rel);
 
 /**
- * The Request Work pane's two questions (#107), the ones the snapshot can't answer.
+ * Installing the skills Signal carries (#156), and the Request Work pane's two questions
+ * (#107), the ones the snapshot can't answer.
  *
- *   GET  /api/request-work/status    `RequestWorkStatus`: is `gh` signed in (the skill reads
- *                                    issues through it), can Signal install the skill, and is
- *                                    an installed copy behind Signal's (#101).
- *                                    Token required: it runs `gh` as the user.
- *   POST /api/request-work/install   copies `skills/request-work` to `~/.claude/skills`, once.
- *                                    409 if one is there already, unless the body says
- *                                    `{ "update": true }` and that copy is behind: then the
- *                                    old one moves to `~/.claude/skill-backups/` first.
+ *   GET  /api/skills/carried               `CarriedSkillStatus[]`: for each skill on the list,
+ *                                          can Signal install it, and is an installed copy
+ *                                          behind Signal's. Token required, as skills/doc is.
+ *   POST /api/skills/carried/:name/install copies `skills/<name>` to `~/.claude/skills`, once.
+ *                                          409 if one is there already, unless the body says
+ *                                          `{ "update": true }` and that copy is behind: then
+ *                                          the old one moves to `~/.claude/skill-backups/` first.
+ *                                          400 for a name not on the list.
+ *   GET  /api/request-work/status          `RequestWorkStatus`: is `gh` signed in (the skill
+ *                                          reads issues through it), and request-work's line
+ *                                          of the above. Token required: it runs `gh` as you.
  *
- * Install copies a fixed folder from this checkout to a fixed place; nothing in the request
- * names a path. The skills collector sees the new folder and the pane finds the skill there.
+ * `:name` is looked up in `CARRIED_SKILLS`, exactly, and both folders are built from the entry
+ * it matches; nothing the request says reaches a path. The skills collector sees the new folder
+ * and the feature that needed it finds the skill there.
  */
-export const requestWorkRoutes: RouteModule = (api, { gh, requireToken, requestWork }) => {
+export const requestWorkRoutes: RouteModule = (api, { gh, requireToken, carried }) => {
   let ghCache: { at: number; status: Pick<RequestWorkStatus, 'gh' | 'ghSaid'> } | null = null;
 
   const ghStatus = async () => {
@@ -61,43 +69,52 @@ export const requestWorkRoutes: RouteModule = (api, { gh, requireToken, requestW
     return status;
   };
 
-  const target = () => join(requestWork.skillsDir, REQUEST_WORK_SKILL);
-  const hasSource = () => existsSync(join(requestWork.source, 'SKILL.md'));
+  const source = (name: CarriedSkillName) => join(carried.source, name);
+  const target = (name: CarriedSkillName) => join(carried.skillsDir, name);
+  const hasSource = (name: CarriedSkillName) => existsSync(join(source(name), 'SKILL.md'));
 
   /** The installed copy against Signal's. Files only the installed copy has don't count. */
-  const installed = async (): Promise<Pick<RequestWorkStatus, 'installed' | 'behind'>> => {
-    if (!existsSync(target())) return { installed: 'none', behind: [] };
-    if (!hasSource()) return { installed: 'unknown', behind: [] };
-    const behind = await differing(requestWork.source, target());
+  const installed = async (
+    name: CarriedSkillName,
+  ): Promise<Pick<CarriedSkillStatus, 'installed' | 'behind'>> => {
+    if (!existsSync(target(name))) return { installed: 'none', behind: [] };
+    if (!hasSource(name)) return { installed: 'unknown', behind: [] };
+    const behind = await differing(source(name), target(name));
     return { installed: behind.length ? 'behind' : 'current', behind };
   };
 
-  api.get('/request-work/status', requireToken, async (c) => {
-    const status: RequestWorkStatus = {
-      ...(await ghStatus()),
-      installable: hasSource() && !existsSync(target()),
-      ...(await installed()),
-    };
-    return c.json(status);
+  const statusOf = async (name: CarriedSkillName): Promise<CarriedSkillStatus> => ({
+    name,
+    installable: hasSource(name) && !existsSync(target(name)),
+    ...(await installed(name)),
   });
 
-  api.post('/request-work/install', async (c) => {
-    if (!hasSource())
-      return c.json({ error: 'this Signal has no skills/request-work to copy' }, 404);
+  api.get('/skills/carried', requireToken, async (c) =>
+    c.json<CarriedSkillStatus[]>(await Promise.all(CARRIED_SKILLS.map(statusOf))),
+  );
+
+  api.get('/request-work/status', requireToken, async (c) => {
+    const { installable, installed, behind } = await statusOf('request-work');
+    return c.json<RequestWorkStatus>({ ...(await ghStatus()), installable, installed, behind });
+  });
+
+  api.post('/skills/carried/:name/install', async (c) => {
+    const name = c.req.param('name');
+    if (!isCarriedSkill(name))
+      return c.json({ error: `Signal installs only ${CARRIED_SKILLS.join(', ')}` }, 400);
+    if (!hasSource(name))
+      return c.json({ error: `this Signal has no skills/${name} to copy` }, 404);
     const body = ((await c.req.json().catch(() => ({}))) ?? {}) as { update?: unknown };
-    const to = target();
+    const from = source(name);
+    const to = target(name);
     let keptAt: string | null = null;
     if (existsSync(to)) {
       if (body.update !== true) return c.json({ error: `${to} is already there` }, 409);
-      if ((await installed()).installed !== 'behind')
+      if ((await installed(name)).installed !== 'behind')
         return c.json({ error: `${to} is already the same as Signal's` }, 409);
       // Kept, not deleted: it may carry an edit of yours. Beside skills/, so it isn't a skill.
       const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-      keptAt = join(
-        dirname(requestWork.skillsDir),
-        'skill-backups',
-        `${REQUEST_WORK_SKILL}-${stamp}`,
-      );
+      keptAt = join(dirname(carried.skillsDir), 'skill-backups', `${name}-${stamp}`);
       try {
         await mkdir(dirname(keptAt), { recursive: true });
         await rename(to, keptAt);
@@ -106,16 +123,16 @@ export const requestWorkRoutes: RouteModule = (api, { gh, requireToken, requestW
       }
     }
     try {
-      await cp(requestWork.source, to, {
+      await cp(from, to, {
         recursive: true,
         errorOnExist: true,
         force: false,
-        filter: (src) => !isEval(relative(requestWork.source, src)),
+        filter: (src) => !isEval(relative(from, src)),
       });
     } catch (e) {
       return c.json({ error: `the copy failed: ${(e as Error).message}` }, 500);
     }
-    return c.json<RequestWorkInstalled>(
+    return c.json<CarriedSkillInstalled>(
       { path: slashes(to), keptAt: keptAt && slashes(keptAt) },
       201,
     );

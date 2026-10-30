@@ -1,4 +1,10 @@
-import { decisionMemoSkill, type IssueDetail, type Skill } from '@signal/shared';
+import {
+  DECISION_MEMO_SKILL,
+  decisionMemoSkill,
+  type CarriedSkillName,
+  type IssueDetail,
+  type Skill,
+} from '@signal/shared';
 import { openLaunch } from '../../../actions/launch';
 import { useSignal } from '../../../store/signal';
 
@@ -26,6 +32,15 @@ export interface IssueAction {
   deciding?: boolean;
   /** Why it can't run here yet (a skill that isn't installed), or null when it can. */
   blocked?: (skills: Record<string, Skill>, projectId: string) => string | null;
+  /**
+   * The skill Signal carries that it runs, and how to find the copy this project would run
+   * (#156): Issue focus offers the install under the button while it's missing, or the update
+   * while the global copy is behind.
+   */
+  needs?: {
+    name: CarriedSkillName;
+    find: (skills: Record<string, Skill>, projectId: string) => Skill | null;
+  };
 }
 
 /**
@@ -56,6 +71,7 @@ export const ISSUE_ACTIONS: IssueAction[] = [
     blocked: (skills, projectId) =>
       decisionMemoSkill(skills, projectId)
         ? null
-        : 'Install the skill first: copy skills/decision-memo to ~/.claude/skills',
+        : 'the decision-memo skill isn’t installed: Issue focus installs it from skills/decision-memo',
+    needs: { name: DECISION_MEMO_SKILL, find: decisionMemoSkill },
   },
 ];

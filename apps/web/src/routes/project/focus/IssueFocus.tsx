@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type MouseEvent } from 'react';
+import { Fragment, useEffect, useRef, useState, type MouseEvent } from 'react';
 import { Link, useLocation } from 'react-router';
 import {
   epicStage,
@@ -8,6 +8,7 @@ import {
   type PullRequest,
   type SubIssues,
 } from '@signal/shared';
+import { CarriedSkillNote } from '../../../actions/skills/InstallSkill';
 import { useSignal } from '../../../store/signal';
 import { Pane } from '../../../ui/Pane';
 import { Button, Chip, asksFirst } from '../../../ui/primitives';
@@ -154,20 +155,31 @@ export function IssueFocus({
               {ISSUE_ACTIONS.filter((a) => deciding || !a.deciding).map((a) => {
                 const why = a.blocked?.(skills, projectId) ?? null;
                 const run = why ? null : a.run;
+                // A missing skill is said in full under the button, with its install (#156).
                 const note =
-                  why ?? (a.key === 'memo' && detail?.memo ? redraft(detail.memo) : a.pending);
+                  (why && a.needs ? `needs the ${a.needs.name} skill: install it below` : why) ??
+                  (a.key === 'memo' && detail?.memo ? redraft(detail.memo) : a.pending);
                 return (
-                  <Button
-                    key={a.key}
-                    variant="ghost"
-                    className="ifocus-action"
-                    aria-disabled={run ? undefined : true}
-                    title={run ? undefined : note}
-                    onClick={() => run?.(target)}
-                  >
-                    <span>{asksFirst(a.label, a.asks)}</span>
-                    {note && <span className="ifocus-soon">{note}</span>}
-                  </Button>
+                  <Fragment key={a.key}>
+                    <Button
+                      variant="ghost"
+                      className="ifocus-action"
+                      aria-disabled={run ? undefined : true}
+                      title={run ? undefined : note}
+                      onClick={() => run?.(target)}
+                    >
+                      <span>{asksFirst(a.label, a.asks)}</span>
+                      {note && <span className="ifocus-soon">{note}</span>}
+                    </Button>
+                    {/* #156: the skill it runs, installed from here when it's missing. */}
+                    {a.needs && (
+                      <CarriedSkillNote
+                        name={a.needs.name}
+                        skill={a.needs.find(skills, projectId)}
+                        compact
+                      />
+                    )}
+                  </Fragment>
                 );
               })}
               {href && (

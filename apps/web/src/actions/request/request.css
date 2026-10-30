@@ -190,33 +190,6 @@
   opacity: 0.7;
 }
 
-/* What stands in the way, said once, without alarm. */
-.req-ready {
-  display: grid;
-  gap: 8px;
-  justify-items: start;
-  padding: 12px 14px;
-  font-size: var(--fs-small);
-  color: var(--text-soft);
-  border-left: 2px solid var(--attention);
-  background: rgb(255 159 67 / 0.06);
-}
-.req-ready p {
-  margin: 0;
-}
-.req-ready b {
-  color: var(--attention-ink);
-  font-weight: 500;
-}
-/* Behind, not blocked: sending still works, so it reads as a note rather than a stop (#101). */
-.req-behind {
-  border-left-color: var(--edge-lit);
-  background: none;
-}
-.req-behind b {
-  color: var(--text);
-}
-
 /* While it reads. */
 .req-running {
   display: grid;

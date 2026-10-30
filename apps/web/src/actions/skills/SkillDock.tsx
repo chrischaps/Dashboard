@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { RefObject } from 'react';
-import { skillCommand, skillLabel, type Skill } from '@signal/shared';
+import { skillCommand, skillLabel, type CarriedSkillName, type Skill } from '@signal/shared';
 import { useSignal } from '../../store/signal';
 import { Pane } from '../../ui/Pane';
 import { LAUNCH_LIVE, openLaunch } from '../launch';
@@ -12,10 +12,17 @@ import {
   useSkillRunStore,
   type SkillRunMark,
 } from '../runs/skillRun';
+import { CarriedSkillNote } from './InstallSkill';
 import { dockFor, skillGist, skillGlyph, skillOrigin } from './model';
 import '../actions.css';
 
 const SOON = 'running arrives with #22 · results as panels with #26';
+
+/**
+ * The skills Signal carries whose button is the Field's (#156). Request Work has its own
+ * button, and the decision memo acts on an issue, so each says so where it's used instead.
+ */
+const FIELD_CARRIED: CarriedSkillName[] = ['sweep'];
 
 /**
  * The skills dock (DESIGN.md §4, §8, #24): the skills Claude Code would offer here, one click
@@ -88,6 +95,15 @@ export function SkillDock({ projectId }: { projectId: string | null }) {
         className="act-dock act-dock-field"
       >
         {total === 0 ? <p className="label">no skills found in ~/.claude/skills yet</p> : buttons}
+        {/* #156: Sweep lives here; on a fresh machine it isn't installed yet, so say so. */}
+        {FIELD_CARRIED.map((name) => (
+          <CarriedSkillNote
+            key={name}
+            name={name}
+            skill={dock.featured.find((s) => s.name === name) ?? null}
+            compact
+          />
+        ))}
       </Pane>
     );
   }

@@ -64,6 +64,8 @@ export * from './sweep.ts';
 export * from './request-work.ts';
 // Request Work (#107): the pane's status and install routes.
 export * from './request-pane.ts';
+// #156: the skills Signal carries in skills/, installed from where a feature needs one.
+export * from './carried-skills.ts';
 // Decision memos (#68): the comment that writes up a needs-decision issue.
 export * from './decision-memo.ts';
 // Epics (#134): tracking issues, and when one is ready to close out.
