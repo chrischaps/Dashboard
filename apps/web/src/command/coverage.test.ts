@@ -94,7 +94,12 @@ const STATE: Snapshot = {
   },
   issues: Object.fromEntries(
     [
-      issue(CAPITOL, 557, { title: 'Grass caps the faucet', labels: ['needs-decision'] }),
+      // An epic too (#166), so every Issue focus action applies to it.
+      issue(CAPITOL, 557, {
+        title: 'Grass caps the faucet',
+        labels: ['needs-decision', 'epic'],
+        subIssues: { total: 2, completed: 1 },
+      }),
       issue(CAPITOL, 12, { state: 'closed', title: 'Old bug' }),
       issue(SIGNAL, 25, { title: 'Command bar (Ctrl K)' }),
       issue('old/hidden', 1),

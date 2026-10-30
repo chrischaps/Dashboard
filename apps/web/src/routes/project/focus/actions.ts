@@ -30,6 +30,8 @@ export interface IssueAction {
   pending: string;
   /** Offered only on an open `needs-decision` issue. */
   deciding?: boolean;
+  /** Offered only on an open epic with sub-issues still open (`runnableEpic`, #166). */
+  epic?: boolean;
   /** Why it can't run here yet (a skill that isn't installed), or null when it can. */
   blocked?: (skills: Record<string, Skill>, projectId: string) => string | null;
   /**
@@ -47,6 +49,7 @@ export interface IssueAction {
  * The seams M4 fills. `send-agent` opens the launch form with this issue picked (#24 wired it
  * to `openLaunch`, #22 filled the form). `memo` (#68) opens it with the decision-memo skill
  * picked too; the skill posts the memo as a comment on the issue, and Issue focus shows it.
+ * `run-epic` (#166) opens it on an epic, drawn as its sub-issues' dependency graph.
  * Open in GitHub isn't here: it's a plain link and works now.
  */
 export const ISSUE_ACTIONS: IssueAction[] = [
@@ -57,6 +60,15 @@ export const ISSUE_ACTIONS: IssueAction[] = [
     run: ({ projectId, issue }) =>
       openLaunch({ projectId, issues: [issue], skillId: null, from: 'focus' }),
     pending: '',
+  },
+  {
+    key: 'run-epic',
+    label: 'Run this epic',
+    asks: true,
+    run: ({ projectId, issue }) =>
+      openLaunch({ projectId, issues: [], epic: issue, skillId: null, from: 'focus' }),
+    pending: '',
+    epic: true,
   },
   {
     key: 'memo',

@@ -1,0 +1,201 @@
+/* --- Run this epic (#166): the sub-issues as a graph, drawn before anything starts ---------- */
+
+/* A graph is wider than a list of sessions: the form widens to hold three columns unscrolled. */
+.act-launch > .pane.act-launch-pane.act-launch-epic {
+  width: min(960px, 100%);
+}
+
+.lf-epic {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px 14px;
+  background: rgb(3 6 11 / 0.35);
+  border: 1px solid var(--edge-faint);
+}
+
+.lf-epic-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 14px;
+}
+
+.lf-epic-head h3 {
+  margin: 0;
+  color: var(--ice);
+}
+
+.lf-epic-plan {
+  font-size: var(--fs-small);
+  color: var(--live);
+}
+
+/* The graph keeps its size and scrolls sideways in a narrow pane, never squeezing its text. */
+.lf-graph-scroll {
+  overflow-x: auto;
+  padding: 4px 2px 6px;
+}
+
+.lf-graph {
+  position: relative;
+  margin: 0 auto;
+}
+
+.lf-graph-edges {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+}
+
+.lf-edge {
+  fill: none;
+  stroke: var(--live);
+  stroke-width: 1.4;
+  opacity: 0.75;
+}
+
+/* Only a body's Depends on line says so: dotted, a claim GitHub never linked. */
+.lf-edge[data-source='body'] {
+  stroke-dasharray: 2 4;
+}
+
+/* The blocker has closed: the edge is spent. */
+.lf-edge[data-holds='false'] {
+  stroke: var(--muted);
+  opacity: 0.35;
+}
+
+.lf-node {
+  position: absolute;
+  box-sizing: border-box;
+  display: grid;
+  align-content: center;
+  gap: 3px;
+  padding: 6px 10px;
+  font-size: var(--fs-small);
+  background: var(--ground-mid);
+  border: 1px solid var(--edge);
+  outline: none;
+  transition:
+    border-color var(--t-hover) var(--ease),
+    box-shadow var(--t-hover) var(--ease);
+}
+
+.lf-node:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.lf-node-head {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.lf-node-n {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.lf-node-title {
+  overflow: hidden;
+  color: var(--text-soft);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lf-node-caption {
+  overflow: hidden;
+  font-size: var(--fs-label);
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Ready: solid and lit, it starts on Start. */
+.lf-node[data-look='ready'] {
+  border-color: var(--live);
+  box-shadow: 0 0 14px rgb(182 255 92 / 0.18);
+}
+.lf-node[data-look='ready'] .lf-node-mark,
+.lf-node[data-look='ready'] .lf-node-caption {
+  color: var(--live);
+}
+
+/* Ready only because nothing says otherwise: lit, but the caption asks for a second look. */
+.lf-node[data-nodeps] .lf-node-caption {
+  color: var(--attention-ink);
+}
+
+/* Waiting: dashed, a line not yet lit. */
+.lf-node[data-look='waiting'] {
+  background: rgb(3 6 11 / 0.6);
+  border-style: dashed;
+  border-color: var(--edge-lit);
+}
+.lf-node[data-look='waiting'] .lf-node-mark {
+  color: var(--ice);
+}
+
+.lf-node[data-look='running'] {
+  border-color: var(--signal);
+}
+.lf-node[data-look='running'] .lf-node-mark,
+.lf-node[data-look='running'] .lf-node-caption {
+  color: var(--signal);
+}
+
+.lf-node[data-look='done'] {
+  opacity: 0.45;
+  border-color: var(--edge-faint);
+}
+
+.lf-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin: 0;
+  color: var(--muted);
+}
+.lf-legend [data-look='ready'] {
+  color: var(--live);
+}
+.lf-legend-edge::before {
+  content: '';
+  display: inline-block;
+  width: 22px;
+  margin-right: 6px;
+  vertical-align: middle;
+  border-top: 1.5px solid var(--live);
+}
+.lf-legend-edge[data-source='body']::before {
+  border-top-style: dotted;
+}
+
+.lf-epic-outside {
+  margin: 0;
+  font-size: var(--fs-small);
+  color: var(--attention-ink);
+}
+
+.lf-epic-terms {
+  margin: 0;
+  font-size: var(--fs-small);
+  line-height: 1.55;
+  color: var(--text-soft);
+}
+.lf-epic-terms strong {
+  color: var(--text);
+}
+
+/* Blocked after Start: the trace is drawn faint and dashed, waiting on a merge. */
+.lf-trace[data-stage='blocked'] .lf-trace-line {
+  background: none;
+  border-top: 1px dashed var(--edge-faint);
+  height: 0;
+}
+.lf-trace[data-stage='blocked'] .lf-trace-name {
+  color: var(--text-soft);
+}

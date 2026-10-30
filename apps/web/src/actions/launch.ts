@@ -11,6 +11,11 @@ export interface LaunchRequest {
   issues: readonly number[];
   /** `Skill.id` to launch with, e.g. `repo:chrischaps/TheCapitol:next-issue`. */
   skillId: string | null;
+  /**
+   * Run this epic (#166): the form draws its sub-issues' graph in place of the issue picker, and
+   * Start posts the epic route (#165). `issues` is then ignored.
+   */
+  epic?: number;
   /** Who opened it, so the form can say why it's prefilled. */
   from: 'issues' | 'focus' | 'dock' | 'command' | 'field';
 }

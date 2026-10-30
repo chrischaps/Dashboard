@@ -7,6 +7,7 @@ import {
   type IssueDetail,
   type Session,
   type SignalEvent,
+  type SubIssueLink,
   type UsageReading,
 } from '@signal/shared';
 import type { Collector, CollectorContext } from './collector.js';
@@ -23,6 +24,28 @@ const ISSUES = [
 ];
 /** The demo's decision: always open and labelled `needs-decision`, with a memo drafted (#68). */
 const DECIDING = 1;
+/**
+ * The demo's epic (#166), so `Run this epic…` and its graph can be seen without GitHub: #2 first,
+ * #3 and #4 after it (#4 by its body alone), #6 after both, and #5 with nothing said either way.
+ * The ticks open and close its sub-issues, so the graph frees and holds as they do.
+ */
+const EPIC = ISSUES.length + 1;
+const EPIC_LINKS: SubIssueLink[] = [
+  { n: 2, title: ISSUES[1]!, state: 'open', blockedBy: [], dependsOn: [] },
+  { n: 3, title: ISSUES[2]!, state: 'open', blockedBy: [{ n: 2, state: 'open' }], dependsOn: [2] },
+  { n: 4, title: ISSUES[3]!, state: 'open', blockedBy: [], dependsOn: [2] },
+  { n: 5, title: ISSUES[4]!, state: 'open', blockedBy: [], dependsOn: [] },
+  {
+    n: 6,
+    title: ISSUES[5]!,
+    state: 'open',
+    blockedBy: [
+      { n: 3, state: 'open' },
+      { n: 4, state: 'open' },
+    ],
+    dependsOn: [3, 4],
+  },
+];
 const SESSIONS = ['lantern-glow #2', 'map-room #4', 'bell-tower #3'];
 const STATUSES: Session['status'][] = ['working', 'waiting', 'working', 'idle'];
 const NOTES = [
@@ -42,6 +65,9 @@ export function fakeCollector(intervalMs = 1000): Collector {
     name: 'fake',
     start(ctx) {
       if (!ctx.snapshot().projects[PROJECT]) ctx.publish(...seed(new Date()));
+      // A demo seeded before #166 has no epic yet.
+      if (!ctx.snapshot().issues[issueKey(PROJECT, EPIC)])
+        ctx.publish({ kind: 'issue.updated', issue: epic(new Date().toISOString()) });
       let tick = ctx.snapshot().cursor;
       // #31: every source of the demo reads well, each tick.
       const health = SOURCE_NAMES.map((name) => ctx.health(name, intervalMs * 5));
@@ -141,6 +167,15 @@ function issue(n: number, title: string, at: string): Issue {
     updatedAt: at,
     claimedBy: null,
     claimedAt: null,
+  };
+}
+
+function epic(at: string): Issue {
+  return {
+    ...issue(EPIC, 'The courtyard, end to end', at),
+    labels: ['demo', 'epic'],
+    subIssues: { total: EPIC_LINKS.length, completed: 0 },
+    subIssueLinks: EPIC_LINKS,
   };
 }
 
