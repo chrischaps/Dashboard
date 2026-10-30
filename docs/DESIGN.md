@@ -357,6 +357,7 @@ Interactive desktop sessions can't be stopped from outside safely. For those, Sw
 ## 12. Risks and open questions
 
 - **Do `--bg` sessions show up in the Claude desktop app's sidebar?** No (#21). Signal adds "Open in desktop" (`claude stop`, then the `claude://resume?session=<uuid>` deep link). Cloud sessions have no status API, so Signal sees only what they push to GitHub. See [`docs/spikes/claude-bg.md`](spikes/claude-bg.md).
+- **Can a running `--bg` session be paused?** Yes, by stop and resume (#152): `claude stop`, then `claude --bg --resume <uuid> "<prompt>"` brings back the same id, name, worktree and conversation. Pause only between turns (`idle`, or `waiting` on a permission prompt, which the resume asks again). A stop mid-command kills the command, and background shells outlive it. See [`docs/spikes/claude-pause.md`](spikes/claude-pause.md).
 - **The Windows process table.** Mapping `pid` → RSS works today (`Get-Process`). Node needs a small helper (`pidusage` or a WMI query).
 - **OneDrive hydration.** Reading cloud-only notes downloads them. The default is off.
 - **Several machines.** Claims are global and sessions are local. The Board marks claims "held elsewhere" when no local session matches.
