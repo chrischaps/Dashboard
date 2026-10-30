@@ -205,11 +205,14 @@ export class Store {
   }
 
   /**
-   * Every run still `queued` or `running`, however old (#132): `snapshot()` keeps only the
-   * latest RUN_WINDOW, and a launch queue must never lose its oldest entry to that window.
+   * Every run still `blocked`, `queued` or `running`, however old (#132, #165): `snapshot()`
+   * keeps only the latest RUN_WINDOW, and a launch queue, or an epic waiting on a merge, must
+   * never lose its oldest entry to that window.
    */
   liveRuns(): Run[] {
-    return this.all(`SELECT * FROM run WHERE status IN ('queued', 'running')`).map(toRun);
+    return this.all(`SELECT * FROM run WHERE status IN ('blocked', 'queued', 'running')`).map(
+      toRun,
+    );
   }
 
   /** The sessions as the sessions collector last listed them, without the rest of the picture. */
