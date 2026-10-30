@@ -8,6 +8,7 @@ import {
   type PullRequest,
   type SubIssues,
 } from '@signal/shared';
+import { runnableEpic } from '../../../actions/launch/model';
 import { CarriedSkillNote } from '../../../actions/skills/InstallSkill';
 import { useSignal } from '../../../store/signal';
 import { Pane } from '../../../ui/Pane';
@@ -65,6 +66,8 @@ export function IssueFocus({
   // sub-issue closing, which needn't touch the epic's updatedAt.
   const subIssues = known ? known.subIssues : detail?.subIssues;
   const epic = state ? epicStage({ state, labels, subIssues }) : null;
+  // `Run this epic…` (#166): an epic with sub-issues still open.
+  const runnable = state ? runnableEpic({ state, labels, subIssues }) : false;
 
   const meta = [
     state
@@ -152,36 +155,38 @@ export function IssueFocus({
               <h3 id="ifocus-actions" className="label">
                 act
               </h3>
-              {ISSUE_ACTIONS.filter((a) => deciding || !a.deciding).map((a) => {
-                const why = a.blocked?.(skills, projectId) ?? null;
-                const run = why ? null : a.run;
-                // A missing skill is said in full under the button, with its install (#156).
-                const note =
-                  (why && a.needs ? `needs the ${a.needs.name} skill: install it below` : why) ??
-                  (a.key === 'memo' && detail?.memo ? redraft(detail.memo) : a.pending);
-                return (
-                  <Fragment key={a.key}>
-                    <Button
-                      variant="ghost"
-                      className="ifocus-action"
-                      aria-disabled={run ? undefined : true}
-                      title={run ? undefined : note}
-                      onClick={() => run?.(target)}
-                    >
-                      <span>{asksFirst(a.label, a.asks)}</span>
-                      {note && <span className="ifocus-soon">{note}</span>}
-                    </Button>
-                    {/* #156: the skill it runs, installed from here when it's missing. */}
-                    {a.needs && (
-                      <CarriedSkillNote
-                        name={a.needs.name}
-                        skill={a.needs.find(skills, projectId)}
-                        compact
-                      />
-                    )}
-                  </Fragment>
-                );
-              })}
+              {ISSUE_ACTIONS.filter((a) => (deciding || !a.deciding) && (runnable || !a.epic)).map(
+                (a) => {
+                  const why = a.blocked?.(skills, projectId) ?? null;
+                  const run = why ? null : a.run;
+                  // A missing skill is said in full under the button, with its install (#156).
+                  const note =
+                    (why && a.needs ? `needs the ${a.needs.name} skill: install it below` : why) ??
+                    (a.key === 'memo' && detail?.memo ? redraft(detail.memo) : a.pending);
+                  return (
+                    <Fragment key={a.key}>
+                      <Button
+                        variant="ghost"
+                        className="ifocus-action"
+                        aria-disabled={run ? undefined : true}
+                        title={run ? undefined : note}
+                        onClick={() => run?.(target)}
+                      >
+                        <span>{asksFirst(a.label, a.asks)}</span>
+                        {note && <span className="ifocus-soon">{note}</span>}
+                      </Button>
+                      {/* #156: the skill it runs, installed from here when it's missing. */}
+                      {a.needs && (
+                        <CarriedSkillNote
+                          name={a.needs.name}
+                          skill={a.needs.find(skills, projectId)}
+                          compact
+                        />
+                      )}
+                    </Fragment>
+                  );
+                },
+              )}
               {href && (
                 <a
                   className="button ifocus-action ifocus-github"

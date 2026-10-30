@@ -1,15 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent, MouseEvent } from 'react';
 import {
+  LAUNCH_EPIC_PATH,
   LAUNCH_MODELS,
   LAUNCH_MODES,
   LAUNCH_PATH,
   LAUNCH_TARGETS_PATH,
   dockedSkills,
+  epicGraph,
   queuedText,
   skillCommand,
   skillDocPath,
   skillLabel,
+  type EpicRunAnswer,
+  type EpicRunBody,
   type LaunchAnswer,
   type LaunchBody,
   type LaunchOutcome,
@@ -26,8 +30,13 @@ import { Button } from '../../ui/primitives';
 import type { LaunchRequest } from '../launch';
 import { skillGist, skillOrigin } from '../skills/model';
 import { cancelQueued, placeIn, useSlots } from './budget';
+import { EpicGraph, EpicLegend } from './EpicGraph';
 import {
+  epicBlocker,
+  epicPlanText,
   launchBlocker,
+  layoutEpic,
+  runningIssues,
   parseIssueList,
   previewSessions,
   slotsLine,
@@ -55,11 +64,18 @@ const MODE_HINT: Record<LaunchBody['mode'], string> = {
   dontAsk: 'only what settings allow; nothing waits on you',
 };
 
+/** An epic runs each sub-issue in a new worktree (`checkEpicBody`, #165). */
+const EPIC_HINT = 'an epic runs each sub-issue in its own new worktree';
+
 /**
  * The launch form (#22, DESIGN.md §8): issues, skill, brief, model, where, one session per issue,
  * and the Vault note + presentation toggle. It posts to signald, which runs one `claude --bg` per
  * session, then follows each one here until it's on the Board: refused (claude's own words),
  * starting, linked to its session id, on the Board with the time it took.
+ *
+ * Opened on an epic (#166), it draws the sub-issues' dependency graph in place of the issue
+ * picker, and Start posts the epic route (#165): the ready ones start through the queue, the
+ * rest wait blocked until their blockers merge, and `/close-epic` waits behind them all.
  */
 export function LaunchForm({ request, onClose }: { request: LaunchRequest; onClose: () => void }) {
   const projects = useSignal((s) => s.state.projects);
@@ -72,7 +88,7 @@ export function LaunchForm({ request, onClose }: { request: LaunchRequest; onClo
   const [targets, setTargets] = useState<LaunchTargetInfo[] | null>(null);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [sent, setSent] = useState<{ at: number; outcomes: LaunchOutcome[] } | null>(null);
+  const [sent, setSent] = useState<SentLaunch | null>(null);
 
   const skills = useSignal((s) => s.state.skills);
   const issueState = useSignal((s) => s.state.issues);
@@ -80,11 +96,22 @@ export function LaunchForm({ request, onClose }: { request: LaunchRequest; onClo
   const offered = useMemo(() => dockedSkills(skills, projectId || null), [skills, projectId]);
   const preview = useMemo(
     () =>
-      projectId
+      projectId && request.epic === undefined
         ? previewSessions({ issues: issueState }, projectId, issues, perIssue, skill?.name ?? null)
         : [],
-    [issueState, projectId, issues, perIssue, skill],
+    [issueState, projectId, issues, perIssue, skill, request.epic],
   );
+
+  // Run this epic (#166): its graph as the snapshot has it now, so a merge redraws it.
+  const epicN = request.epic ?? null;
+  const epicIssue = epicN === null ? undefined : issueState[`${projectId}#${epicN}`];
+  const runs = useSignal((s) => s.state.runs);
+  const running = useMemo(() => runningIssues(runs, projectId), [runs, projectId]);
+  const graph = useMemo(
+    () => (epicIssue?.subIssueLinks?.length ? epicGraph(epicIssue, issueState) : null),
+    [epicIssue, issueState],
+  );
+  const layout = useMemo(() => (graph ? layoutEpic(graph, running) : null), [graph, running]);
 
   const dialog = useRef<HTMLDivElement>(null);
   useEffect(() => dialog.current?.focus(), []);
@@ -103,10 +130,15 @@ export function LaunchForm({ request, onClose }: { request: LaunchRequest; onClo
   }, []);
 
   // A remembered target that isn't offered here (no laptop configured) falls back to the first.
+  // An epic runs only in new worktrees, whatever was remembered.
+  const offeredTargets =
+    epicN === null ? targets : (targets?.filter((t) => t.target === 'worktree') ?? null);
   const target =
-    targets && !targets.some((t) => t.target === prefs.target)
-      ? (targets[0]?.target ?? prefs.target)
-      : prefs.target;
+    epicN !== null
+      ? 'worktree'
+      : targets && !targets.some((t) => t.target === prefs.target)
+        ? (targets[0]?.target ?? prefs.target)
+        : prefs.target;
 
   const body: LaunchBody = {
     projectId,
@@ -119,10 +151,15 @@ export function LaunchForm({ request, onClose }: { request: LaunchRequest; onClo
     perIssue,
     present: prefs.present,
   };
-  const blocker = launchBlocker(body);
+  const blocker = epicN === null ? launchBlocker(body) : epicBlocker(epicIssue, graph, running);
   const cloud = target === 'cloud';
   const slots = useSlots();
-  const slotNote = slotsLine(slots, target, Math.max(preview.length, 1));
+  const startsNow = layout ? layout.nodes.filter((n) => n.look === 'ready').length : 0;
+  const slotNote = slotsLine(
+    slots,
+    target,
+    epicN === null ? Math.max(preview.length, 1) : Math.max(startsNow, 1),
+  );
 
   const submit = async (e?: FormEvent) => {
     e?.preventDefault();
@@ -130,20 +167,38 @@ export function LaunchForm({ request, onClose }: { request: LaunchRequest; onClo
     setSending(true);
     setError(null);
     const at = performance.now();
+    const epicBody: EpicRunBody | null =
+      epicN === null
+        ? null
+        : {
+            projectId,
+            epic: epicN,
+            skillId,
+            brief,
+            model: prefs.model,
+            mode: prefs.mode,
+            target: 'worktree',
+            present: prefs.present,
+          };
     try {
-      const res = await signalFetch(LAUNCH_PATH, {
+      const res = await signalFetch(epicBody ? LAUNCH_EPIC_PATH : LAUNCH_PATH, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(body),
+        body: JSON.stringify(epicBody ?? body),
       });
-      const answer = (await res.json()) as LaunchAnswer | { error: string };
+      const answer = (await res.json()) as LaunchAnswer | EpicRunAnswer | { error: string };
       if (!res.ok || 'error' in answer) {
         setError('error' in answer ? answer.error : `signald answered ${res.status}`);
         return;
       }
-      setSent({ at, outcomes: answer.outcomes });
+      setSent({
+        at,
+        outcomes: answer.outcomes,
+        alreadyRunning: 'alreadyRunning' in answer ? answer.alreadyRunning : [],
+      });
       // Sessions are starting: the Issues tab's picks have been used.
-      if (answer.outcomes.some((o) => o.ok)) useSelectionStore.getState().clear(projectId);
+      if (!epicBody && answer.outcomes.some((o) => o.ok))
+        useSelectionStore.getState().clear(projectId);
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -168,15 +223,20 @@ export function LaunchForm({ request, onClose }: { request: LaunchRequest; onClo
   };
 
   const count = preview.length;
-  const title = sent
-    ? count === 1
-      ? 'Sent'
-      : `Sent ${count}`
-    : skill
-      ? skillLabel(skill)
-      : count > 1
-        ? `Send ${count} agents`
-        : 'Send an agent';
+  const title =
+    epicN !== null
+      ? sent
+        ? `Running epic #${epicN}`
+        : `Run epic #${epicN}`
+      : sent
+        ? count === 1
+          ? 'Sent'
+          : `Sent ${count}`
+        : skill
+          ? skillLabel(skill)
+          : count > 1
+            ? `Send ${count} agents`
+            : 'Send an agent';
 
   return (
     <div
@@ -189,7 +249,11 @@ export function LaunchForm({ request, onClose }: { request: LaunchRequest; onClo
       onKeyDown={onKey}
       onClick={backdrop}
     >
-      <Pane title="Launch" meta={`from ${FROM[request.from]}`} className="act-launch-pane">
+      <Pane
+        title="Launch"
+        meta={`from ${FROM[request.from]}`}
+        className={epicN === null ? 'act-launch-pane' : 'act-launch-pane act-launch-epic'}
+      >
         <div className="act-launch-head">
           <h2 id="act-launch-title" className="act-launch-title">
             {title}
@@ -223,13 +287,47 @@ export function LaunchForm({ request, onClose }: { request: LaunchRequest; onClo
               </Field>
             )}
 
-            <Field label="issues">
-              <IssuePicker
-                issues={issues}
-                titles={(n) => issueState[`${projectId}#${n}`]?.title}
-                onChange={setIssues}
-              />
-            </Field>
+            {epicN === null ? (
+              <Field label="issues">
+                <IssuePicker
+                  issues={issues}
+                  titles={(n) => issueState[`${projectId}#${n}`]?.title}
+                  onChange={setIssues}
+                />
+              </Field>
+            ) : (
+              <section className="lf-epic" aria-labelledby="lf-epic-title">
+                <header className="lf-epic-head">
+                  <h3 id="lf-epic-title" className="label">
+                    #{epicN} {epicIssue?.title ?? ''} · sub-issues
+                  </h3>
+                  {layout && <span className="lf-epic-plan">{epicPlanText(layout, epicN)}</span>}
+                </header>
+                {layout ? (
+                  <>
+                    <EpicGraph layout={layout} label={`Sub-issues of #${epicN}`} />
+                    <EpicLegend />
+                    {layout.external.length > 0 && (
+                      <p className="lf-epic-outside">
+                        <span className="label">outside the epic</span>{' '}
+                        {layout.external
+                          .map(
+                            (x) =>
+                              `${x.ref} ${x.state === 'unknown' ? 'never seen, so counted open' : x.state}`,
+                          )
+                          .join(' · ')}
+                      </p>
+                    )}
+                  </>
+                ) : null}
+                <p className="lf-epic-terms">
+                  Start launches only the ready ones, through the queue like any launch. Each of the
+                  rest starts by itself once what it waits on merges, and{' '}
+                  <code>/close-epic {epicN}</code> runs last, when every sub-issue is closed.{' '}
+                  <strong>Signal never merges:</strong> only a merge you make lets the next one go.
+                </p>
+              </section>
+            )}
 
             <Field label="skill">
               <select
@@ -280,10 +378,10 @@ export function LaunchForm({ request, onClose }: { request: LaunchRequest; onClo
               />
             </Field>
 
-            <Field label="where">
-              {targets ? (
+            <Field label="where" hint={epicN === null ? undefined : EPIC_HINT}>
+              {offeredTargets ? (
                 <div className="lf-targets" role="radiogroup" aria-label="where">
-                  {targets.map((t) => (
+                  {offeredTargets.map((t) => (
                     <label key={t.target} className="lf-target" data-on={t.target === target}>
                       <input
                         type="radio"
@@ -344,7 +442,13 @@ export function LaunchForm({ request, onClose }: { request: LaunchRequest; onClo
                 </span>
               )}
               <Button type="submit" disabled={!!blocker || sending || !targets}>
-                {sending ? 'starting…' : count > 1 ? `Launch ${count}` : 'Launch'}
+                {sending
+                  ? 'starting…'
+                  : epicN !== null
+                    ? 'Start'
+                    : count > 1
+                      ? `Launch ${count}`
+                      : 'Launch'}
               </Button>
             </div>
           </form>
@@ -356,13 +460,14 @@ export function LaunchForm({ request, onClose }: { request: LaunchRequest; onClo
 
 // --- After Launch: each session, followed until it's on the Board ---------------------------
 
-function Sent({
-  sent,
-  onClose,
-}: {
-  sent: { at: number; outcomes: LaunchOutcome[] };
-  onClose: () => void;
-}) {
+interface SentLaunch {
+  at: number;
+  outcomes: LaunchOutcome[];
+  /** An epic's open sub-issues that had a live run already, left to it (#165). */
+  alreadyRunning: number[];
+}
+
+function Sent({ sent, onClose }: { sent: SentLaunch; onClose: () => void }) {
   const runs = useSignal((s) => s.state.runs);
   const sessions = useSignal((s) => s.state.sessions);
   // When each session first showed up in the state, for "on the Board in 1.4 s". Marked as the
@@ -385,17 +490,27 @@ function Sent({
   const inCloud = stages.some((s) => s.stage === 'cloud');
   const refused = stages.filter((s) => s.stage === 'refused').length;
   const queued = stages.filter((s) => s.stage === 'queued').length;
+  const blocked = stages.filter((s) => s.stage === 'blocked').length;
+  const left = sent.alreadyRunning.map((n) => `#${n}`).join(', ');
   const note = onBoard
     ? 'all on the Board · closing'
     : refused === stages.length
       ? 'nothing started'
-      : queued > 0
-        ? `${queued === stages.length ? (queued === 1 ? 'queued' : `all ${queued} queued`) : `${queued} queued`} · ${slots.used} of ${slots.budget ?? '?'} slots used · each starts by itself when one frees`
-        : inCloud && stages.every((s) => s.stage === 'cloud' || s.stage === 'board')
-          ? 'started · the cloud has no Board row; its link is here, its claims on the Board'
-          : refused > 0
-            ? `${refused} refused · following the rest to the Board`
-            : 'following each session to the Board';
+      : blocked > 0
+        ? [
+            `${blocked} blocked · each starts by itself when what it waits on merges`,
+            queued > 0 && `${queued} queued`,
+            left && `${left} already running, left to it`,
+          ]
+            .filter(Boolean)
+            .join(' · ')
+        : queued > 0
+          ? `${queued === stages.length ? (queued === 1 ? 'queued' : `all ${queued} queued`) : `${queued} queued`} · ${slots.used} of ${slots.budget ?? '?'} slots used · each starts by itself when one frees`
+          : inCloud && stages.every((s) => s.stage === 'cloud' || s.stage === 'board')
+            ? 'started · the cloud has no Board row; its link is here, its claims on the Board'
+            : refused > 0
+              ? `${refused} refused · following the rest to the Board`
+              : 'following each session to the Board';
 
   // Everything is on the Board: leave it on screen a beat, then close. A cloud launch stays
   // open, since its claude.ai link is the one place to follow it from (#21 §6).
@@ -471,6 +586,12 @@ function stageText(stage: Stage) {
       return '✗ refused';
     case 'queued':
       return `⧗ ${queuedText(stage.position, stage.of)}`;
+    case 'blocked':
+      return stage.paused !== null
+        ? `◌ paused · #${stage.paused} didn’t finish`
+        : stage.closeOut
+          ? `◌ blocked · runs when all ${stage.waitingOn.length} close`
+          : `◌ blocked · waits on ${stage.waitingOn.join(', ')}`;
     case 'starting':
       return '… starting';
     case 'linked':

@@ -1,5 +1,6 @@
 import type { Issue, Note, Project, PullRequest, Snapshot } from '@signal/shared';
 import type { Command, CommandContext, CommandSource } from '../actions/seams';
+import { runnableEpic } from '../actions/launch/model';
 import { openKeysHelp } from '../keys/help';
 import { NEEDS_DECISION } from '../routes/field/needs';
 import { webUrl } from '../routes/field/model';
@@ -31,7 +32,7 @@ export function openExternal(href: string): void {
 }
 
 /** How an Issue focus action reads as a sentence about one issue. */
-const JOIN: Record<string, string> = { 'send-agent': 'to', memo: 'for' };
+const JOIN: Record<string, string> = { 'send-agent': 'to', memo: 'for', 'run-epic': '' };
 
 const visible = (state: Snapshot): Project[] =>
   Object.values(state.projects)
@@ -204,11 +205,12 @@ function issueCommands(issue: Issue, project: Project, skills: Snapshot['skills'
       const run = action.run;
       if (!run) continue;
       if (action.deciding && !issue.labels.includes(NEEDS_DECISION)) continue;
+      if (action.epic && !runnableEpic(issue)) continue;
       const pending = action.blocked?.(skills, projectId) ?? action.pending;
       out.push({
         id: `issue:${action.key}:${ref}`,
-        label: `${action.label} ${JOIN[action.key] ?? 'on'} #${n}`,
-        group: action.key === 'send-agent' || action.key === 'memo' ? 'launch' : 'go',
+        label: [action.label, JOIN[action.key] ?? 'on', `#${n}`].filter(Boolean).join(' '),
+        group: action.key in JOIN ? 'launch' : 'go',
         hint: `${issue.title} · ${project.name}`,
         keywords: [issue.title, ...keywords],
         ...(pending ? { pending } : {}),
