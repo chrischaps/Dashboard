@@ -74,7 +74,7 @@ const collectors: Collector[] = config.fake
       gitCollector(),
       claimsCollector(),
       sessionsCollector(),
-      githubCollector(),
+      githubCollector({ reserve: registryConfig.githubReserve }),
       worktrees,
       vaultCollector({
         home: config.home,

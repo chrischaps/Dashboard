@@ -155,9 +155,11 @@ fetch_claims() { # <n>...
 }
 
 # "<n> <STATE> <minutes since it closed, or ->" for each issue GitHub knows,
-# in one GraphQL call. A number with no issue fails the whole batch, so then
-# it asks one issue at a time.
-JQ_STATE='"\(.number) \(.state) \(if .closedAt then ((now - (.closedAt | fromdateiso8601)) / 60 | floor) else "-" end)"'
+# in one GraphQL call. A number with no issue fails the whole batch, and so
+# does a spent GraphQL budget, so then it asks one issue at a time over REST,
+# whose budget is separate (#180). It reads both shapes: GraphQL's closedAt
+# and OPEN/CLOSED/MERGED, REST's closed_at and open/closed.
+JQ_STATE='"\(.number) \(.state | ascii_upcase) \((.closedAt // .closed_at) as $c | if $c then ((now - ($c | fromdateiso8601)) / 60 | floor) else "-" end)"'
 issue_states() { # <n>...
   local n q="" out
   [ $# -gt 0 ] || return 0
@@ -170,7 +172,47 @@ issue_states() { # <n>...
     echo "$out"
     return 0
   fi
-  for n in "$@"; do gh issue view "$n" --json number,state,closedAt -q "$JQ_STATE" 2>/dev/null || true; done
+  for n in "$@"; do gh api "repos/{owner}/{repo}/issues/$n" -q "$JQ_STATE" 2>/dev/null || true; done
+}
+
+# Everything else here talks to GitHub over REST. gh issue view/edit/comment
+# and gh pr view/create spend the GraphQL budget, which an hour of busy agents
+# can use up while REST's has barely moved; then land pushed the branch and
+# couldn't open its PR (#180).
+add_label() { # <n>: the claimed label, made the first time it's needed
+  gh api "repos/{owner}/{repo}/labels" -f name="$LABEL" -f color=FBCA04 \
+    -f description="an agent holds claim/issue-<n>" >/dev/null 2>&1 || true
+  gh api "repos/{owner}/{repo}/issues/$1/labels" -f "labels[]=$LABEL" >/dev/null 2>&1 || true
+}
+
+drop_label() { # <n>...
+  local n
+  for n in "$@"; do gh api -X DELETE "repos/{owner}/{repo}/issues/$n/labels/$LABEL" >/dev/null 2>&1 || true; done
+}
+
+# The url of branch's open PR, or nothing.
+pr_of_branch() { # <branch>
+  gh api -X GET "repos/{owner}/{repo}/pulls" -F head="{owner}:$1" -f state=open -q '.[0].html_url // empty'
+}
+
+# Open a PR from branch to base with the title and body gh pr create --fill
+# gives (gh's initDefaultTitleBody): one commit's subject and body; for
+# several, the branch name with - and _ as spaces, and "- **subject**" for
+# each commit, oldest first. Merges are left out, as gh's log --cherry does.
+# Prints the PR's url.
+open_pr() { # <base> <branch>
+  local b=$1 branch=$2 range shas title body
+  range="$REMOTE/$b..HEAD"
+  shas=$(git rev-list --no-merges "$range")
+  if [ "$(wc -l <<<"$shas")" = 1 ]; then
+    title=$(git log -1 --format=%s "$shas")
+    # gh keeps %b's trailing newline; $() would strip it without the x.
+    body=$(git log -1 --format=%bx "$shas"); body=${body%x}
+  else
+    title=$(tr '_-' '  ' <<<"$branch")
+    body=$(git log --no-merges --reverse --format='- **%s**' "$range")$'\n'
+  fi
+  gh api "repos/{owner}/{repo}/pulls" -f base="$b" -f head="$branch" -f title="$title" -f body="$body" -q .html_url
 }
 
 # The "<STATE> <minutes>" of n in issue_states' output (or the sha of n in
@@ -313,7 +355,8 @@ cmd_claim() {
   [ -z "$override" ] || [ -n "$steal" ] || die "--override goes with --steal"
   ref=$(ref_of "$n")
   if gh_on; then
-    state=$(gh issue view "$n" --json state -q .state)
+    state=$(gh api "repos/{owner}/{repo}/issues/$n" -q 'if .pull_request then "a pull request" else (.state | ascii_upcase) end') \
+      || die "couldn't read #$n from GitHub"
     [ "$state" = OPEN ] || die "#$n is $state"
   fi
 
@@ -394,10 +437,9 @@ override: $override")
     echo "$agent" >"$(record_of "$n")"
   fi
   if gh_on; then
-    gh issue edit "$n" --add-label "$LABEL" >/dev/null 2>&1 \
-      || { gh label create "$LABEL" --color FBCA04 --description "an agent holds claim/issue-<n>" >/dev/null 2>&1 \
-           && gh issue edit "$n" --add-label "$LABEL" >/dev/null 2>&1; } || true
-    gh issue comment "$n" --body "Claimed by \`$agent\` on \`$(hostname)\`${note:+, $note}." >/dev/null || true
+    add_label "$n"
+    gh api "repos/{owner}/{repo}/issues/$n/comments" \
+      -f body="Claimed by \`$agent\` on \`$(hostname)\`${note:+, $note}." >/dev/null || true
   fi
   echo "claimed #$n as $agent${note:+, ${note//\`/}}"
   if [ -n "$make_wt" ]; then
@@ -421,7 +463,7 @@ cmd_release() {
   git push -q --force-with-lease="$(ref_of "$n"):$sha" "$REMOTE" ":$(ref_of "$n")" \
     || die "release of #$n was rejected"
   rm -f "$(record_of "$n")"
-  gh_on && { gh issue edit "$n" --remove-label "$LABEL" >/dev/null 2>&1 || true; }
+  ! gh_on || drop_label "$n"
   echo "released #$n"
 }
 
@@ -485,7 +527,7 @@ cmd_reap() {
     fi
     [ ${#kept[@]} -eq 0 ] || echo "kept $(printf '#%s ' "${kept[@]}")(changed since listed: renewed or stolen)"
     if [ ${#reaped[@]} -gt 0 ]; then
-      gh issue edit "${reaped[@]}" --remove-label "$LABEL" >/dev/null 2>&1 || true
+      drop_label "${reaped[@]}"
       for n in "${reaped[@]}"; do rm -f "$(record_of "$n")"; done
       echo "reaped ${#reaped[@]} claim(s) on closed issues: $(printf '#%s ' "${reaped[@]}")"
     fi
@@ -564,7 +606,7 @@ cmd_merged() {
 run_verify() { echo "verifying: $1"; bash -c "$1" || die "verify failed; fix it, commit, land again"; }
 
 cmd_land() {
-  local n=${1:?issue number} verify="" attempt b branch
+  local n=${1:?issue number} verify="" attempt b branch url
   shift
   if [ "${1:-}" = --verify ]; then verify=${2:?--verify needs a command}; else verify=$DEFAULT_VERIFY; fi
   require_mine "$n" >/dev/null
@@ -583,11 +625,12 @@ cmd_land() {
     [ -z "$verify" ] || run_verify "$verify"
     git push -q -u "$REMOTE" "HEAD:refs/heads/$branch" || die "push of $branch was rejected; fetch, catch up with $REMOTE/$branch, land again"
     if gh_on; then
-      if gh pr view "$branch" --json url -q .url >/dev/null 2>&1; then
-        echo "pushed $branch; its PR: $(gh pr view "$branch" --json url -q .url)"
+      url=$(pr_of_branch "$branch" 2>/dev/null || true)
+      if [ -n "$url" ]; then
+        echo "pushed $branch; its PR: $url"
       else
-        gh pr create --base "$b" --head "$branch" --fill >/dev/null || die "pushed $branch, but couldn't open a PR; open it by hand"
-        echo "opened $(gh pr view "$branch" --json url -q .url)"
+        url=$(open_pr "$b" "$branch") && [ -n "$url" ] || die "pushed $branch, but couldn't open a PR; open it by hand"
+        echo "opened $url"
       fi
     else
       echo "pushed $branch"

@@ -33,12 +33,22 @@ export function parseGhOutput(stdout: string): GhResponse {
   return { status: Number.isFinite(status) ? status : null, headers, body };
 }
 
+/**
+ * A wait, and whose it is: GitHub's (`retry-after`, `limited`), or Signal's own choice to leave
+ * the last `reserve` points of the hour for everything else on the account (`reserve`, #179).
+ */
+export interface RateLimitWait {
+  untilMs: number;
+  why: string;
+  kind: 'retry-after' | 'limited' | 'reserve';
+}
+
 /** How long GitHub has asked us to wait, if it has; null when it hasn't. */
 export function rateLimitWait(
   res: GhResponse,
   now: Date,
   options: { reserve: number; stderr?: string },
-): { untilMs: number; why: string } | null {
+): RateLimitWait | null {
   const h = res.headers;
   const nowMs = now.getTime();
   const resetMs = h['x-ratelimit-reset'] ? Number(h['x-ratelimit-reset']) * 1000 : NaN;
@@ -52,15 +62,32 @@ export function rateLimitWait(
 
   // A secondary limit says how long in Retry-After; the hourly one says when in X-RateLimit-Reset.
   if (Number.isFinite(retryAfter) && (limited || retryAfter > 0))
-    return { untilMs: nowMs + retryAfter * 1000, why: `retry-after ${retryAfter}s` };
+    return {
+      untilMs: nowMs + retryAfter * 1000,
+      why: `retry-after ${retryAfter}s`,
+      kind: 'retry-after',
+    };
   if (limited)
     return {
       untilMs: Number.isFinite(resetMs) && resetMs > nowMs ? resetMs : nowMs + 60_000,
       why: 'rate limited',
+      kind: 'limited',
     };
   // Not limited yet, but close: stop before the last few points so nothing else of the user's
   // that uses gh is starved.
   if (Number.isFinite(remaining) && remaining < options.reserve && resetMs > nowMs)
-    return { untilMs: resetMs, why: `${remaining} points left` };
+    return { untilMs: resetMs, why: `${remaining} points left`, kind: 'reserve' };
   return null;
+}
+
+/** The hourly budget as one answer's headers state it; null when they don't. */
+export function rateLimitBudget(
+  res: GhResponse,
+): { remaining: number; limit: number | null; resetMs: number } | null {
+  const h = res.headers;
+  const remaining = Number(h['x-ratelimit-remaining'] ?? NaN);
+  const resetMs = Number(h['x-ratelimit-reset'] ?? NaN) * 1000;
+  const limit = Number(h['x-ratelimit-limit'] ?? NaN);
+  if (!Number.isFinite(remaining) || !Number.isFinite(resetMs)) return null;
+  return { remaining, limit: Number.isFinite(limit) ? limit : null, resetMs };
 }

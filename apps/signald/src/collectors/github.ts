@@ -25,8 +25,15 @@ import {
   type RepoData,
 } from './github/query.js';
 import { quotaTracker } from './github/quota.js';
-import { parseGhOutput, rateLimitWait, type GhResponse } from './github/response.js';
+import {
+  parseGhOutput,
+  rateLimitBudget,
+  rateLimitWait,
+  type GhResponse,
+  type RateLimitWait,
+} from './github/response.js';
 import { ghProblem } from './problems.js';
+import { BUILT_IN_CONFIG } from '../registry/config.js';
 import type { SourceProblem } from '@signal/shared';
 
 export interface GithubOptions {
@@ -41,7 +48,10 @@ export interface GithubOptions {
   activeWindowMs?: number;
   /** How far back "recently closed" reaches. */
   closedWindowMs?: number;
-  /** Points of the hourly budget to leave for everything else that uses gh. */
+  /**
+   * Points of the hourly budget to leave for everything else that uses gh: the agents, other
+   * machines. `githubReserve` in the config (#179); its built-in value when unset.
+   */
   reserve?: number;
   /** How many repos are queried at once. */
   concurrency?: number;
@@ -54,15 +64,26 @@ export interface GithubOptions {
 
 interface RepoState {
   nextAt: number;
+  /** Its schedule's interval, before any pacing stretches it. */
   intervalMs: number;
   failing: boolean;
+  /** The points its last poll cost (#179), for pacing; a guess until it has polled. */
+  cost: number;
 }
+
+/** What a repo's poll is taken to cost before it has said: 3–4 points, more with epics. */
+const POLL_COST_GUESS = 4;
+
+/** Minutes of an hour's readings before the rest of the account's spend is taken as a trend. */
+const TREND_MINUTES = 3;
 
 /**
  * GitHub issues, labels, CI (#7, DESIGN.md §6) and pull requests (#77). One GraphQL query per repo through the
  * user's own `gh` sign-in, for every tracked project with a GitHub remote. Active repos are
  * polled every minute; a repo that stays quiet doubles its wait up to 15 minutes. When GitHub
- * says to wait (Retry-After, or the hourly budget nearly spent) every repo waits.
+ * says to wait (Retry-After, or the hourly budget spent) every repo waits. The budget is shared
+ * with every agent on the account (#179), so Signal also stops itself at a reserve, and before
+ * that it stretches every interval so the points above the reserve last until the reset.
  * It only reads: nothing here creates, edits, labels or closes anything.
  */
 export function githubCollector(options: GithubOptions = {}): Collector {
@@ -107,6 +128,11 @@ export interface GithubPoller {
   pausedUntil(): number;
   /** Reads the budget with `gh api rate_limit` (free) and hands it to the meter (#181). */
   readQuota(): Promise<void>;
+  /**
+   * How much every interval is stretched to make the budget last (#179): 1 when it isn't,
+   * Infinity below the reserve.
+   */
+  pace(): number;
   /** Each repo's schedule, for tests and the manual script. */
   schedule(): ReadonlyMap<string, Readonly<RepoState>>;
 }
@@ -118,7 +144,7 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
   const quietMs = options.quietMs ?? 15 * 60_000;
   const activeWindowMs = options.activeWindowMs ?? 60 * 60_000;
   const closedWindowMs = options.closedWindowMs ?? 48 * 60 * 60_000;
-  const reserve = options.reserve ?? 200;
+  const reserve = options.reserve ?? BUILT_IN_CONFIG.githubReserve;
   const concurrency = options.concurrency ?? 4;
   const wakeMs = options.wakeMs ?? 10_000;
   const log = options.log ?? (() => {});
@@ -127,6 +153,7 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
   // #31: GitHub reads as well as its best repo this tick. A quiet repo waits up to quietMs.
   const health = ctx.health('github', quietMs);
   let pausedUntil = 0;
+  let pausedBy: RateLimitWait['kind'] = 'limited';
   let firstRound = true;
   // #181: the budget as Signal's own queries and the free read see it, and Signal's share.
   const quota = quotaTracker({ reserve, now });
@@ -135,23 +162,127 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
     if (reading) ctx.quota(reading);
   };
   let quotaFailing = false;
+  // #179: the hour's budget, as the lowest `remaining` read before its reset. GitHub's counter
+  // isn't strictly monotonic (75, 423, 137 in a row on 2026-10-30), so a high reading never
+  // raises it; a later reset starts the next hour. `first` and `own` say how much of the drop
+  // since the hour's first reading was Signal's: the rest is the agents and other machines.
+  let budget: {
+    remaining: number;
+    limit: number | null;
+    resetMs: number;
+    first: number;
+    firstAt: number;
+    own: number;
+  } | null = null;
+  let pacing = false;
 
-  /** Records a wait GitHub asked for. Returns true if polling should stop now. */
+  const note = (res: GhResponse) => {
+    const read = rateLimitBudget(res);
+    if (!read) return;
+    const at = now().getTime();
+    if (!budget || read.resetMs > budget.resetMs + 60_000 || budget.resetMs <= at)
+      budget = { ...read, first: read.remaining, firstAt: at, own: 0 };
+    else
+      budget = {
+        ...budget,
+        remaining: Math.min(budget.remaining, read.remaining),
+        own: budget.own + (res.body?.data?.rateLimit?.cost ?? 0),
+      };
+  };
+
+  /** Points a minute the rest of the account is spending this hour; 0 until there's a trend. */
+  const othersPerMinute = (at: number): number => {
+    if (!budget) return 0;
+    const minutes = (at - budget.firstAt) / 60_000;
+    if (minutes < TREND_MINUTES) return 0;
+    return Math.max(0, budget.first - budget.remaining - budget.own) / minutes;
+  };
+
+  /** Records a wait GitHub asked for, or the reserve calls for. True if polling should stop now. */
   const honour = (res: GhResponse, stderr: string): boolean => {
-    const wait = rateLimitWait(res, now(), { reserve, stderr });
+    note(res);
+    const at = now().getTime();
+    const wait: RateLimitWait | null =
+      rateLimitWait(res, new Date(at), { reserve, stderr }) ??
+      (budget && budget.remaining < reserve && budget.resetMs > at
+        ? { untilMs: budget.resetMs, why: `${budget.remaining} points left`, kind: 'reserve' }
+        : null);
     if (!wait) return false;
-    if (wait.untilMs > pausedUntil) {
-      if (pausedUntil <= now().getTime())
+    // GitHub's own word wins over the reserve when both end at once.
+    if (wait.untilMs > pausedUntil || (wait.untilMs === pausedUntil && wait.kind !== 'reserve')) {
+      if (pausedUntil <= at)
         log(`pausing until ${new Date(wait.untilMs).toISOString()} (${wait.why})`);
       pausedUntil = wait.untilMs;
+      pausedBy = wait.kind;
     }
     return true;
   };
 
-  const query = async (args: string[]) => {
+  /**
+   * #179: how much to stretch every interval so the points above the reserve last until the
+   * reset. 1 while they will; above it when the schedule, at what each repo's polls cost, would
+   * spend them sooner. What the rest of the account spends at its rate so far comes off first,
+   * since the agents' work matters more than a fresher Signal. Never more than turns a minute
+   * into the quiet wait, so the data thins out instead of stopping dead at the reserve.
+   */
+  const pace = (at: number): number => {
+    if (!budget || budget.resetMs <= at) return 1;
+    const spare = budget.remaining - reserve;
+    if (spare <= 0) return Infinity;
+    const minutes = (budget.resetMs - at) / 60_000;
+    const wanted =
+      minutes * [...repos.values()].reduce((sum, s) => sum + s.cost / (s.intervalMs / 60_000), 0);
+    const left = spare - othersPerMinute(at) * minutes;
+    const most = quietMs / activeMs;
+    return left <= 0 ? most : Math.min(most, Math.max(1, wanted / left));
+  };
+
+  /** When a repo polled at `at` is next due: its interval, paced, but never stretched past the reset. */
+  const nextPoll = (at: number, intervalMs: number): number => {
+    const p = pace(at);
+    // Below the reserve the pace is Infinity, and the pause says so instead.
+    const stretching = p > 1 && Number.isFinite(p);
+    if (stretching !== pacing) {
+      pacing = stretching;
+      log(
+        pacing
+          ? `pacing: ${budget!.remaining - reserve} points above the reserve until ${new Date(budget!.resetMs).toISOString()}, the rest of the account spending ${Math.round(othersPerMinute(at))} a minute; polls stretched ×${p.toFixed(1)}`
+          : 'pacing off: the budget lasts until the reset',
+      );
+    }
+    if (p === 1) return at + intervalMs;
+    return Math.min(at + intervalMs * p, Math.max(at + intervalMs, budget!.resetMs));
+  };
+
+  /** Why the poller is waiting and until when, for the Field's GitHub health (#179). */
+  const pauseProblem = (): SourceProblem => {
+    const until = new Date(pausedUntil).toLocaleTimeString([], {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    if (pausedBy !== 'reserve')
+      return {
+        code: 'rate-limited',
+        // #181: how much of the hour is gone, and how much was Signal's, when the meter knows.
+        message: spentMessage(quota.reading(now(), pausedUntil)),
+        hint: `Reading resumes by ${until} on its own. The GitHub meter in the Field's header shows who spent the hour.`,
+      };
+    const points = (n: number) => n.toLocaleString('en-US');
+    const left = budget
+      ? `${points(budget.remaining)}${budget.limit ? ` of ${points(budget.limit)}` : ''} GitHub points are left this hour. `
+      : '';
+    return {
+      code: 'reserve',
+      message: `Signal paused until ${until} to leave GitHub quota for agents`,
+      hint: `${left}Signal keeps the last ${points(reserve)} for agents and other machines, and reads again at ${until} on its own. \`githubReserve\` in config.local.json sets how many. The GitHub meter in the Field's header shows who spent the hour.`,
+    };
+  };
+
+  const query = async (args: string[], tally?: { points: number }) => {
     const result = await gh(['api', 'graphql', '-i', ...args]);
     const res = parseGhOutput(result.stdout);
     quota.observe(res);
+    if (tally) tally.points += res.body?.data?.rateLimit?.cost ?? 0;
     return { result, res, limited: honour(res, result.stderr) };
   };
 
@@ -163,11 +294,12 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
     id: string,
     vars: string[],
     nodes: RepoData['open']['nodes'],
+    tally: { points: number },
   ): Promise<Map<number, SubIssueLink[]> | undefined> => {
     const epics = openEpics(id, nodes);
     if (epics.length === 0) return new Map();
     for (const relations of [true, false]) {
-      const res = await query(['-f', `query=${epicQuery(epics, relations)}`, ...vars]);
+      const res = await query(['-f', `query=${epicQuery(epics, relations)}`, ...vars], tally);
       const data = res.res.body?.data?.repository as unknown as EpicData | null | undefined;
       if (res.result.exitCode === 0 && data)
         return new Map(
@@ -187,7 +319,11 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
     const [owner, name] = id.split('/') as [string, string];
     const since = new Date(now().getTime() - closedWindowMs).toISOString();
     const vars = ['-f', `owner=${owner}`, '-f', `name=${name}`];
-    const first = await query(['-f', `query=${REPO_QUERY}`, ...vars, '-f', `since=${since}`]);
+    const tally = { points: 0 };
+    const first = await query(
+      ['-f', `query=${REPO_QUERY}`, ...vars, '-f', `since=${since}`],
+      tally,
+    );
     const repo = first.res.body?.data?.repository;
     if (first.result.exitCode !== 0 || !repo) {
       if (first.limited) {
@@ -217,13 +353,10 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
     let page: IssuePage = repo.open;
     let complete = true;
     while (page.pageInfo.hasNextPage && page.pageInfo.endCursor) {
-      const next = await query([
-        '-f',
-        `query=${OPEN_PAGE_QUERY}`,
-        ...vars,
-        '-f',
-        `after=${page.pageInfo.endCursor}`,
-      ]);
+      const next = await query(
+        ['-f', `query=${OPEN_PAGE_QUERY}`, ...vars, '-f', `after=${page.pageInfo.endCursor}`],
+        tally,
+      );
       const more = next.res.body?.data?.repository?.open;
       if (next.result.exitCode !== 0 || !more) {
         complete = false;
@@ -233,7 +366,8 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
       page = more;
     }
 
-    const links = await readEpics(id, vars, open);
+    const links = await readEpics(id, vars, open, tally);
+    if (tally.points > 0) state.cost = tally.points;
     const events = diffGithub(ctx.snapshot(), id, repo, open, complete, startOfDay(now()), links);
     if (events.length > 0) ctx.publish(...events);
 
@@ -243,21 +377,25 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
     state.intervalMs = active
       ? activeMs
       : Math.min(Math.max(state.intervalMs, activeMs) * 2, quietMs);
-    state.nextAt = Math.max(at + state.intervalMs, pausedUntil);
+    state.nextAt = Math.max(nextPoll(at, state.intervalMs), pausedUntil);
     return 'ok';
   };
 
   return {
     async tick() {
       const at = now().getTime();
-      if (at < pausedUntil) return pausedUntil - at;
+      if (at < pausedUntil) {
+        health.fail(pauseProblem());
+        return pausedUntil - at;
+      }
 
       const ids = githubProjects(ctx.snapshot());
       // Nothing to ask GitHub about is not a failure: there's simply no GitHub data.
       if (ids.length === 0) health.ok();
       for (const id of repos.keys()) if (!ids.includes(id)) repos.delete(id);
       for (const id of ids)
-        if (!repos.has(id)) repos.set(id, { nextAt: 0, intervalMs: activeMs, failing: false });
+        if (!repos.has(id))
+          repos.set(id, { nextAt: 0, intervalMs: activeMs, failing: false, cost: POLL_COST_GUESS });
 
       const due = [...repos]
         .filter(([, s]) => s.nextAt <= at)
@@ -269,15 +407,13 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
           ...(await Promise.all(due.slice(i, i + concurrency).map(([id, s]) => pollRepo(id, s)))),
         );
       }
-      // #181: a pause says so even when a repo read before it, since nothing more is read until then.
-      if (outcomes.includes('ok') && now().getTime() >= pausedUntil) health.ok();
-      else if (outcomes.includes('limited') || now().getTime() < pausedUntil)
-        health.fail({
-          code: 'rate-limited',
-          message: spentMessage(quota.reading(now(), pausedUntil)),
-          hint: `Reading resumes by ${new Date(pausedUntil).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} on its own. The GitHub meter in the Field's header shows who spent the hour.`,
-        });
-      else {
+      // A read that came back is fresh even when it also started a pause: record it, then say
+      // why Signal stops reading and when it starts again (#179).
+      const paused = now().getTime() < pausedUntil;
+      if (outcomes.includes('ok')) health.ok();
+      if (paused || (outcomes.includes('limited') && !outcomes.includes('ok')))
+        health.fail(pauseProblem());
+      else if (!outcomes.includes('ok')) {
         const failed = outcomes.filter((o): o is SourceProblem => typeof o === 'object');
         // A tool or network failure says more than one repo's own trouble.
         const worst = failed.find((p) => p.code !== 'repo') ?? failed[0];
@@ -314,6 +450,7 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
       }
       shareQuota();
     },
+    pace: () => pace(now().getTime()),
     schedule: () => repos,
   };
 }

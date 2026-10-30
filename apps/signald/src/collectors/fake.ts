@@ -13,6 +13,7 @@ import {
 } from '@signal/shared';
 import type { Collector, CollectorContext } from './collector.js';
 import type { IssueDetails } from './github/issue.js';
+import { BUILT_IN_CONFIG } from '../registry/config.js';
 
 const PROJECT = 'demo/workshop';
 const ISSUES = [
@@ -255,7 +256,7 @@ export function quotaAt(at: Date): GithubQuota {
     graphql: { limit: 5000, used: Math.min(5000, signal + agents), resetAt: reset },
     core: { limit: 5000, used: Math.round(minute * 0.8), resetAt: reset },
     signalUsed: signal,
-    reserve: 200,
+    reserve: BUILT_IN_CONFIG.githubReserve,
     pausedUntil: null,
   };
 }
