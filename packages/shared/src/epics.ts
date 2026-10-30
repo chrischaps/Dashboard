@@ -1,4 +1,5 @@
-import type { Issue } from './model.ts';
+import type { Issue, IssueRef, IssueState } from './model.ts';
+import { issueKey } from './model.ts';
 
 // Epics (#134). An epic is a tracking issue: its work lives in its sub-issues, each claimed and
 // landed on its own, and the next-issue skill never picks the epic itself. GitHub doesn't close
@@ -32,4 +33,203 @@ export function subIssueProgress(i: Pick<Issue, 'subIssues'>): string | null {
   const sub = i.subIssues;
   if (!sub || sub.total === 0) return null;
   return `${sub.completed}/${sub.total} sub-issue${sub.total === 1 ? '' : 's'} closed`;
+}
+
+// Dependency graph (#164). Running an epic (#163) launches each sub-issue once what it depends on
+// has closed, so it needs one answer: which are ready, and which wait on what. Dependencies have
+// two sources, GitHub's blocked-by relations and the `### Depends on` line Request Work writes in
+// each body (DESIGN.md §13). They can disagree, so the graph takes their union and says where
+// each edge came from; a repo that won't give relations still has its bodies.
+
+/**
+ *   ready    open, and nothing it depends on is still open
+ *   waiting  open, with `waitingOn` naming what's still open
+ *   done     closed
+ */
+export type EpicNodeState = 'ready' | 'waiting' | 'done';
+
+export interface EpicNode {
+  n: number;
+  title: string;
+  state: EpicNodeState;
+  /** The open blockers, as GitHub writes them: `#12`, or `owner/repo#12` for another repo. */
+  waitingOn: string[];
+}
+
+/** `from` blocks `to`. `from` is a ref (`#12`); `to` is always one of the epic's sub-issues. */
+export interface EpicEdge {
+  from: string;
+  to: number;
+  source: 'github' | 'body' | 'both';
+  /** `from` isn't one of the epic's own sub-issues. */
+  external: boolean;
+}
+
+/** A blocker outside the epic. 'unknown' (never seen) counts as open: better late than early. */
+export interface ExternalBlocker {
+  ref: string;
+  n: number;
+  repo?: string;
+  state: IssueState | 'unknown';
+}
+
+interface EpicGraphParts {
+  epic: number;
+  /** Blockers before what they block, then by number. */
+  nodes: EpicNode[];
+  edges: EpicEdge[];
+  external: ExternalBlocker[];
+}
+
+/** A graph with a cycle is rejected (`ok: false`), but keeps its parts so it can be drawn. */
+export type EpicGraph =
+  | (EpicGraphParts & { ok: true })
+  | (EpicGraphParts & { ok: false; error: string; cycle: number[] });
+
+/**
+ * The dependency graph of an epic's sub-issues, from the links the collector stored on it and
+ * the issues as the snapshot has them now, so closing a blocker frees what it blocked without
+ * waiting for the epic's next read. Pure: it never asks GitHub.
+ */
+export function epicGraph(
+  epic: Pick<Issue, 'projectId' | 'n' | 'subIssueLinks'>,
+  issues: Readonly<Record<string, Pick<Issue, 'state'>>>,
+): EpicGraph {
+  const links = epic.subIssueLinks ?? [];
+  const own = new Set(links.map((l) => l.n));
+  const here = epic.projectId;
+  const known = (repo: string, n: number) => issues[issueKey(repo, n)]?.state;
+
+  const edges: EpicEdge[] = [];
+  const external = new Map<string, ExternalBlocker>();
+  const blockers = new Map<number, string[]>();
+  for (const link of links) {
+    const from = new Map<string, EpicEdge>();
+    const add = (ref: IssueRef, source: 'github' | 'body') => {
+      const repo = ref.repo && ref.repo.toLowerCase() !== here.toLowerCase() ? ref.repo : undefined;
+      if (!repo && (ref.n === link.n || ref.n === epic.n)) return;
+      const key = repo ? `${repo}#${ref.n}` : `#${ref.n}`;
+      const seen = from.get(key);
+      if (seen) {
+        if (seen.source !== source) seen.source = 'both';
+        return;
+      }
+      const isOwn = !repo && own.has(ref.n);
+      from.set(key, { from: key, to: link.n, source, external: !isOwn });
+      if (!isOwn && !external.has(key))
+        external.set(key, {
+          ref: key,
+          n: ref.n,
+          ...(repo ? { repo } : {}),
+          state: known(repo ?? here, ref.n) ?? (source === 'github' ? ref.state : 'unknown'),
+        });
+    };
+    for (const ref of link.blockedBy ?? []) add(ref, 'github');
+    for (const n of link.dependsOn) add({ n, state: 'open' }, 'body');
+    edges.push(...from.values());
+    blockers.set(link.n, [...from.keys()]);
+  }
+
+  const stateOf = new Map(links.map((l) => [l.n, known(here, l.n) ?? l.state]));
+  const isOpen = (ref: string): boolean => {
+    const ext = external.get(ref);
+    return ext ? ext.state !== 'closed' : stateOf.get(Number(ref.slice(1))) === 'open';
+  };
+  const titles = new Map(links.map((l) => [l.n, l.title]));
+  const node = (n: number): EpicNode => {
+    const title = titles.get(n)!;
+    if (stateOf.get(n) === 'closed') return { n, title, state: 'done', waitingOn: [] };
+    const waitingOn = blockers.get(n)!.filter(isOpen);
+    return { n, title, state: waitingOn.length ? 'waiting' : 'ready', waitingOn };
+  };
+
+  // Kahn's order over the epic's own edges: whatever it can't place depends on a cycle.
+  const inner = edges
+    .filter((e) => !e.external)
+    .map((e): [number, number] => [Number(e.from.slice(1)), e.to]);
+  const all = [...own].sort((a, b) => a - b);
+  const order = topoOrder(all, inner);
+  const parts = { epic: epic.n, edges, external: [...external.values()] };
+  if (order.length === all.length) return { ok: true, ...parts, nodes: order.map(node) };
+
+  const placed = new Set(order);
+  const cycle = findCycle(
+    all.filter((n) => !placed.has(n)),
+    inner,
+  );
+  return {
+    ok: false,
+    ...parts,
+    nodes: [...order, ...all.filter((n) => !placed.has(n))].map(node),
+    cycle,
+    error: `Dependency cycle: ${[...cycle, cycle[0]].map((n) => `#${n}`).join(' → ')}`,
+  };
+}
+
+/** The nodes, each after everything that blocks it, ties by number. */
+function topoOrder(nodes: number[], edges: [number, number][]): number[] {
+  const into = new Map(nodes.map((n) => [n, 0]));
+  for (const [, to] of edges) into.set(to, into.get(to)! + 1);
+  const order: number[] = [];
+  const free = nodes.filter((n) => into.get(n) === 0);
+  while (free.length) {
+    const n = free.shift()!;
+    order.push(n);
+    for (const [from, to] of edges) {
+      if (from !== n) continue;
+      into.set(to, into.get(to)! - 1);
+      if (into.get(to) === 0) free.push(to);
+    }
+    free.sort((a, b) => a - b);
+  }
+  return order;
+}
+
+/**
+ * One cycle among the nodes Kahn's order couldn't place, starting at its lowest: [3, 5] reads
+ * #3 → #5 → #3. Each of those still has a blocker among them, so walking from blocked to
+ * blocker never runs out, and the first node it meets twice closes a cycle. Never loops forever.
+ */
+function findCycle(stuck: number[], edges: [number, number][]): number[] {
+  const left = new Set(stuck);
+  const blockerOf = (n: number) =>
+    edges
+      .filter(([from, to]) => to === n && left.has(from))
+      .map(([from]) => from)
+      .sort((a, b) => a - b)[0]!;
+  const path: number[] = [];
+  let at = stuck[0]!;
+  while (!path.includes(at)) {
+    path.push(at);
+    at = blockerOf(at);
+  }
+  const cycle = path.slice(path.indexOf(at)).reverse();
+  const low = cycle.indexOf(Math.min(...cycle));
+  return [...cycle.slice(low), ...cycle.slice(0, low)];
+}
+
+const ISSUE_REF = /(?<![\w/#])#(\d+)\b/g;
+
+/**
+ * The issues a body says it depends on (DESIGN.md §13): the `#n`s of its `### Depends on`
+ * section, before `Part of`, `Blocks` or `May duplicate`, which name other relations. A body
+ * written by hand may say `Depends on #12, #14.` on a line of its own instead. `Nothing.` and
+ * a ticket named by its title (filed before it had a number) give none.
+ */
+export function dependsOnIssues(body: string): number[] {
+  const section =
+    /^#{2,4}[ \t]*Depends on[ \t]*\r?$([\s\S]*?)(?=^#{1,6}\s|^---[ \t]*\r?$|$(?![\s\S]))/im.exec(
+      body,
+    );
+  const lines = section
+    ? [section[1]!]
+    : [...body.matchAll(/^[ \t]*(?:[-*][ \t]*)?\**Depends on\**:?\**[ \t]+(.*#\d.*)$/gim)].map(
+        (m) => m[1]!,
+      );
+  const found = new Set<number>();
+  for (const line of lines) {
+    const own = line.split(/\b(?:Part of|Blocks|May duplicate)\b/i)[0]!;
+    for (const m of own.matchAll(ISSUE_REF)) found.add(Number(m[1]));
+  }
+  return [...found];
 }

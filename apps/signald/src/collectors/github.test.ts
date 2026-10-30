@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { emptySnapshot, issueKey, reduce, type Project } from '@signal/shared';
+import { emptySnapshot, epicGraph, issueKey, reduce, type Project } from '@signal/shared';
 import type { RunResult } from '../run.js';
 import { Store } from '../store/store.js';
 import { contextFor } from './collector.js';
@@ -232,6 +232,138 @@ describe('github collector', () => {
     await poller.tick();
     expect(store.cursor()).toBe(before + 1);
     expect(store.snapshot().issues['a/b#101']!.subIssues).toEqual({ total: 7, completed: 7 });
+  });
+
+  describe("an epic's dependency graph (#164)", () => {
+    // Epic #10: A (#11), then B (#12) and C (#13) after A. B's link is GitHub's; C's is only in
+    // its body, as Request Work writes it.
+    const sub = (n: number, state: string, body: string, blockedBy: number[] = []) => ({
+      number: n,
+      title: `Ticket ${n}`,
+      state,
+      body,
+      blockedBy: {
+        nodes: blockedBy.map((b) => ({
+          number: b,
+          state: 'OPEN',
+          repository: { nameWithOwner: 'a/b' },
+        })),
+      },
+      repository: { nameWithOwner: 'a/b' },
+    });
+    const subs = (aState = 'OPEN') => [
+      sub(11, aState, '### Depends on\nNothing. Part of #10. Blocks #12, #13.'),
+      sub(12, 'OPEN', '### Depends on\n#11. Part of #10.', [11]),
+      sub(13, 'OPEN', '### Depends on\n#11. Part of #10.'),
+      // Another repo's sub-issue isn't this repo's to launch.
+      { ...sub(4, 'OPEN', ''), repository: { nameWithOwner: 'x/y' } },
+    ];
+    const epicNode = {
+      ...issueNode(10, undefined, ['epic']),
+      subIssuesSummary: { total: 3, completed: 0 },
+    };
+    const epicAnswer = (nodes: unknown[]): RunResult => ({
+      stdout: http(200, {}, { data: { repository: { e10: { subIssues: { nodes } } } } }),
+      stderr: '',
+      exitCode: 0,
+    });
+    const isEpicQuery = (args: string[]) => args.some((a) => a.includes('subIssues(first'));
+
+    function epicSetup(answer: (args: string[]) => RunResult) {
+      const store = Store.open({ path: ':memory:' });
+      const calls: string[][] = [];
+      const clock = { t: T0 };
+      const poller = githubPoller(contextFor(store, 'github'), {
+        gh: async (args) => {
+          calls.push(args);
+          return isEpicQuery(args)
+            ? answer(args)
+            : ok({ open: [epicNode, issueNode(11), issueNode(12), issueNode(13)] });
+        },
+        now: () => new Date(clock.t),
+        log: () => {},
+      });
+      store.publish({ kind: 'project.upserted', project: project('a/b') });
+      return { store, calls, poller, clock };
+    }
+
+    it("reads the open epics' sub-issues, both kinds of link, in one more query", async () => {
+      const { store, calls, poller } = epicSetup(() => epicAnswer(subs()));
+      await poller.tick();
+      expect(calls.filter(isEpicQuery)).toHaveLength(1);
+      expect(calls.find(isEpicQuery)!.join(' ')).toMatch(/e10: issue\(number: 10\)/);
+      const epic = store.snapshot().issues['a/b#10']!;
+      expect(epic.subIssueLinks).toEqual([
+        { n: 11, title: 'Ticket 11', state: 'open', blockedBy: [], dependsOn: [] },
+        {
+          n: 12,
+          title: 'Ticket 12',
+          state: 'open',
+          blockedBy: [{ n: 11, state: 'open' }],
+          dependsOn: [11],
+        },
+        { n: 13, title: 'Ticket 13', state: 'open', blockedBy: [], dependsOn: [11] },
+      ]);
+      // An ordinary issue carries none, and the graph reads straight off the snapshot.
+      expect('subIssueLinks' in store.snapshot().issues['a/b#11']!).toBe(false);
+      const g = epicGraph(epic, store.snapshot().issues);
+      expect(g.nodes.map((n) => [n.n, n.state, n.waitingOn])).toEqual([
+        [11, 'ready', []],
+        [12, 'waiting', ['#11']],
+        [13, 'waiting', ['#11']],
+      ]);
+    });
+
+    it("asks again without blockedBy when GitHub doesn't know the field, and uses the bodies", async () => {
+      const { store, calls, poller } = epicSetup((args) =>
+        args.join(' ').includes('blockedBy')
+          ? {
+              stdout: http(
+                200,
+                {},
+                {
+                  errors: [{ message: "Field 'blockedBy' doesn't exist on type 'Issue'" }],
+                },
+              ),
+              stderr: "gh: Field 'blockedBy' doesn't exist on type 'Issue'",
+              exitCode: 1,
+            }
+          : epicAnswer(subs().map((s) => ({ ...s, blockedBy: undefined }))),
+      );
+      await poller.tick();
+      expect(calls.filter(isEpicQuery)).toHaveLength(2);
+      const epic = store.snapshot().issues['a/b#10']!;
+      expect(epic.subIssueLinks!.map((l) => [l.n, l.blockedBy, l.dependsOn])).toEqual([
+        [11, null, []],
+        [12, null, [11]],
+        [13, null, [11]],
+      ]);
+      expect(epicGraph(epic, store.snapshot().issues).edges.map((e) => e.source)).toEqual([
+        'body',
+        'body',
+      ]);
+    });
+
+    it('keeps the stored links when the epic read fails, and asks nothing of a repo without epics', async () => {
+      let fail = false;
+      const { store, poller, clock } = epicSetup(() =>
+        fail
+          ? { stdout: '', stderr: 'gh: Bad gateway (HTTP 502)', exitCode: 1 }
+          : epicAnswer(subs()),
+      );
+      await poller.tick();
+      fail = true;
+      const before = store.cursor();
+      clock.t += 16 * 60_000;
+      await poller.tick();
+      expect(store.cursor()).toBe(before);
+      expect(store.snapshot().issues['a/b#10']!.subIssueLinks).toHaveLength(3);
+
+      const plain = setup(() => ok({ open: [issueNode(1)] }));
+      plain.store.publish({ kind: 'project.upserted', project: project('a/c') });
+      await plain.poller.tick();
+      expect(plain.calls).toHaveLength(1);
+    });
   });
 
   it('only asks about shown projects with a GitHub remote, and only reads', async () => {

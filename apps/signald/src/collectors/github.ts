@@ -1,13 +1,25 @@
-import type { CiRun, Issue, Project, PullRequest, SignalEvent, Snapshot } from '@signal/shared';
-import { issueKey, pullKey } from '@signal/shared';
+import type {
+  CiRun,
+  Issue,
+  Project,
+  PullRequest,
+  SignalEvent,
+  Snapshot,
+  SubIssueLink,
+} from '@signal/shared';
+import { isEpic, issueKey, pullKey } from '@signal/shared';
 import { run, type RunResult } from '../run.js';
 import type { Collector, CollectorContext } from './collector.js';
 import {
+  EPICS_PER_POLL,
   OPEN_PAGE_QUERY,
   REPO_QUERY,
+  epicQuery,
   toCiRuns,
   toIssue,
   toPullRequest,
+  toSubIssueLinks,
+  type EpicData,
   type IssuePage,
   type RepoData,
 } from './github/query.js';
@@ -125,6 +137,31 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
     return { result, res, limited: honour(res, result.stderr) };
   };
 
+  // #164: the open epics' sub-issues and their dependencies, in a second query only a repo with
+  // epics pays for. A GitHub that doesn't know `blockedBy` is asked again without it, and its
+  // bodies' Depends on lines are all the graph has. Undefined when the read failed, so the
+  // links already stored stay as they were.
+  const readEpics = async (
+    id: string,
+    vars: string[],
+    nodes: RepoData['open']['nodes'],
+  ): Promise<Map<number, SubIssueLink[]> | undefined> => {
+    const epics = openEpics(id, nodes);
+    if (epics.length === 0) return new Map();
+    for (const relations of [true, false]) {
+      const res = await query(['-f', `query=${epicQuery(epics, relations)}`, ...vars]);
+      const data = res.res.body?.data?.repository as unknown as EpicData | null | undefined;
+      if (res.result.exitCode === 0 && data)
+        return new Map(
+          epics.map((n) => [n, toSubIssueLinks(id, data[`e${n}`] ?? null, relations)]),
+        );
+      const unknownField = res.res.body?.errors?.some((e) => /blockedBy/.test(e.message));
+      if (!relations || !unknownField || res.limited) break;
+    }
+    log(`${id}: couldn't read its epics' sub-issues; keeping what was stored`);
+    return undefined;
+  };
+
   /** How one repo's poll went: read, told to wait, or failed and why. */
   type Outcome = 'ok' | 'limited' | SourceProblem;
 
@@ -178,7 +215,8 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
       page = more;
     }
 
-    const events = diffGithub(ctx.snapshot(), id, repo, open, complete, startOfDay(now()));
+    const links = await readEpics(id, vars, open);
+    const events = diffGithub(ctx.snapshot(), id, repo, open, complete, startOfDay(now()), links);
     if (events.length > 0) ctx.publish(...events);
 
     const at = now().getTime();
@@ -246,6 +284,15 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
   };
 }
 
+/** The open epics among a repo's issues (#164), the most recently updated first. */
+export function openEpics(projectId: string, nodes: RepoData['open']['nodes']): number[] {
+  return nodes
+    .filter((node) => isEpic(toIssue(projectId, node, 'open')))
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+    .map((node) => node.number)
+    .slice(0, EPICS_PER_POLL);
+}
+
 /** The projects worth asking GitHub about: shown, with a github.com remote and an owner/repo id. */
 export function githubProjects(state: Snapshot): string[] {
   return Object.values(state.projects)
@@ -261,7 +308,7 @@ export function githubProjects(state: Snapshot): string[] {
  * #8's, so an issue keeps the claim the store already has. An open issue that's no longer
  * open on GitHub and wasn't in the recently-closed list (closed long ago, transferred,
  * deleted) is marked closed, but only when the open list is known to be complete. PRs are
- * `diffPulls`'.
+ * `diffPulls`'. `links` are the open epics' sub-issues (#164); undefined keeps the stored ones.
  */
 export function diffGithub(
   state: Snapshot,
@@ -270,16 +317,20 @@ export function diffGithub(
   open: RepoData['open']['nodes'],
   complete: boolean,
   midnight: Date = startOfDay(new Date()),
+  links?: ReadonlyMap<number, SubIssueLink[]>,
 ): SignalEvent[] {
   const events: SignalEvent[] = [];
   const seen = new Set<number>();
   const upsert = (fresh: Issue) => {
     seen.add(fresh.n);
     const current = state.issues[issueKey(projectId, fresh.n)];
+    const subIssueLinks =
+      fresh.state !== 'open' ? undefined : links ? links.get(fresh.n) : current?.subIssueLinks;
     const next: Issue = {
       ...fresh,
       claimedBy: current?.claimedBy ?? null,
       claimedAt: current?.claimedAt ?? null,
+      ...(subIssueLinks ? { subIssueLinks } : {}),
     };
     if (!sameIssue(current, next)) events.push({ kind: 'issue.updated', issue: next });
   };
@@ -417,7 +468,9 @@ function sameIssue(a: Issue | undefined, b: Issue): boolean {
     JSON.stringify(a.labels) === JSON.stringify(b.labels) &&
     // Closing a sub-issue changes its parent's counts but not always its updatedAt.
     a.subIssues?.total === b.subIssues?.total &&
-    a.subIssues?.completed === b.subIssues?.completed
+    a.subIssues?.completed === b.subIssues?.completed &&
+    // A sub-issue's blocker or Depends on line can change without touching the epic.
+    JSON.stringify(a.subIssueLinks) === JSON.stringify(b.subIssueLinks)
   );
 }
 
