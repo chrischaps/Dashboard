@@ -57,18 +57,22 @@ describe('fieldCounts', () => {
       s3: session('s3', 'waiting'),
       s4: session('s4', 'done'),
       s5: session('s5', 'failed'),
+      // Nor its sessions (#154): the Working pane leaves them out.
+      s6: { ...session('s6', 'working'), projectId: 'a/hid' },
+      s7: { ...session('s7', 'working'), projectId: null },
     };
     state.issues = {
       'a/x#1': issue('a/x', 1, { labels: ['needs-decision'] }),
       'a/x#2': issue('a/x', 2, { claimedBy: 'MSI-1' }),
       'a/x#3': issue('a/x', 3, { labels: ['needs-decision'], state: 'closed' }),
-      // A hidden project's decision isn't on the Field, so it doesn't count.
+      // A hidden project's issues aren't on the Field, so they don't count, open or claimed.
       'a/hid#4': issue('a/hid', 4, { labels: ['needs-decision'] }),
+      'a/hid#5': issue('a/hid', 5, { claimedBy: 'MSI-2' }),
     };
     expect(fieldCounts(state)).toEqual({
-      open: 3,
-      sessions: 3,
-      working: 2,
+      open: 2,
+      sessions: 4,
+      working: 3,
       claims: 1,
       needs: 1,
     });

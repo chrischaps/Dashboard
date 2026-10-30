@@ -1,0 +1,246 @@
+/* Hiding a project (#154): the pane's hide tab, the Field bar's Hidden list and the toast. */
+
+/* --- The hide tab: on the pane's own plane, so it turns and sets back with it ------------ */
+
+.field-hide-plane {
+  --z: var(--depth-0-z);
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  transform: perspective(var(--perspective)) translateZ(var(--z))
+    rotateY(calc(var(--tilt, 0deg) * var(--tilt-scale)));
+  transition: transform var(--t-hover) var(--ease);
+}
+.field-hide-plane[data-depth='1'] {
+  --z: var(--depth-1-z);
+}
+.field-hide-plane[data-depth='2'] {
+  --z: var(--depth-2-z);
+}
+.field-hide-plane[data-depth='3'] {
+  --z: var(--depth-3-z);
+}
+
+/* A glass tab hanging on the bottom edge, clear of the corner bracket. */
+.field-hide {
+  position: absolute;
+  right: 26px;
+  bottom: 0;
+  transform: translateY(50%);
+  padding: 3px 9px 2px;
+  font: inherit;
+  font-family: var(--face-body);
+  font-size: var(--fs-label);
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
+  color: var(--muted);
+  background: var(--ground-mid);
+  border: 1px solid var(--edge-faint);
+  cursor: pointer;
+  pointer-events: auto;
+  opacity: 0;
+  transition:
+    opacity var(--t-hover) var(--ease),
+    color var(--t-hover) var(--ease),
+    border-color var(--t-hover) var(--ease);
+}
+.field-slot:hover .field-hide,
+.field-list li:hover .field-hide,
+.field-hide:focus-visible {
+  opacity: 1;
+}
+.field-hide:hover,
+.field-hide:focus-visible {
+  color: var(--ice);
+  border-color: var(--edge-lit);
+}
+.field-hide:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+.field-hide:disabled {
+  cursor: progress;
+  opacity: 0.5;
+}
+/* A small pane keeps the tab inside its width. */
+.field-slot:has(.pane[data-size='xs']) .field-hide {
+  right: 10px;
+}
+/* No hover to find it by: always shown. */
+@media (hover: none) {
+  .field-hide {
+    opacity: 1;
+  }
+}
+.field-list li {
+  position: relative;
+}
+
+/* --- The Hidden list ---------------------------------------------------------------------- */
+
+.field-hidden {
+  position: relative;
+}
+
+.field-hidden-toggle {
+  color: var(--muted);
+}
+.field-hidden-toggle[aria-expanded='true'] {
+  color: var(--ice);
+  border-color: var(--edge-lit);
+}
+
+.field-hidden-list {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + 8px);
+  right: 0;
+  width: min(360px, calc(100vw - 32px));
+  box-sizing: border-box;
+  padding: 14px 16px;
+  background: var(--ground-mid);
+  background-image: var(--glass);
+  border: 1px solid var(--edge);
+  box-shadow: var(--glow);
+}
+
+.field-hidden-head {
+  margin: 0 0 8px;
+}
+
+.field-hidden-list ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.field-hidden-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0;
+  border-top: 1px solid var(--edge-faint);
+}
+
+.field-hidden-name {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  font-family: var(--face-display);
+  font-size: var(--fs-title);
+  letter-spacing: var(--track-title);
+  text-transform: uppercase;
+  color: var(--text);
+}
+
+.field-hidden-id {
+  overflow: hidden;
+  font-family: var(--face-body);
+  font-size: var(--fs-label);
+  letter-spacing: 0;
+  text-transform: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+
+.field-hidden-back {
+  flex: none;
+  min-height: 32px;
+  padding: 4px 12px;
+  font: inherit;
+  font-size: var(--fs-small);
+  color: var(--signal);
+  background: var(--glass-tint);
+  border: 1px solid var(--edge);
+  cursor: pointer;
+  transition: border-color var(--t-hover) var(--ease);
+}
+.field-hidden-back:hover {
+  border-color: var(--edge-lit);
+}
+.field-hidden-back:disabled {
+  cursor: progress;
+  opacity: 0.5;
+}
+
+.field-hidden-note {
+  margin: 10px 0 0;
+  font-size: var(--fs-label);
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+/* --- The toast ---------------------------------------------------------------------------- */
+
+.hide-toast {
+  position: fixed;
+  z-index: 60;
+  left: 50%;
+  bottom: 24px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: min(620px, calc(100vw - 32px));
+  box-sizing: border-box;
+  padding: 10px 10px 10px 16px;
+  font-size: var(--fs-body);
+  color: var(--text);
+  background: var(--ground-mid);
+  background-image: var(--glass);
+  border: 1px solid var(--edge);
+  box-shadow: var(--glow);
+  transform: translateX(-50%);
+  animation: hide-toast-in var(--t-settle) var(--ease);
+}
+.hide-toast[data-tone='attention'] {
+  border-color: var(--attention-edge);
+}
+
+@keyframes hide-toast-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 8px);
+  }
+}
+
+.hide-toast-glyph {
+  color: var(--signal);
+}
+.hide-toast[data-tone='attention'] .hide-toast-glyph {
+  color: var(--attention);
+}
+
+.hide-toast-text {
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.hide-toast-undo,
+.hide-toast-close {
+  flex: none;
+  min-height: 32px;
+  padding: 4px 12px;
+  font: inherit;
+  font-size: var(--fs-small);
+  background: none;
+  border: 1px solid transparent;
+  cursor: pointer;
+}
+.hide-toast-undo {
+  color: var(--signal);
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
+  border-color: var(--edge);
+}
+.hide-toast-undo:hover {
+  border-color: var(--edge-lit);
+}
+.hide-toast-close {
+  color: var(--muted);
+}
+.hide-toast-close:hover {
+  color: var(--ice);
+}

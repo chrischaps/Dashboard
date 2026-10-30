@@ -8,6 +8,7 @@ import type { PullDetails } from '../collectors/github/pull.js';
 import type { RunResult } from '../run.js';
 import type { Store } from '../store/store.js';
 import type { VaultQuery } from '../vault/query.js';
+import { hiddenRoutes } from './hidden.js';
 import { issueRoutes } from './issue.js';
 import { launchRoutes } from './launch.js';
 import { prActionRoutes } from './pr-actions.js';
@@ -72,6 +73,11 @@ export interface RouteDeps {
    * after a restart, so it counts the sessions live now. Absent in tests that don't need it.
    */
   ready?: Promise<void>;
+  /**
+   * The registry collector (#154): told to re-read the config after a route writes it, so the
+   * change shows without waiting on a file watcher. Absent in the demo and in most tests.
+   */
+  registry?: { reload(): void };
 }
 
 export type RouteModule = (api: Hono, deps: RouteDeps) => void;
@@ -109,4 +115,6 @@ export const ROUTES: RouteModule[] = [
   requestWorkRoutes,
   /** #106: POST /api/requests/file, an approved proposal by its hash becomes linked issues. */
   requestRoutes,
+  /** #154: POST /api/projects/hidden, hide a project from the UI or bring it back. */
+  hiddenRoutes,
 ];

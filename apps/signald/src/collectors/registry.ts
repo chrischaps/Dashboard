@@ -27,15 +27,27 @@ export interface RegistryOptions {
   log?: (message: string) => void;
 }
 
+/** The registry, and a way to tell it the config files changed. */
+export interface RegistryCollector extends Collector {
+  /**
+   * Re-reads both config files and rescans, as their watcher does. signald calls it after it
+   * writes config.local.json itself (#154), so the change never waits on a file event that
+   * might not come. Before `start`, and with `options.config`, it does nothing.
+   */
+  reload(): void;
+}
+
 /**
  * The project registry (DESIGN.md §6, #4): scans the roots, publishes projects and worktrees,
  * and keeps them current. It watches each root for folders coming and going and each repo's
  * `.git/worktrees` for worktrees added anywhere, including `.claude/worktrees` inside a repo.
  */
-export function registryCollector(options: RegistryOptions): Collector {
+export function registryCollector(options: RegistryOptions): RegistryCollector {
   const log = options.log ?? ((message) => console.log(`registry: ${message}`));
+  let reload = () => {};
   return {
     name: 'registry',
+    reload: () => reload(),
     async start(ctx) {
       const load = () => readConfig(options.home, options.sharedConfigPath, log);
       let config = options.config ?? load();
@@ -118,6 +130,11 @@ export function registryCollector(options: RegistryOptions): Collector {
       };
 
       // Editing either config file applies at once.
+      if (!options.config)
+        reload = () => {
+          config = load();
+          schedule();
+        };
       const configWatchers: FSWatcher[] = [];
       if (!options.config) {
         const files = [
@@ -130,9 +147,7 @@ export function registryCollector(options: RegistryOptions): Collector {
           if (!existsSync(dir!)) continue;
           configWatchers.push(
             watch(dir!, (_event, file) => {
-              if (file !== name) return;
-              config = load();
-              schedule();
+              if (file === name) reload();
             }),
           );
         }
@@ -150,6 +165,7 @@ export function registryCollector(options: RegistryOptions): Collector {
 
       return async () => {
         stopped = true;
+        reload = () => {};
         clearTimeout(timer);
         clearInterval(interval);
         for (const watcher of configWatchers) watcher.close();
