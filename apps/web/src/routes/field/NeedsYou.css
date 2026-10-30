@@ -125,3 +125,17 @@
 .needs-pull {
   padding-bottom: 8px;
 }
+
+/* A stalled epic run (#167): the sub-issue that failed, and under it what it holds. */
+.needs-pulls[data-kind='stall'] .needs-pulls-head {
+  color: var(--alarm);
+}
+.needs-pulls[data-kind='stall'] .needs-n {
+  color: var(--alarm);
+}
+.needs-held {
+  grid-column: 2 / -1;
+  margin-top: -6px;
+  color: var(--muted);
+  font-size: var(--fs-small);
+}

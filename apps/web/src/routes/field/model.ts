@@ -1,5 +1,6 @@
 import type { CiRun, Snapshot } from '@signal/shared';
 import { depthForDays, sizeForOpen, type PaneDepth, type PaneSize } from '../../ui/encodings';
+import { stalls } from './epicRuns';
 import { readyByProject } from './pulls';
 
 /** Each size's box in px. Keep in step with `.pane[data-size]` in ui/Pane.css. */
@@ -18,7 +19,7 @@ export interface FieldProject {
   /** Its page on GitHub; the project shell's header links to it. Its pane opens the shell. */
   href: string | null;
   open: number;
-  /** Open issues labelled `needs-decision`. */
+  /** Open issues labelled `needs-decision`, and epic runs a failure has paused (#167). */
   needs: number;
   /** Open PRs ready for review (#78): its pane's badge. */
   review: number;
@@ -51,6 +52,7 @@ export function fieldProjects(state: Snapshot, now = Date.now()): FieldProject[]
     if (issue.labels.includes('needs-decision'))
       needs.set(issue.projectId, (needs.get(issue.projectId) ?? 0) + 1);
   }
+  for (const s of stalls(state, now)) needs.set(s.projectId, (needs.get(s.projectId) ?? 0) + 1);
   const review = readyByProject(state);
   const touched = new Map<string, string>();
   const bump = (id: string | null, at: string) => {

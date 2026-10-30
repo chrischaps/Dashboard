@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from
 import { Link } from 'react-router';
 import { issueKey, queuedText } from '@signal/shared';
 import { useSlots } from '../../../actions/launch/budget';
+import { heldText, waitingText } from '../../field/epicRuns';
 import { useSignal } from '../../../store/signal';
 import { Pane } from '../../../ui/Pane';
 import { waited, type Decision } from '../../field/needs';
@@ -12,8 +13,12 @@ import { projectPath } from '../route';
 import { board, type WorkingCard } from './lanes';
 import './Board.css';
 
-/** `queued`: a launch waiting for a slot (#133), at the foot of Working. */
-type Tone = 'live' | 'idle' | 'signal' | 'review' | 'landed' | 'attention' | 'queued';
+/**
+ * `queued`: a launch waiting for a slot (#133), at the foot of Working. Under it, `blocked`: an
+ * epic run waiting on a merge, and `paused`: one held behind a failure (#167).
+ */
+type Tone =
+  'live' | 'idle' | 'signal' | 'review' | 'landed' | 'attention' | 'queued' | 'blocked' | 'paused';
 
 /**
  * The Board tab (#14): six lanes side by side, Working · Idle · Claimed · Review · Landed
@@ -40,6 +45,8 @@ export function Board({ projectId }: { projectId: string }) {
   const waiting = lanes.working.filter((c) => c.session.status === 'waiting').length;
   const stale = lanes.claimed.filter((c) => c.stale).length;
   const lingering = lanes.landed.reduce((sum, c) => sum + c.lingering.length, 0);
+  const paused = lanes.blocked.filter((b) => b.paused).length;
+  const held = lanes.blocked.length - paused;
 
   const sessionCard = ({ session, issue, unclaimed, closeout }: WorkingCard) => (
     <Card
@@ -80,6 +87,8 @@ export function Board({ projectId }: { projectId: string }) {
         meta={[
           waiting ? `${waiting} waiting on you` : 'sessions in flight',
           queued.length > 0 && `${queued.length} queued`,
+          held > 0 && `${held} waiting on a merge`,
+          paused > 0 && `${paused} paused`,
         ]
           .filter(Boolean)
           .join(' · ')}
@@ -98,6 +107,26 @@ export function Board({ projectId }: { projectId: string }) {
                 ⧗ {queuedText(position, slots.queue.length)} · waiting for a slot
                 {slots.budget !== null && ` · ${slots.used} / ${slots.budget} slots`}
               </>
+            }
+          />
+        ))}
+        {lanes.blocked.map((b) => (
+          <Card
+            key={b.key}
+            tone={b.paused ? 'paused' : 'blocked'}
+            n={b.n}
+            to={focus(b.hold.closeOut ? b.hold.epic : b.n)}
+            title={b.title}
+            note={
+              <>
+                {b.paused ? '⏸' : '⧖'} {waitingText(b)}
+                {b.hold.closeOut ? ' · ◈ close-out' : ` · epic #${b.hold.epic}`}
+              </>
+            }
+            hint={
+              b.paused
+                ? `#${b.paused.by} ${b.paused.status}: relaunch it, or merge a fix by hand, and this branch carries on`
+                : 'Takes no slot until a merge releases it'
             }
           />
         ))}
@@ -253,12 +282,27 @@ export function Board({ projectId }: { projectId: string }) {
       <Lane
         title="decide"
         tone="attention"
-        count={lanes.decide.length}
-        meta="needs-decision"
+        count={lanes.decide.length + lanes.stalls.length}
+        meta={lanes.stalls.length ? 'needs-decision · stalled epic runs' : 'needs-decision'}
         empty="nothing to decide"
       >
         {lanes.decide.map((d) => (
           <DecideCard key={d.key} decision={d} projectId={projectId} to={focus(d.issue.n)} />
+        ))}
+        {lanes.stalls.map((s) => (
+          <Card
+            key={s.key}
+            tone="attention"
+            n={s.by.n}
+            to={focus(s.epic.n)}
+            title={s.by.title ?? `#${s.by.n}`}
+            note={
+              <>
+                ✗ {s.by.status} · {heldText(s.held)}
+              </>
+            }
+            hint={`Epic #${s.epic.n}: relaunch #${s.by.n}, merge a fix by hand, or cancel the epic run`}
+          />
         ))}
       </Lane>
     </div>

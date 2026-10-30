@@ -6,6 +6,7 @@ import {
   type Slots,
   type Snapshot,
 } from '@signal/shared';
+import { blockedRuns, waitingText } from './epicRuns';
 
 // The Working pane (#89): every session at work across the projects, in one column beside the
 // Field. The sessions collector (#9) already knows all of it; this only arranges it.
@@ -171,4 +172,42 @@ export function slotsMeta(slots: Pick<Slots, 'budget' | 'used' | 'queue'>): stri
   if (slots.budget === null) return null;
   const waiting = slots.queue.length;
   return `${slots.used} / ${slots.budget} slots${waiting > 0 ? ` · ${waiting} queued` : ''}`;
+}
+
+/**
+ * An epic run waiting on a merge (#167), under the queue. It takes no slot, so the slot line
+ * doesn't count it, and it isn't in the queue's order: a merge releases it into the queue.
+ */
+export interface BlockedRow {
+  key: string;
+  runId: string;
+  projectId: string;
+  projectName: string;
+  issue: { n: number; title: string };
+  epic: number;
+  closeOut: boolean;
+  /** "waiting on #164", "paused · #164 failed". */
+  note: string;
+  paused: boolean;
+  /** How long it has waited, in ms. */
+  ms: number;
+}
+
+/** The blocked epic runs as the pane lists them, oldest first. Like the queue, hidden ones show. */
+export function blockedRows(
+  state: Pick<Snapshot, 'projects' | 'issues' | 'runs'>,
+  now = Date.now(),
+): BlockedRow[] {
+  return blockedRuns(state).map((b) => ({
+    key: b.key,
+    runId: b.run.id,
+    projectId: b.projectId,
+    projectName: state.projects[b.projectId]?.name ?? b.projectId,
+    issue: { n: b.n, title: b.title },
+    epic: b.hold.epic,
+    closeOut: !!b.hold.closeOut,
+    note: waitingText(b),
+    paused: b.paused !== null,
+    ms: Math.max(0, now - Date.parse(b.since)),
+  }));
 }

@@ -1,5 +1,6 @@
 import type { Issue, PullRequest, Session, SessionStatus, Snapshot } from '@signal/shared';
 import { epicStage, heldAfterMerge, issueKey, pullSession } from '@signal/shared';
+import { blockedRuns, stalls, type BlockedRun, type Stall } from '../../field/epicRuns';
 import { needsYou, type Decision } from '../../field/needs';
 import { pullStatus, STATUS_ORDER as PULL_ORDER, type PullStatus } from '../../field/pulls';
 
@@ -15,7 +16,11 @@ import { pullStatus, STATUS_ORDER as PULL_ORDER, type PullStatus } from '../../f
  *   idle session still open on one; an earlier landing shows too while such a session lingers.
  *   A merged PR rides on its issue's card when the issue landed too. A card whose claim is
  *   still held says so (#80): merging never releases it, only the claiming session does.
- * - Decide: Needs you (#12) narrowed to this project, oldest first.
+ * - Decide: Needs you (#12) narrowed to this project, oldest first, and the branches of an epic
+ *   run a failure holds (#167).
+ *
+ * Under Working, after the queue, the epic runs waiting on a merge (#167): dashed like queued
+ * cards, but they take no slot.
  *
  * A card on an epic whose sub-issues are all closed says it's ready to close out (#134): its
  * work has landed, but its own Done-when hasn't been checked end to end yet.
@@ -27,6 +32,10 @@ export interface Board {
   review: ReviewCard[];
   landed: LandedCard[];
   decide: Decision[];
+  /** Epic runs waiting on what they depend on, or paused behind a failure (#167). */
+  blocked: BlockedRun[];
+  /** Failed or stopped sub-issues of an epic run, holding the runs behind them (#167). */
+  stalls: Stall[];
 }
 
 export interface WorkingCard {
@@ -196,5 +205,14 @@ export function board(state: Snapshot, projectId: string, now = Date.now()): Boa
   // The same selector as the Field's Needs you, so the two can never disagree.
   const decide = needsYou(state, now).filter((d) => d.issue.projectId === projectId);
 
-  return { working, idle, claimed, review, landed, decide };
+  return {
+    working,
+    idle,
+    claimed,
+    review,
+    landed,
+    decide,
+    blocked: blockedRuns(state, projectId),
+    stalls: stalls(state, now).filter((s) => s.projectId === projectId),
+  };
 }

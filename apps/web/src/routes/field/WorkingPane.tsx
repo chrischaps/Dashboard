@@ -11,12 +11,14 @@ import { PULSE_MS } from './pulse';
 import { queuedText } from '@signal/shared';
 import { cancelQueued, useBudget, useBudgetStore, useSlots } from '../../actions/launch/budget';
 import {
+  blockedRows,
   elapsed,
   moved,
   queuedRows,
   restingLabel,
   slotsMeta,
   workingView,
+  type BlockedRow,
   type QueuedRow,
   type WorkingRow,
 } from './working';
@@ -42,6 +44,7 @@ export function WorkingPane() {
   const slots = useSlots();
   const budget = useBudget();
   const queued = useMemo(() => queuedRows(slots, state, now), [slots, state, now]);
+  const blocked = useMemo(() => blockedRows(state, now), [state, now]);
   const slotLine = slotsMeta(slots);
 
   const n = view.busy.length;
@@ -90,7 +93,7 @@ export function WorkingPane() {
         )
       }
     >
-      {n === 0 && queued.length === 0 ? (
+      {n === 0 && queued.length === 0 && blocked.length === 0 ? (
         <span className="working-empty">
           <span>
             {emptyWords(fresh, 'Nothing running.')} Agents you send show up here while they work.
@@ -115,6 +118,16 @@ export function WorkingPane() {
         <ol className="working-list working-queue" aria-label="Waiting for a slot, next first">
           {queued.map((q) => (
             <QueuedItem key={q.key} row={q} of={queued.length} />
+          ))}
+        </ol>
+      )}
+      {blocked.length > 0 && (
+        <ol
+          className="working-list working-blocked"
+          aria-label="Epic runs waiting on a merge: they take no slot"
+        >
+          {blocked.map((b) => (
+            <BlockedItem key={b.key} row={b} />
           ))}
         </ol>
       )}
@@ -185,6 +198,58 @@ function QueuedItem({ row: q, of }: { row: QueuedRow; of: number }) {
         disabled={busy}
         aria-label={`Cancel ${q.name}: it never starts`}
         title="Take it off the queue; nothing is started"
+        onClick={() => void cancel()}
+      >
+        {busy ? '…' : '×'}
+      </button>
+      {error && <span className="working-acts working-error">{error}</span>}
+    </li>
+  );
+}
+
+/**
+ * An epic run waiting on a merge, or paused behind a failure (#167). It takes no slot, so it has
+ * no place to show; its cancel takes this one run back, as the queue's does.
+ */
+function BlockedItem({ row: b }: { row: BlockedRow }) {
+  const navigate = useNavigate();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const to = projectPath(b.projectId, 'issues', { issue: b.closeOut ? b.epic : b.issue.n });
+  const cancel = async () => {
+    setBusy(true);
+    setError(await cancelQueued(b.runId));
+    setBusy(false);
+  };
+  return (
+    <li className="working-row working-held" data-paused={b.paused || undefined}>
+      <span className="working-glyph" aria-hidden="true">
+        {b.paused ? '⏸' : '⧖'}
+      </span>
+      <button
+        type="button"
+        className="working-main"
+        onClick={() => void navigate(to)}
+        aria-label={`${b.projectName} #${b.issue.n}: ${b.note}, for epic #${b.epic}`}
+      >
+        <span className="working-where">
+          <span className="working-project">{b.projectName}</span>
+          <span className="working-n">#{b.issue.n}</span>
+          <span className="working-title">{b.closeOut ? 'close-out' : b.issue.title}</span>
+        </span>
+        <span className="working-who">
+          {b.note} · epic #{b.epic}
+        </span>
+      </button>
+      <span className="working-age" title="waiting on a merge: no slot held">
+        {elapsed(b.ms)}
+      </span>
+      <button
+        type="button"
+        className="working-cancel"
+        disabled={busy}
+        aria-label={`Cancel #${b.issue.n} in epic #${b.epic}: it never starts`}
+        title="Take it out of the epic run; nothing is started"
         onClick={() => void cancel()}
       >
         {busy ? '…' : '×'}

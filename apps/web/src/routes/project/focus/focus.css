@@ -141,6 +141,99 @@
 .ifocus-closeout code {
   color: var(--ice);
 }
+/*
+ * An epic Signal is running (#167): one hairline bar of where its runs stand, then a line each.
+ * Lime is at work, ice is done or up for merging, the waiting ones are outlines, alarm is a
+ * failure and what it holds.
+ */
+.ifocus-epicrun {
+  margin: 0 0 18px;
+  padding: 10px 16px 6px;
+  border-left: 2px solid var(--signal);
+  background: linear-gradient(90deg, rgb(92 225 255 / 0.05), transparent 70%);
+}
+.ifocus-epicrun-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+.ifocus-epicrun-head h3 {
+  margin: 0;
+  font-weight: 400;
+  color: var(--signal);
+}
+.ifocus-epicrun-bar {
+  display: flex;
+  gap: 2px;
+  height: 3px;
+  margin-bottom: 8px;
+}
+.ifocus-epicrun-bar span {
+  flex-basis: 0;
+  background: var(--step, var(--muted));
+}
+.ifocus-epicrun-bar [data-step='blocked'],
+.ifocus-epicrun-bar [data-step='queued'],
+.ifocus-epicrun-bar [data-step='outside'] {
+  background: none;
+  box-shadow: inset 0 0 0 1px var(--step);
+}
+.ifocus-epicrun-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.ifocus-epicrun-list li {
+  display: grid;
+  grid-template-columns: 1.2em 3.6em 1fr auto;
+  align-items: baseline;
+  gap: 8px;
+  padding: 3px 0;
+  color: var(--text-soft);
+}
+.ifocus-epicrun-glyph,
+.ifocus-epicrun-step {
+  color: var(--step);
+}
+.ifocus-epicrun-n {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.ifocus-epicrun-title {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ifocus-epicrun-step {
+  font-size: var(--fs-small);
+  white-space: nowrap;
+}
+.ifocus-epicrun [data-step='done'],
+.ifocus-epicrun [data-step='review'] {
+  --step: var(--ice);
+}
+.ifocus-epicrun [data-step='running'] {
+  --step: var(--live);
+}
+.ifocus-epicrun [data-step='queued'] {
+  --step: var(--attention-ink);
+}
+.ifocus-epicrun [data-step='blocked'],
+.ifocus-epicrun [data-step='outside'] {
+  --step: var(--muted);
+}
+.ifocus-epicrun [data-step='paused'],
+.ifocus-epicrun [data-step='failed'],
+.ifocus-epicrun [data-step='stopped'] {
+  --step: var(--alarm);
+}
+.ifocus-epicrun-list [data-step='done'] .ifocus-epicrun-title {
+  color: var(--muted);
+}
+
 .ifocus-memo + * {
   padding-top: 14px;
   border-top: 1px solid var(--edge-faint);
