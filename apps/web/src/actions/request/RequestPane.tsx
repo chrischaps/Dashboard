@@ -1,12 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent, MouseEvent } from 'react';
 import {
-  REQUEST_WORK_INSTALL_PATH,
   REQUEST_WORK_STATUS_PATH,
   isRunLive,
   requestWorkSkill,
   type RequestPaneKind,
-  type RequestWorkInstalled,
   type RequestWorkStatus,
   type Run,
   type Skill,
@@ -17,6 +15,7 @@ import { signalFetch } from '../../token';
 import { Pane } from '../../ui/Pane';
 import { Button } from '../../ui/primitives';
 import { ImagesField, TextField } from '../runs/InputFields';
+import { SkillBehind, SkillMissing } from '../skills/InstallSkill';
 import { RunFailure } from '../runs/SkillRunSlot';
 import { runTime, useSkillRunStore } from '../runs/skillRun';
 import { ProposalPanel } from '../runs/proposal/ProposalPanel';
@@ -308,7 +307,7 @@ function Running({ run, skill, projectId }: { run: Run; skill: Skill | null; pro
 
 /**
  * What stands between you and a run: the skill not installed (Signal can install its own
- * copy), or `gh` not signed in. Writing is never blocked; only sending is.
+ * copy, #156's `SkillMissing`), or `gh` not signed in. Writing is never blocked; only sending is.
  */
 export function Readiness({
   skill,
@@ -319,56 +318,16 @@ export function Readiness({
   status: RequestWorkStatus | null;
   onInstalled: () => void;
 }) {
-  const [installing, setInstalling] = useState(false);
+  // What the install said outlives the note that offered it: where the old copy was kept.
   const [said, setSaid] = useState<string | null>(null);
-  const install = async (update = false) => {
-    setInstalling(true);
-    setSaid(null);
-    try {
-      const res = await signalFetch(REQUEST_WORK_INSTALL_PATH, {
-        method: 'POST',
-        ...(update
-          ? { headers: { 'content-type': 'application/json' }, body: '{"update":true}' }
-          : {}),
-      });
-      const body = (await res.json().catch(() => ({}))) as Partial<RequestWorkInstalled> & {
-        error?: string;
-      };
-      if (!res.ok) throw new Error(body.error ?? `signald said ${res.status}`);
-      setSaid(
-        update
-          ? `updated ${body.path}; the old copy is kept at ${body.keptAt}`
-          : `installed to ${body.path}; it appears here in a moment`,
-      );
-      onInstalled();
-    } catch (e) {
-      setSaid(e instanceof Error ? e.message : String(e));
-    } finally {
-      setInstalling(false);
-    }
+  const installed = (line: string) => {
+    setSaid(line);
+    onInstalled();
   };
-
-  if (!skill)
-    return (
-      <div className="req-ready" role="status">
-        <p>
-          <b>The request-work skill isn’t installed.</b> It reads your request against the project
-          and proposes tickets.{' '}
-          {status?.installable
-            ? 'Signal carries a copy in skills/request-work.'
-            : 'Copy skills/request-work from chrischaps/Dashboard into ~/.claude/skills.'}
-        </p>
-        {status?.installable && (
-          <Button variant="ghost" onClick={() => void install(false)} disabled={installing}>
-            {installing ? 'installing…' : 'install to ~/.claude/skills'}
-          </Button>
-        )}
-        {said && <p className="label">{said}</p>}
-      </div>
-    );
+  if (!skill) return <SkillMissing name="request-work" status={status} onInstalled={installed} />;
   if (status && status.gh !== 'ok')
     return (
-      <div className="req-ready" role="status">
+      <div className="act-install" role="status">
         <p>
           <b>{status.gh === 'missing' ? 'There’s no gh here.' : 'gh isn’t signed in.'}</b> The agent
           reads this project’s issues through it.{' '}
@@ -389,20 +348,9 @@ export function Readiness({
   // as that older Request Work did; the update is offered, never forced.
   if (skill.source === 'global' && status?.installed === 'behind')
     return (
-      <div className="req-ready req-behind" role="status">
-        <p>
-          <b>The installed request-work skill is behind Signal’s.</b> This project runs the copy in
-          ~/.claude/skills, and{' '}
-          {status.behind.length === 1 ? 'one file differs' : `${status.behind.length} files differ`}{' '}
-          ({status.behind.slice(0, 3).join(', ')}
-          {status.behind.length > 3 ? ', …' : ''}), so it proposes and files as an older Request
-          Work did.
-        </p>
-        <Button variant="ghost" onClick={() => void install(true)} disabled={installing}>
-          {installing ? 'updating…' : 'update from Signal’s copy'}
-        </Button>
-        {said && <p className="label">{said}</p>}
-      </div>
+      <SkillBehind name="request-work" status={status} onInstalled={installed}>
+        This project runs that copy, so it proposes and files as an older Request Work did.
+      </SkillBehind>
     );
   return said ? (
     <p className="label req-note" role="status">

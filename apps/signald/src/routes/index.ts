@@ -12,7 +12,7 @@ import { issueRoutes } from './issue.js';
 import { launchRoutes } from './launch.js';
 import { prActionRoutes } from './pr-actions.js';
 import { pullRoutes } from './pull.js';
-import { requestWorkRoutes, type RequestWorkDeps } from './request-work.js';
+import { requestWorkRoutes, type CarriedSkillDeps } from './request-work.js';
 import { sessionRoutes } from './sessions.js';
 import { skillRunRoutes } from './skill-runs.js';
 import { skillRoutes } from './skills.js';
@@ -63,8 +63,8 @@ export interface RouteDeps {
   uploads: Uploads;
   /** #120: a folder per skill run whose skill writes its result to a file, `<home>/runs`. */
   resultsDir: string;
-  /** Request Work (#107): where the skill is copied from and to. */
-  requestWork: RequestWorkDeps;
+  /** The skills Signal carries (#107, #156): where they are copied from and to. */
+  carried: CarriedSkillDeps;
   /** #106: filing's module and pace, when a test wants other than file.mjs at its own pace. */
   filing?: FilingDeps;
   /**
@@ -105,7 +105,10 @@ export const ROUTES: RouteModule[] = [
   /** #29: POST /api/sweep/execute, a plan by its hash, re-checked live; the report to the Vault. */
   sweepRoutes,
   // --- M8 · Request Work ---
-  /** #107: GET /api/request-work/status (gh sign-in, installable) and POST …/install. */
+  /**
+   * #107: GET /api/request-work/status (gh sign-in, installable). #156: GET /api/skills/carried
+   * and POST /api/skills/carried/:name/install, for request-work, sweep and decision-memo.
+   */
   requestWorkRoutes,
   /** #106: POST /api/requests/file, an approved proposal by its hash becomes linked issues. */
   requestRoutes,

@@ -56,6 +56,8 @@ Or, with no status line script of your own, wrap one: `"command": "bash ~/dev/Da
 
 ## Skills
 
+Signal installs `sweep`, `request-work` and `decision-memo` itself (#156): on a machine without one, the feature that runs it (the Field's Skills pane, the Request Work pane, Issue focus's memo action) says so, and **install to ~/.claude/skills** copies `skills/<name>` there. Without Signal, copy the folder by hand as each entry below says.
+
 The first piece works today without the dashboard:
 
 - **[Sweep](skills/sweep/SKILL.md)** (#27), a Claude Code skill that inventories idle sessions on closed issues, stale worktrees and cargo caches, gives each one a safe / review / keep verdict with its evidence, and removes only the safe ones after re-checking them. Install it by copying `skills/sweep` to `~/.claude/skills/sweep`, then ask any session to "run sweep". Its plan matches [`result.schema.json`](skills/sweep/result.schema.json), which the Sweep panel (#28) will render.

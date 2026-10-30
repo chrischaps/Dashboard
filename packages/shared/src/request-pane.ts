@@ -7,6 +7,7 @@
 // this file is the UI's half.
 
 import type { Skill } from './actions.ts';
+import type { CarriedSkillStatus } from './carried-skills.ts';
 
 /** The skill's name, in every source: `global:request-work`, `repo:<id>:request-work`. */
 export const REQUEST_WORK_SKILL = 'request-work';
@@ -15,34 +16,15 @@ export const REQUEST_WORK_SKILL = 'request-work';
 export const REQUEST_WORK_STATUS_PATH = '/api/request-work/status';
 
 /**
- * `POST` → 201 `RequestWorkInstalled`: copies Signal's `skills/request-work` to `~/.claude/skills`.
- * `{ "update": true }` replaces an installed copy that is `behind`, and keeps the old one.
+ * The pane's two questions: is `gh` signed in, and how the skill stands in `~/.claude/skills`
+ * (#101). Every project but Signal runs the global copy, so one left behind proposes and files
+ * as an older Request Work did. The install is `carriedSkillInstallPath('request-work')` (#156).
  */
-export const REQUEST_WORK_INSTALL_PATH = '/api/request-work/install';
-
-export interface RequestWorkStatus {
+export interface RequestWorkStatus extends Omit<CarriedSkillStatus, 'name'> {
   /** `ok`: signed in; `signed-out`: `gh auth status` says no; `missing`: there's no `gh`. */
   gh: 'ok' | 'signed-out' | 'missing';
   /** What `gh` said when it isn't `ok`, first line. */
   ghSaid: string | null;
-  /** True when Signal has its own copy of the skill and none is installed globally yet. */
-  installable: boolean;
-  /**
-   * The global copy against Signal's (#101): `none` installed, `current`, or `behind` when a
-   * file Signal carries is missing from it or differs. Every project but Signal runs the global
-   * copy, so one left behind proposes and files as an older Request Work did. `unknown` when
-   * this Signal has no copy of its own to compare with.
-   */
-  installed: 'none' | 'current' | 'behind' | 'unknown';
-  /** For `behind`: the files that differ, as paths inside the skill with `/`. */
-  behind: string[];
-}
-
-export interface RequestWorkInstalled {
-  /** Where it went, with `/`. The skills collector picks it up from there. */
-  path: string;
-  /** On an update, where the copy it replaced was kept, with `/`; otherwise null. */
-  keptAt: string | null;
 }
 
 /** What the requester says it is; `decide` sends no `kind` and lets the agent judge. */

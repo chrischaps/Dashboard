@@ -310,6 +310,56 @@
   color: var(--attention-ink);
 }
 
+/* What stands in the way, said once, without alarm: a skill not installed, gh signed out. */
+.act-install {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+  padding: 12px 14px;
+  font-size: var(--fs-small);
+  color: var(--text-soft);
+  border-left: 2px solid var(--attention);
+  background: rgb(255 159 67 / 0.06);
+}
+.act-install p {
+  margin: 0;
+}
+.act-install b {
+  color: var(--attention-ink);
+  font-weight: 500;
+}
+/* What the install said: a path, in its own case, wrapping rather than widening the column. */
+.label.act-install-said {
+  margin: 0;
+  text-transform: none;
+  letter-spacing: 0;
+  overflow-wrap: anywhere;
+}
+/* Behind, not blocked: the skill still runs, so it reads as a note rather than a stop (#101). */
+.act-install[data-behind] {
+  border-left-color: var(--edge-lit);
+  background: none;
+}
+.act-install[data-behind] b {
+  color: var(--text);
+}
+/* For a machine Signal can't copy to: the command, and a copy button beside it. */
+.act-install-cmd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+}
+.act-install-cmd .act-cmd {
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+/* In a side column (the Field's skills, Issue focus) the note sits tighter. */
+.act-install[data-compact] {
+  padding: 10px 12px;
+}
+
 .act-peek {
   border-top: 1px solid var(--edge-faint);
   padding-top: 12px;

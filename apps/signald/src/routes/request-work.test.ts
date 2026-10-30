@@ -1,8 +1,16 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import type { RequestWorkInstalled, RequestWorkStatus } from '@signal/shared';
+import type { CarriedSkillInstalled, CarriedSkillStatus, RequestWorkStatus } from '@signal/shared';
 import { createApp } from '../app.js';
 import { loadConfig } from '../config.js';
 import type { RunResult } from '../run.js';
@@ -10,12 +18,19 @@ import type { RunResult } from '../run.js';
 function setup(gh: (args: string[]) => Promise<RunResult>) {
   const home = mkdtempSync(join(tmpdir(), 'signal-rw-'));
   const config = loadConfig(['node', 'signald'], { SIGNAL_HOME: home });
-  const source = join(home, 'src', 'request-work');
+  // This checkout's skills/: the three Signal carries, and setup-claims, which it doesn't install.
+  const skills = join(home, 'src');
+  const source = join(skills, 'request-work');
   mkdirSync(join(source, 'scripts'), { recursive: true });
   mkdirSync(join(source, 'eval'), { recursive: true });
   writeFileSync(join(source, 'SKILL.md'), '---\nname: request-work\n---\n');
   writeFileSync(join(source, 'scripts', 'context.mjs'), '');
   writeFileSync(join(source, 'eval', 'run.mjs'), '');
+  for (const name of ['sweep', 'decision-memo', 'setup-claims']) {
+    mkdirSync(join(skills, name, 'scripts'), { recursive: true });
+    writeFileSync(join(skills, name, 'SKILL.md'), `---\nname: ${name}\n---\n`);
+    writeFileSync(join(skills, name, 'scripts', 'run.mjs'), `// ${name}\n`);
+  }
   const skillsDir = join(home, 'claude', 'skills');
   const calls: string[][] = [];
   const app = createApp(config, {
@@ -23,21 +38,31 @@ function setup(gh: (args: string[]) => Promise<RunResult>) {
       calls.push(args);
       return gh(args);
     },
-    requestWork: { source, skillsDir },
+    carried: { source: skills, skillsDir },
   });
-  const url = (path: string) => `http://127.0.0.1:${config.port}/api/request-work/${path}`;
+  const api = (path: string) => `http://127.0.0.1:${config.port}/api/${path}`;
   const headers = { 'x-signal-token': config.token };
+  const post = (path: string, token: boolean, body?: unknown) =>
+    app.request(api(path), {
+      method: 'POST',
+      headers: token ? { ...headers, 'content-type': 'application/json' } : {},
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
   return {
     calls,
+    home,
+    skills,
     skillsDir,
-    status: (token = true) => app.request(url('status'), { headers: token ? headers : {} }),
     source,
+    status: (token = true) =>
+      app.request(api('request-work/status'), { headers: token ? headers : {} }),
+    carried: async (token = true) =>
+      app.request(api('skills/carried'), { headers: token ? headers : {} }),
     install: (token = true, body?: unknown) =>
-      app.request(url('install'), {
-        method: 'POST',
-        headers: token ? { ...headers, 'content-type': 'application/json' } : {},
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      }),
+      post('skills/carried/request-work/install', token, body),
+    /** The name goes into the path as given: a test encodes its own. */
+    installNamed: (name: string, body?: unknown) =>
+      post(`skills/carried/${name}/install`, true, body),
   };
 }
 
@@ -85,7 +110,7 @@ describe('GET /api/request-work/status', () => {
   });
 });
 
-describe('POST /api/request-work/install', () => {
+describe('POST /api/skills/carried/request-work/install', () => {
   it('copies the skill and its scripts, not its eval, once', async () => {
     const t = setup(said(0));
     const res = await t.install();
@@ -125,7 +150,7 @@ describe('POST /api/request-work/install', () => {
     expect((await t.install()).status).toBe(409);
     const res = await t.install(true, { update: true });
     expect(res.status).toBe(201);
-    const { keptAt } = (await res.json()) as RequestWorkInstalled;
+    const { keptAt } = (await res.json()) as CarriedSkillInstalled;
     expect(keptAt).toMatch(/\/skill-backups\/request-work-/);
     expect(readFileSync(join(keptAt!, 'NOTES.md'), 'utf8')).toBe('mine\n');
     expect(readFileSync(join(to, 'scripts', 'context.mjs'), 'utf8')).toBe('// fixed\n');
@@ -137,5 +162,87 @@ describe('POST /api/request-work/install', () => {
     const t = setup(said(0));
     expect((await t.install(false)).status).toBe(403);
     expect(existsSync(join(t.skillsDir, 'request-work'))).toBe(false);
+  });
+});
+
+// #156: Sweep and the decision memo find nothing on a fresh machine; each offers the install.
+describe('the other skills Signal carries', () => {
+  it('lists each one, and what stands', async () => {
+    const t = setup(said(0));
+    const res = await t.carried();
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual<CarriedSkillStatus[]>([
+      { name: 'request-work', installable: true, installed: 'none', behind: [] },
+      { name: 'sweep', installable: true, installed: 'none', behind: [] },
+      { name: 'decision-memo', installable: true, installed: 'none', behind: [] },
+    ]);
+    // It names the folders under your home that hold skills: the token, as skills/doc asks.
+    expect((await t.carried(false)).status).toBe(403);
+  });
+
+  it.each(['sweep', 'decision-memo'])(
+    'installs %s once, then updates it keeping the old copy',
+    async (name) => {
+      const t = setup(said(0));
+      const res = await t.installNamed(name);
+      expect(res.status).toBe(201);
+      const to = join(t.skillsDir, name);
+      expect((await res.json()) as CarriedSkillInstalled).toEqual({
+        path: to.replaceAll('\\', '/'),
+        keptAt: null,
+      });
+      expect(readFileSync(join(to, 'scripts', 'run.mjs'), 'utf8')).toBe(`// ${name}\n`);
+      const line = async () =>
+        ((await (await t.carried()).json()) as CarriedSkillStatus[]).find((s) => s.name === name);
+      expect(await line()).toMatchObject({ installable: false, installed: 'current' });
+
+      expect((await t.installNamed(name)).status).toBe(409);
+      expect((await t.installNamed(name, { update: true })).status).toBe(409);
+
+      writeFileSync(join(t.skills, name, 'scripts', 'run.mjs'), '// fixed\n');
+      writeFileSync(join(to, 'NOTES.md'), 'mine\n');
+      expect(await line()).toMatchObject({ installed: 'behind', behind: ['scripts/run.mjs'] });
+      expect((await t.installNamed(name)).status).toBe(409);
+      const updated = await t.installNamed(name, { update: true });
+      expect(updated.status).toBe(201);
+      const { keptAt } = (await updated.json()) as CarriedSkillInstalled;
+      expect(keptAt).toMatch(new RegExp(`/skill-backups/${name}-`));
+      expect(readFileSync(join(keptAt!, 'NOTES.md'), 'utf8')).toBe('mine\n');
+      expect(readFileSync(join(to, 'scripts', 'run.mjs'), 'utf8')).toBe('// fixed\n');
+      expect(await line()).toMatchObject({ installed: 'current' });
+    },
+  );
+
+  it('says so when this Signal has no copy to install', async () => {
+    const t = setup(said(0));
+    rmSync(join(t.skills, 'sweep'), { recursive: true });
+    expect((await t.installNamed('sweep')).status).toBe(404);
+    expect(existsSync(join(t.skillsDir, 'sweep'))).toBe(false);
+  });
+
+  // Only a name on the list, exactly. A folder that is there but not on it, a path up and out,
+  // an absolute path, a name with a path in it: each is refused, and nothing is copied.
+  it.each([
+    'setup-claims',
+    'Sweep',
+    'sweep ',
+    '__proto__',
+    'constructor',
+    encodeURIComponent('../setup-claims'),
+    encodeURIComponent('../../src/sweep'),
+    encodeURIComponent('sweep/../setup-claims'),
+    encodeURIComponent('sweep/scripts'),
+    encodeURIComponent('..\\setup-claims'),
+    encodeURIComponent('/etc'),
+    encodeURIComponent('C:\\Windows'),
+    '..',
+    '%2e%2e',
+  ])('refuses %s and copies nothing', async (name) => {
+    const t = setup(said(0));
+    const res = await t.installNamed(name);
+    expect(res.status).toBeGreaterThanOrEqual(400);
+    expect(res.status).toBeLessThan(500);
+    expect(existsSync(t.skillsDir) ? readdirSync(t.skillsDir) : []).toEqual([]);
+    expect(existsSync(join(t.home, 'claude', 'skill-backups'))).toBe(false);
   });
 });
