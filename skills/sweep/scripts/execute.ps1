@@ -221,12 +221,23 @@ else {
 
     # ------------------------------------------------------------ phase 4: background sessions
 
+    # `claude stop` takes the short id, never the full uuid (#170). It comes from the live
+    # list, so a plan made before the fix, whose command still holds the uuid, stops too.
+    # A session can end on its own between the re-check and here: that's skipped, not failed.
+    $claude = $(if ($env:SWEEP_TEST_CLAUDE) { $env:SWEEP_TEST_CLAUDE } else { 'claude' })
+    # Only ids and status are wanted here, so no process table (and no RAM figures).
+    function Find-Live([string]$SessionId) { @(Get-ClaudeSessions @{ ById = @{} }) | Where-Object { $_.sessionId -eq $SessionId } | Select-Object -First 1 }
     foreach ($i in @($approved | Where-Object { $_.kind -eq 'session' })) {
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        $live = Find-Live $i.evidence.sessionId
+        if (-not $live) { Add-Result $i 'skipped' 'The session had already ended.' $sw.ElapsedMilliseconds; Say "  skip  $($i.label): already ended" 'Yellow'; continue }
         $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-        $msg = (& claude stop $i.evidence.sessionId 2>&1 | ForEach-Object { "$_" }) -join ' '
+        $msg = (& $claude stop $live.stopId 2>&1 | ForEach-Object { "$_" }) -join ' '
         $code = $LASTEXITCODE
         $ErrorActionPreference = $prev
-        if ($code -eq 0) { Add-Result $i 'done' 'claude stop' } else { Add-Result $i 'failed' "claude stop: $msg" }
+        if ($code -eq 0) { Add-Result $i 'done' "claude stop $($live.stopId)" $sw.ElapsedMilliseconds; Say "  stopped $($i.label)" 'Green' }
+        elseif (-not (Find-Live $i.evidence.sessionId)) { Add-Result $i 'skipped' 'The session had already ended.' $sw.ElapsedMilliseconds; Say "  skip  $($i.label): already ended" 'Yellow' }
+        else { Add-Result $i 'failed' "claude stop $($live.stopId): $msg" $sw.ElapsedMilliseconds; Say "  FAILED  $($i.label): $msg" 'Red' }
     }
 }
 

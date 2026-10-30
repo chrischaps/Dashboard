@@ -109,7 +109,7 @@ The executor:
 2. Re-checks every item against live state: it fetches the default branch, re-lists claims, worktrees and sessions, re-reads git status and issue state, and requires the same HEAD. Anything whose evidence changed is skipped, with the reason.
 3. Deletes cargo caches, and the git-ignored `target/` of each worktree being removed, in parallel.
 4. Re-checks each worktree once more, then runs `git worktree remove <path>` (never `--force`) and `git worktree prune`. Branches are kept.
-5. Runs `claude stop` for safe background sessions.
+5. Runs `claude stop <id>` for safe background sessions, with the short id `claude agents --json` gives (the uuid's first 8 characters; the full uuid finds no job, #170). A session that ended on its own before its stop is skipped, not failed.
 6. Writes a `SweepReport`: free space before and after, and every item's outcome.
 
 Signal's panel does this step itself (#29): **Sweep** posts the run and the plan's hash to signald, which takes the plan from the finished run (never from the browser), recomputes its hash, refuses any item that isn't safe and Sweep's to run, and runs this script with `-IdsFile`. Then it writes the report to the Vault as a note, which shows in the Stream. `skills/sweep/scripts/execute.test.ps1` proves, against a throwaway repo, that a dirty worktree, an unmerged commit, a live claim and a busy session are never removed, even by a plan forged to call them safe.
