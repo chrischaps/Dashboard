@@ -363,6 +363,23 @@ if [ -d "$KIT" ]; then
   WF=$(dirname "$SCRIPT")/../.github/workflows/release-claim.yml
   cmp -s "$WF" "$KIT/../workflows/release-claim.yml" && ok "release-claim.yml matches the kit" \
     || bad "release-claim.yml matches the kit (re-run skills/setup-claims/install.sh)"
+
+  # Updating an earlier install whose .gitignore un-hides settings.json and next-issue (Flint's):
+  # the close-epic skill it adds must not be left hidden.
+  if command -v node >/dev/null; then
+    git init -q "$TMP/old-install"
+    (
+      cd "$TMP/old-install" || exit 1
+      printf '%s\n' '.claude/*' '!.claude/settings.json' '!.claude/skills/' '.claude/skills/*' '!.claude/skills/next-issue/' >.gitignore
+      mkdir -p .claude/skills/next-issue && echo own >.claude/skills/next-issue/SKILL.md
+    )
+    expect 0 "install.sh updates an earlier install" bash "$KIT/../../install.sh" "$TMP/old-install" --base master
+    for f in .claude/settings.json .claude/skills/next-issue/SKILL.md .claude/skills/close-epic/SKILL.md; do
+      git -C "$TMP/old-install" check-ignore -q "$f" && bad "install.sh leaves $f shipped" || ok "install.sh leaves $f shipped"
+    done
+    [ "$(cat "$TMP/old-install/.claude/skills/next-issue/SKILL.md")" = own ] \
+      && ok "install.sh keeps the repo's own next-issue" || bad "install.sh keeps the repo's own next-issue"
+  fi
 fi
 
 echo
