@@ -3,7 +3,7 @@ import { emptySnapshot, pullKey, type PullDetail, type Snapshot } from '@signal/
 import { createApp } from '../../app.js';
 import { loadConfig } from '../../config.js';
 import type { RunResult } from '../../run.js';
-import { pullDetails } from './pull.js';
+import { PULL_QUERY, pullDetails } from './pull.js';
 
 const T0 = new Date('2026-10-29T12:00:00Z');
 const ID = 'chrischaps/Dashboard';
@@ -237,6 +237,39 @@ describe('pullDetails', () => {
       'Accept: application/vnd.github.diff',
       `repos/${ID}/compare/main...${SHA}`,
     ]);
+  });
+
+  it('reads the commits for a git subtree sync, in the same query (#204)', async () => {
+    expect(PULL_QUERY).toContain('history: commits(last: 100) { nodes { commit { message } } }');
+    const sync = {
+      ...node(),
+      history: {
+        nodes: [
+          {
+            commit: {
+              message:
+                "Squashed 'engine/' changes from 3f1a2b4..9c8d7e6\n\ngit-subtree-dir: engine\ngit-subtree-split: 9c8d7e6a1b2c3d4e5f60718293a4b5c6d7e8f901",
+            },
+          },
+          { commit: { message: "Merge commit '9c8d7e6' into engine-sync" } },
+        ],
+      },
+    };
+    const { gh } = fakeGh([graphql({ data: { repository: { pullRequest: sync } } })]);
+    const got = await pullDetails({ snapshot: () => snapshot(), gh, now: () => T0 }).get(ID, 82);
+    expect((got as { detail: PullDetail }).detail.mergeHint).toMatchObject({
+      method: 'merge',
+      source: 'subtree',
+      dirs: ['engine'],
+    });
+
+    // An ordinary PR, and one whose answer has no history at all, merge the project's way.
+    const plain = fakeGh([graphql({ data: { repository: { pullRequest: node() } } })]);
+    const got2 = await pullDetails({ snapshot: () => snapshot(), gh: plain.gh, now: () => T0 }).get(
+      ID,
+      82,
+    );
+    expect((got2 as { detail: PullDetail }).detail.mergeHint).toBeNull();
   });
 
   it('keeps a diff by head commit, and fetches a new one when a push moves the head', async () => {

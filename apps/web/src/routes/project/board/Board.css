@@ -299,3 +299,30 @@ a.board-card-body:focus-visible {
 .board-asleep-claim {
   color: var(--ice);
 }
+
+/* --- The claims kit (#216): this repo's copy lacks a piece of Signal's. It sits atop the claimed
+   lane, the lane it explains: claims that outlive their merges pile up here. Amber on the edge,
+   since it is why cards gather; the copy stays quiet, a fix to run, not an alarm. --- */
+.board-kit {
+  border-left-color: var(--attention);
+  background: rgb(255 159 67 / 0.05);
+}
+.board-kit b {
+  color: var(--text);
+}
+.board-kit-gaps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 4px;
+}
+.board-kit-gaps code {
+  color: var(--attention-ink);
+  overflow-wrap: anywhere;
+}
+.board-kit-from {
+  text-transform: none;
+  letter-spacing: 0;
+  white-space: nowrap;
+}

@@ -3,7 +3,7 @@
 // conversation are fetched when the pane opens, from `GET /api/pull/<owner>/<repo>/<n>`.
 
 import type { Mergeable } from './model.ts';
-import type { MergePolicy } from './pr-actions.ts';
+import type { MergeHint, MergePolicy } from './pr-actions.ts';
 
 /** One check as PR focus lists it. Failing ones go first (`checkRank`). */
 export type CheckOutcome = 'failure' | 'pending' | 'success' | 'neutral' | 'skipped' | 'cancelled';
@@ -74,6 +74,12 @@ export interface PullDetail {
   mergeState: string;
   /** How Approve & merge merges this project's PRs: `signal.config.json`, else squash. */
   policy: MergePolicy;
+  /**
+   * What says this PR should land as a merge commit whatever `policy` says (#204): a commit
+   * carrying `git-subtree-dir:` (a subtree sync), or a description asking for one. PR focus
+   * picks a merge commit for it and asks once more before squashing.
+   */
+  mergeHint: MergeHint | null;
   /** The issues in this repo it closes (`closingIssuesReferences`), for a PR the snapshot lacks. */
   closes: number[];
   additions: number;

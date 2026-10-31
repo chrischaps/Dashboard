@@ -14,8 +14,10 @@ import {
   DEFAULT_MERGE_POLICY,
   collapseReason,
   isCommitSha,
+  mergeHint,
   pullKey,
   splitDiff,
+  subtreeDirs,
 } from '@signal/shared';
 import { run, type RunResult } from '../../run.js';
 import { githubProjects } from '../github.js';
@@ -25,6 +27,10 @@ import { parseGhOutput, rateLimitWait } from './response.js';
  * One pull request in full, for PR focus (#79): the body, every check, the changed files, the
  * conversation. The repo poll (#77) keeps only each PR's headline; this is asked for when a PR
  * is opened, 1 point, plus one REST call for the diff.
+ *
+ * `history` is the last 100 commits' messages, read for a `git-subtree-dir:` line (#204): a PR
+ * carrying a subtree sync must land as a merge commit. It rides this query, so it costs no more
+ * points. A sync PR is a few commits, and the one naming the subtree comes last.
  */
 export const PULL_QUERY = `
 query ($owner: String!, $name: String!, $n: Int!) {
@@ -44,6 +50,7 @@ query ($owner: String!, $name: String!, $n: Int!) {
         }
         ... on StatusContext { context state targetUrl createdAt }
       } } } } } }
+      history: commits(last: 100) { nodes { commit { message } } }
       comments(last: 100) { nodes { author { login } body createdAt url } }
       reviews(last: 50) { nodes {
         author { login } state body submittedAt url
@@ -98,6 +105,8 @@ interface PullNode {
   commits: {
     nodes: { commit: { statusCheckRollup: { contexts: { nodes: CheckNode[] } } | null } }[];
   };
+  /** The commits' messages, oldest first (the last 100). */
+  history?: { nodes: { commit: { message: string } }[] } | null;
   comments: { nodes: { author: Login; body: string; createdAt: string; url: string }[] };
   reviews: {
     nodes: {
@@ -264,6 +273,10 @@ export function toPullDetail(
     mergeable: (node.mergeable?.toLowerCase() ?? 'unknown') as Mergeable,
     mergeState: node.mergeStateStatus?.toLowerCase() ?? 'unknown',
     policy,
+    mergeHint: mergeHint({
+      body: node.body,
+      subtreeDirs: subtreeDirs((node.history?.nodes ?? []).map((c) => c.commit.message)),
+    }),
     closes: (node.closingIssuesReferences?.nodes ?? [])
       .filter((i) => i.repository.nameWithOwner.toLowerCase() === projectId.toLowerCase())
       .map((i) => i.number),

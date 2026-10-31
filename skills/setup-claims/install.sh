@@ -136,13 +136,18 @@ done
 skill=${added:+added .claude/skills:$added}
 [ -z "$kept" ] || skill="${skill:+$skill; }kept the repo's own:$kept"
 
-# --- a repo that ignores .claude/ wholesale still has to ship the hooks and the skill
-if git check-ignore -q .claude/settings.json; then
+# --- a repo that ignores .claude/ wholesale still has to ship the hooks and the skills.
+# Each shipped file is checked on its own: an earlier install may have un-ignored settings.json
+# and next-issue but not a skill the kit gained since (close-epic, in Flint).
+shipped=(.claude/settings.json .claude/skills/next-issue/SKILL.md .claude/skills/close-epic/SKILL.md)
+hidden() { local f; for f in "${shipped[@]}"; do [ -e "$f" ] && git check-ignore -q "$f" && echo "$f"; done; return 0; }
+if [ -n "$(hidden)" ]; then
   sed -i -E 's#^(/?\.claude)/?$#\1/*#' .gitignore
   for keep in '!.claude/settings.json' '!.claude/skills/' '.claude/skills/*' '!.claude/skills/next-issue/' '!.claude/skills/close-epic/'; do
     grep -qxF "$keep" .gitignore || printf '%s\n' "$keep" >>.gitignore
   done
-  ! git check-ignore -q .claude/settings.json || die ".gitignore still hides .claude/settings.json; un-ignore it by hand"
+  still=$(hidden)
+  [ -z "$still" ] || die ".gitignore still hides $(echo $still); un-ignore it by hand"
 fi
 
 # --- line endings

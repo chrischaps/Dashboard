@@ -9,6 +9,7 @@ import {
   isCiRequest,
   isCommitSha,
   isFailing,
+  isMergeMethod,
   pullKey,
   pullSession,
   reviewPayload,
@@ -30,9 +31,10 @@ import type { RouteDeps, RouteModule } from './index.js';
  * PR actions (#80, DESIGN.md §5 Security): what PR focus does to a pull request, each one `gh`
  * with an argument array, never a shell.
  *
- *   POST /api/pull/:owner/:repo/:n/merge    `{ headSha, body? }` Approve & merge, pinned to the
- *                                           head PR focus showed; `body` is the approval note,
- *                                           posted as a comment first
+ *   POST /api/pull/:owner/:repo/:n/merge    `{ headSha, body?, method? }` Approve & merge, pinned
+ *                                           to the head PR focus showed; `body` is the approval
+ *                                           note, posted as a comment first; `method` (#204)
+ *                                           merges this one PR another way than the project's
  *   POST /api/pull/:owner/:repo/:n/update   update a branch that's behind its base
  *   POST /api/pull/:owner/:repo/:n/ready    a draft becomes ready for review
  *   POST /api/pull/:owner/:repo/:n/close    `{ comment? }` close it, saying why
@@ -88,8 +90,13 @@ async function act(c: Context, verb: PrVerb, deps: RouteDeps) {
   if (verb === 'merge' && !isCommitSha(body.headSha))
     return c.json({ error: 'merge needs the head commit PR focus showed, all 40 characters' }, 400);
   if (verb === 'comment' && !note) return c.json({ error: 'the comment is empty' }, 400);
+  if (verb === 'merge' && body.method !== undefined && !isMergeMethod(body.method))
+    return c.json({ error: 'method is squash, merge or rebase' }, 400);
 
-  const policy = deps.mergePolicy(projectId);
+  // #204: one PR may merge another way than the project's (a subtree sync wants a merge commit).
+  const project = deps.mergePolicy(projectId);
+  const policy =
+    verb === 'merge' && isMergeMethod(body.method) ? { ...project, method: body.method } : project;
   const known = deps.store.snapshot().pulls[pullKey(projectId, n)];
   const { runs } = deps.actions;
   const started = performance.now();
