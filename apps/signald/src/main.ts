@@ -63,10 +63,13 @@ const registry = registryCollector({
   home: config.home,
   sharedConfigPath: config.sharedConfigPath,
 });
+// #228: Approve & merge asks it to read the merged PR's repo at once.
+const github = githubCollector({ reserve: registryConfig.githubReserve });
 const app = createApp(config, {
   store,
   ready,
   registry,
+  ...(config.fake ? {} : { github }),
   // The demo has no GitHub; its issues are read from the fake (#68), so Issue focus opens.
   ...(config.fake ? { issues: fakeIssueDetails(() => store.snapshot()) } : {}),
   sizes: worktrees,
@@ -84,7 +87,7 @@ const collectors: Collector[] = config.fake
       gitCollector(),
       claimsCollector(),
       sessionsCollector(),
-      githubCollector({ reserve: registryConfig.githubReserve }),
+      github,
       worktrees,
       vaultCollector({
         home: config.home,

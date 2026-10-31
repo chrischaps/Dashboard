@@ -86,6 +86,12 @@ export interface RouteDeps {
    * change shows without waiting on a file watcher. Absent in the demo and in most tests.
    */
   registry?: { reload(): void };
+  /**
+   * The GitHub collector (#228): told to read a repo at once after PR focus merges or closes
+   * one of its PRs, so the card leaves Review without waiting for the next poll. Absent in the
+   * demo and in most tests.
+   */
+  github?: { refresh(projectId: string, pr?: number): void };
   /** #158: the usage hook in Claude Code's status line, and the files that wiring touches. */
   statusline: StatusLineDeps;
   /**

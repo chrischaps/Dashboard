@@ -1,5 +1,19 @@
-import { describe, expect, it } from 'vitest';
-import { emptySnapshot, epicGraph, issueKey, reduce, type Project } from '@signal/shared';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  TOKEN_HEADER,
+  emptySnapshot,
+  epicGraph,
+  issueKey,
+  prActionPath,
+  pullKey,
+  reduce,
+  type Project,
+} from '@signal/shared';
+import { createApp } from '../app.js';
+import { loadConfig } from '../config.js';
 import type { RunResult } from '../run.js';
 import { Store } from '../store/store.js';
 import { contextFor } from './collector.js';
@@ -889,5 +903,223 @@ describe('ci.runs in the store', () => {
     expect(client.ci).toEqual(server.ci);
     expect(client.cursor).toBe(cursor);
     expect(stream[0]!.summary).toBe('CI CI #3 · success');
+  });
+});
+
+describe('a refresh after Approve & merge (#228, simulated)', () => {
+  const SHA = 'a'.repeat(40);
+  /** PR 90, closing issue 80; merged at `mergedAt`, or open when null. */
+  const prNode = (mergedAt: string | null) => ({
+    number: 90,
+    title: 'PR 90',
+    url: 'https://github.com/a/b/pull/90',
+    body: 'Closes #80',
+    isDraft: false,
+    headRefName: 'issue-80',
+    headRefOid: SHA,
+    baseRefName: 'main',
+    mergeable: 'MERGEABLE',
+    mergeStateStatus: 'CLEAN',
+    additions: 1,
+    deletions: 0,
+    changedFiles: 1,
+    createdAt: '2026-10-20T00:00:00Z',
+    updatedAt: mergedAt ?? '2026-10-20T00:00:00Z',
+    mergedAt,
+    comments: { totalCount: 0 },
+    commits: { nodes: [{ commit: { statusCheckRollup: { state: 'SUCCESS' } } }] },
+    closingIssuesReferences: { nodes: [{ number: 80, repository: { nameWithOwner: 'a/b' } }] },
+  });
+  /** A quiet repo (nothing touched in a week) as GitHub tells it, PR 90 open or merged. */
+  const answer = (mergedAt: string | null): RunResult => {
+    const json = body(
+      mergedAt
+        ? { open: [], closed: [{ ...issueNode(80, mergedAt), closedAt: mergedAt }] }
+        : { open: [issueNode(80)] },
+    );
+    Object.assign(json.data.repository, {
+      openPulls: { totalCount: mergedAt ? 0 : 1, nodes: mergedAt ? [] : [prNode(null)] },
+      mergedPulls: { nodes: mergedAt ? [prNode(mergedAt)] : [] },
+    });
+    const headers = { 'X-Ratelimit-Remaining': 4000, 'X-Ratelimit-Reset': RESET };
+    return { stdout: http(200, headers, json), stderr: '', exitCode: 0 };
+  };
+
+  /** A poller over a/b, its PR 90 open, read once. `github.merged` is what GitHub says next. */
+  async function merging(respond?: () => RunResult) {
+    const github = { merged: false };
+    const t = setup(
+      () => respond?.() ?? answer(github.merged ? new Date(t.clock.at()).toISOString() : null),
+    );
+    t.store.publish({ kind: 'project.upserted', project: project('a/b') });
+    await t.poller.tick();
+    expect(t.calls).toHaveLength(1);
+    const pr = () => t.store.snapshot().pulls[pullKey('a/b', 90)]?.state;
+    const issue = () => t.store.snapshot().issues[issueKey('a/b', 80)]?.state;
+    expect([pr(), issue()]).toEqual(['open', 'open']);
+    return { ...t, github, pr, issue };
+  }
+
+  it('reads the repo at once, and once more a few seconds later when GitHub still says open', async () => {
+    const { poller, clock, calls, github, pr, issue } = await merging();
+    const before = { ...poller.schedule().get('a/b')! };
+    expect(before.nextAt).toBe(T0 + 60_000);
+
+    // Merged two seconds into the minute; GitHub's GraphQL still has it open for a moment (#148).
+    clock.advance(2_000);
+    expect(poller.refresh('a/b', 90)).toBe(true);
+    const sleep = await poller.tick();
+    expect(calls).toHaveLength(2);
+    expect(pr()).toBe('open');
+    // The follow-up is what the loop sleeps toward, not the minute or the 10 s wake.
+    expect(sleep).toBe(5_000);
+    // That read brought nothing new, so the schedule is the one it had.
+    expect(poller.schedule().get('a/b')).toMatchObject({
+      nextAt: before.nextAt,
+      intervalMs: before.intervalMs,
+    });
+
+    github.merged = true;
+    clock.advance(5_000);
+    await poller.tick();
+    expect(calls).toHaveLength(3);
+    expect([pr(), issue()]).toEqual(['merged', 'closed']);
+
+    // Once, no more: the next read is the schedule's.
+    clock.advance(5_000);
+    await poller.tick();
+    expect(calls).toHaveLength(3);
+    expect(poller.schedule().get('a/b')!.soon).toEqual([]);
+  });
+
+  it('skips the follow-up when the first read already sees the merge', async () => {
+    const { poller, clock, calls, github, pr, issue } = await merging();
+    github.merged = true;
+    clock.advance(2_000);
+    poller.refresh('a/b', 90);
+    await poller.tick();
+    expect(calls).toHaveLength(2);
+    expect([pr(), issue()]).toEqual(['merged', 'closed']);
+    clock.advance(5_000);
+    await poller.tick();
+    expect(calls).toHaveLength(2);
+  });
+
+  it("doesn't read before pausedUntil while GitHub's limit holds", async () => {
+    let limited = false;
+    let merged = false;
+    const t = await merging(() =>
+      limited ? exhausted() : answer(merged ? new Date(t.clock.at()).toISOString() : null),
+    );
+    const { poller, clock, calls, pr } = t;
+    limited = true;
+    clock.advance(60_000);
+    await poller.tick();
+    expect(poller.pausedUntil()).toBe(RESET * 1000);
+    expect(calls).toHaveLength(2);
+
+    merged = true;
+    clock.advance(1_000);
+    poller.refresh('a/b', 90);
+    expect(await poller.tick()).toBe(RESET * 1000 - clock.at());
+    clock.advance(5_000);
+    await poller.tick();
+    expect(calls).toHaveLength(2);
+
+    // At the reset it reads, and the merge shows then.
+    limited = false;
+    clock.advance(RESET * 1000 - clock.at());
+    await poller.tick();
+    expect(calls).toHaveLength(3);
+    expect(pr()).toBe('merged');
+  });
+
+  it('reads a quiet repo promptly, and leaves it on its quiet schedule', async () => {
+    const { poller, clock, calls } = await merging();
+    // Quiet: its wait doubles from the minute toward quietMs.
+    for (let i = 0; i < 5; i++) {
+      clock.advance(poller.schedule().get('a/b')!.nextAt - clock.at());
+      await poller.tick();
+    }
+    const quiet = { ...poller.schedule().get('a/b')! };
+    expect(quiet.intervalMs).toBe(15 * 60_000);
+    const polled = calls.length;
+
+    // A PR closed in PR focus that GitHub doesn't show yet: two reads, nothing new.
+    clock.advance(60_000);
+    poller.refresh('a/b');
+    await poller.tick();
+    expect(calls).toHaveLength(polled + 1);
+    clock.advance(5_000);
+    await poller.tick();
+    expect(calls).toHaveLength(polled + 2);
+    expect(poller.schedule().get('a/b')).toMatchObject({
+      nextAt: quiet.nextAt,
+      intervalMs: quiet.intervalMs,
+      soon: [],
+    });
+    // And the next read is the one the quiet schedule had.
+    clock.advance(quiet.nextAt - 1 - clock.at());
+    await poller.tick();
+    expect(calls).toHaveLength(polled + 2);
+    clock.advance(1);
+    await poller.tick();
+    expect(calls).toHaveLength(polled + 3);
+  });
+
+  it('is asked for by the merge route, only when the merge went through', async () => {
+    const { store, poller, clock, calls, github, pr } = await merging();
+    const home = mkdtempSync(join(tmpdir(), 'signal-home-'));
+    const config = loadConfig(['--dev'], { SIGNAL_HOME: home });
+    let mergeExit = 1;
+    const app = createApp(config, {
+      store,
+      gh: () => Promise.resolve({ stdout: '', stderr: 'merge failed', exitCode: mergeExit }),
+      github: { refresh: (id, n) => void poller.refresh(id, n) },
+      pulls: {
+        get: () => Promise.resolve({ ok: false, status: 404, error: 'unused' }),
+        since: () => Promise.resolve({ ok: false, status: 404, error: 'unused' }),
+        forget: () => {},
+      },
+    });
+    const merge = () =>
+      app.request(`http://127.0.0.1:${config.port}${prActionPath('a/b', 90, 'merge')}`, {
+        method: 'POST',
+        headers: { [TOKEN_HEADER]: config.token, 'content-type': 'application/json' },
+        body: JSON.stringify({ headSha: SHA }),
+      });
+
+    clock.advance(2_000);
+    expect((await merge()).status).toBe(502);
+    expect(poller.schedule().get('a/b')!.soon).toEqual([]);
+
+    mergeExit = 0;
+    github.merged = true;
+    expect((await merge()).status).toBe(200);
+    // Due now, and again five seconds on, long before the minute's poll.
+    expect(poller.schedule().get('a/b')!.soon).toEqual([clock.at(), clock.at() + 5_000]);
+    await poller.tick();
+    expect(calls).toHaveLength(2);
+    expect(pr()).toBe('merged');
+  });
+
+  it('wakes the collector loop rather than wait out its sleep', async () => {
+    const store = Store.open({ path: ':memory:' });
+    store.publish({ kind: 'project.upserted', project: project('a/b') });
+    const { gh, calls } = fakeGh(() => answer(null));
+    const reads = () => calls.filter((args) => args[1] === 'graphql').length;
+    // Slept for a minute between ticks, so only the refresh can explain a second read.
+    const collector = githubCollector({ gh, wakeMs: 60_000, log: () => {} });
+    const stop = await collector.start(contextFor(store, 'github'));
+    try {
+      // The first read is in the store and its tick has gone to sleep.
+      await vi.waitFor(() => expect(store.snapshot().pulls[pullKey('a/b', 90)]).toBeDefined());
+      await new Promise((r) => setTimeout(r, 20));
+      collector.refresh('a/b', 90);
+      // Sooner than the 1 s the loop sleeps at the least: the refresh woke it.
+      await vi.waitFor(() => expect(reads()).toBe(2), { timeout: 500 });
+    } finally {
+      await stop();
+    }
   });
 });
