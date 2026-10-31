@@ -88,7 +88,13 @@ You're given:
 
 ## 2. Read the project (read-only, a few minutes at most)
 
-**Tools.** Read files with **Read**, search with **Grep** and **Glob**, write your draft with **Write**. The only commands you run are `node` on this skill's `context.mjs` and `check.mjs`, and `gh issue view`, `gh issue list`, `gh label list`, `gh pr list`, `gh pr view`, each as one plain command (the Bash tool is best). **One command per tool call:** to read an issue and its PRs, make two calls. No `cat`, `sed`, `head`, `cd`, `mkdir`, `;`, `&&`, `||`, pipes or heredocs: in a Signal run anything else is refused, and one refusal fails the whole run, however good the proposal.
+**Tools.** Read files with **Read**, search with **Grep** and **Glob**, write your draft with **Write**. The only commands you run are `node` on this skill's `context.mjs` and `check.mjs`, and `gh issue view`, `gh issue list`, `gh label list`, `gh pr list`, `gh pr view` (the Bash tool is best).
+
+**One command per tool call, nothing joined.** In a Signal run nobody can approve a prompt, so any other command is refused, and **one refusal fails the whole run**, however good the proposal. A joined command is refused when any part of it isn't on the list, so don't join them:
+
+- ✓ `gh issue view 135 --json title,body,state` in one call, then `gh pr list --state all --search "135"` in another.
+- ✗ `gh pr list --search "135" | tail -20`, or `…; git log origin/main`: no `;`, `&&`, `||`, pipes, redirects or heredocs.
+- ✗ `git`, `cat`, `sed`, `head`, `tail`, `cd`, `mkdir`. Whether a change reached main is `gh pr view <n> --json state,mergedAt`; the local checkout may be behind, so don't judge from it alone.
 
 1. Run the context script, with this skill's folder (the base directory you were given) in place of `<skill>`:
 
