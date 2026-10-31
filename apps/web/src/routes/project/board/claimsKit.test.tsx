@@ -7,7 +7,14 @@ import {
   type ClaimsKitShell,
   type ClaimsKitStatus,
 } from '@signal/shared';
-import { ClaimsKitNote, ClaimsKitView, InstallCommand } from './ClaimsKit';
+import {
+  ClaimsKitNote,
+  ClaimsKitView,
+  InstallCommand,
+  installLines,
+  InstallKitStep,
+  type InstallStep,
+} from './ClaimsKit';
 
 const COMMAND = 'bash "C:/dev/Dashboard/skills/setup-claims/install.sh" "C:/dev/Flint"';
 const BASH_EXE = 'C:\\Program Files\\Git\\bin\\bash.exe';
@@ -37,6 +44,7 @@ const kit = (over: Partial<ClaimsKitStatus>): ClaimsKitStatus => ({
   command: null,
   commands: over.command ? [{ runsIn: 'bash', command: over.command }] : [],
   commandNote: null,
+  pending: null,
   ...over,
 });
 
@@ -128,10 +136,117 @@ describe('the claims kit on the Board', () => {
     expect(html).toContain('can&#x27;t find Git Bash');
   });
 
-  it('asks by project, encoded', () => {
+  it('asks by project, encoded; check again fetches origin first', () => {
     expect(claimsKitPath('chris/flint')).toBe('/api/claims-kit?projectId=chris%2Fflint');
+    expect(claimsKitPath('chris/flint', true)).toBe(
+      '/api/claims-kit?projectId=chris%2Fflint&fetch=1',
+    );
     expect(gapText({ file: 'scripts/issue-guard.sh', commands: [] })).toBe(
       'no scripts/issue-guard.sh',
     );
+  });
+});
+
+// #225: Install… runs the install on a branch and opens a PR, after a confirm.
+describe('Install… on the claims kit note', () => {
+  const step = (s: InstallStep) =>
+    renderToStaticMarkup(
+      <InstallKitStep
+        step={s}
+        base="origin/main"
+        onStart={() => {}}
+        onInstall={() => {}}
+        onCancel={() => {}}
+      />,
+    );
+
+  it('behind: Install… leads, and the command to run by hand folds beneath it', () => {
+    const html = view(kit({ kit: 'behind', gaps: GAPS, command: COMMAND, commands: WINDOWS }));
+    expect(html).toContain('>Install…</button>');
+    expect(html).toContain('<summary>or run it yourself</summary>');
+    expect(html.indexOf('Install…')).toBeLessThan(html.indexOf('or run it yourself'));
+    expect(html).toContain(esc(WINDOWS[0]!.command));
+    expect(html).toContain('check again');
+  });
+
+  it('with an install PR open: points at it, and offers no second install', () => {
+    const html = view(
+      kit({
+        kit: 'behind',
+        gaps: GAPS,
+        command: COMMAND,
+        pending: { n: 31, url: 'https://github.com/chris/flint/pull/31', branch: 'claims-kit/x' },
+      }),
+    );
+    expect(html).toContain('href="https://github.com/chris/flint/pull/31"');
+    expect(html).toContain('>PR #31</a> brings these in');
+    expect(html).not.toContain('Install…');
+    expect(html).not.toContain('run it yourself');
+    expect(html).toContain('check again');
+  });
+
+  it('the confirm says what will change, in order, and that nothing merges', () => {
+    const html = step({ at: 'confirm' });
+    expect(html).toContain('role="alertdialog"');
+    expect(html).toContain('Install and open PR');
+    expect(html).toContain('cancel · esc');
+    for (const line of installLines('origin/main')) expect(html).toContain(esc(line));
+    expect(installLines('origin/main').join(' ')).toMatch(
+      /off origin\/main.*checkout’s files and branch stay.*no options.*keeps scripts\/issue\.conf.*PR to main\. Nothing merges until you do/,
+    );
+  });
+
+  it('while it runs: the plan stays, the button waits, and it says what’s underway', () => {
+    const html = step({ at: 'installing' });
+    expect(html).toContain('aria-busy="true"');
+    expect(html).toContain('Installing…');
+    expect(html).toContain('disabled=""');
+    expect(html).not.toContain('cancel');
+    expect(html).toContain('running install.sh in a worktree');
+  });
+
+  it('done: the PR link, its branch and how many files', () => {
+    const html = step({
+      at: 'done',
+      answer: {
+        run: {} as never,
+        branch: 'claims-kit/20261031-174502',
+        base: 'main',
+        changed: ['scripts/issue.sh', '.github/workflows/release-claim.yml'],
+        pr: { n: 7, url: 'https://github.com/chris/flint/pull/7' },
+        message: '',
+      },
+    });
+    expect(html).toContain('href="https://github.com/chris/flint/pull/7"');
+    expect(html).toContain('<code>claims-kit/20261031-174502</code>');
+    expect(html).toContain('2 files');
+  });
+
+  it('pushed but no PR: says so in signald’s words', () => {
+    const message =
+      "Pushed claims-kit/x, but couldn't open its PR (gh: not signed in). Open it by hand.";
+    const html = step({
+      at: 'done',
+      answer: {
+        run: {} as never,
+        branch: 'claims-kit/x',
+        base: 'main',
+        changed: ['a'],
+        pr: null,
+        message,
+      },
+    });
+    expect(html).toContain(esc(message));
+  });
+
+  it('refused: the reason beside the button, and the open PR when that was why', () => {
+    const html = step({
+      at: 'error',
+      text: 'PR #31 already brings flint’s claims kit up to date; merge or close it first',
+      pending: { n: 31, url: 'https://github.com/chris/flint/pull/31', branch: 'claims-kit/x' },
+    });
+    expect(html).toContain('>Install…</button>');
+    expect(html).toContain('role="alert"');
+    expect(html).toContain('href="https://github.com/chris/flint/pull/31"');
   });
 });

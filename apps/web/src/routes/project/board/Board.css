@@ -364,3 +364,101 @@ a.board-card-body:focus-visible {
   outline: var(--focus-ring);
   outline-offset: 2px;
 }
+
+/* Install… (#225). The button is the note's one loud thing, amber like its edge; the command to
+   run by hand folds away beneath it. The confirm reads as a plan, three numbered steps, and
+   while it runs a signal-cyan dot travels its top edge, the way a live trace does: work
+   underway, with no pretence of knowing which step it's on. */
+.board-kit-do {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.board-kit-error {
+  color: var(--alarm);
+  overflow-wrap: anywhere;
+}
+.board-kit-error a,
+.board-kit-pending a,
+.board-kit-opened a {
+  color: var(--signal);
+}
+.board-kit-self summary {
+  cursor: pointer;
+  color: var(--text-soft);
+  letter-spacing: 0.04em;
+}
+.board-kit-self summary:hover {
+  color: var(--text);
+}
+.board-kit-self[open] {
+  display: grid;
+  gap: 8px;
+}
+.board-kit-confirm {
+  position: relative;
+  justify-self: stretch;
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  color: var(--text);
+  background: rgb(8 18 28 / 0.94);
+  border-left: 2px solid var(--attention);
+  overflow: hidden;
+}
+.board-kit-confirm[aria-busy='true']::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 1px;
+  background: linear-gradient(90deg, rgb(92 225 255 / 0), rgb(92 225 255 / 0.4));
+}
+.board-kit-confirm[aria-busy='true']::after {
+  content: '';
+  position: absolute;
+  top: -2px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--signal);
+  box-shadow: 0 0 8px var(--signal);
+  animation: trace-run var(--t-trace) linear infinite;
+}
+.board-kit-q {
+  font-family: var(--face-display);
+  font-size: var(--fs-title);
+  letter-spacing: 0.04em;
+}
+.board-kit-plan {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding-left: 18px;
+  color: var(--text-soft);
+  line-height: 1.4;
+}
+.board-kit-plan li::marker {
+  color: var(--attention-ink);
+}
+.board-kit-plan[data-busy='true'] {
+  opacity: 0.7;
+}
+.board-kit-progress {
+  color: var(--signal);
+  letter-spacing: 0.02em;
+}
+.board-kit-opened code {
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+@media (prefers-reduced-motion: reduce) {
+  .board-kit-confirm[aria-busy='true']::after {
+    animation: none;
+  }
+}
+[data-motion='reduce'] .board-kit-confirm[aria-busy='true']::after {
+  animation: none;
+}

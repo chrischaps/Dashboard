@@ -207,6 +207,7 @@ describe('GET /api/claims-kit (#216)', () => {
       command: null,
       commands: [],
       commandNote: null,
+      pending: null,
     });
   });
 
@@ -266,6 +267,7 @@ describe('GET /api/claims-kit (#216)', () => {
       command: null,
       commands: [],
       commandNote: null,
+      pending: null,
     });
   });
 

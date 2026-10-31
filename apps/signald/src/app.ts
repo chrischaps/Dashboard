@@ -76,6 +76,8 @@ export interface Services {
   statusline?: Partial<StatusLineDeps>;
   /** #209: how a claim release runs git and gh, and its clock. Tests pass a fake runner. */
   claims?: Partial<RouteDeps['claims']>;
+  /** #225: how the claims-kit install runs git, bash and gh. Tests stub the push and the PR. */
+  claimsKit?: RouteDeps['claimsKit'];
 }
 
 export function createApp(config: Config, services: Services = {}): Hono {
@@ -143,6 +145,7 @@ export function createApp(config: Config, services: Services = {}): Hono {
       runner: services.claims?.runner ?? ((file, args) => run(file, args)),
       now: services.claims?.now ?? Date.now,
     },
+    claimsKit: services.claimsKit,
   };
   for (const mount of ROUTES) mount(api, deps);
   app.route('/api', api);
