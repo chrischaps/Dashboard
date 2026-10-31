@@ -56,3 +56,17 @@
 .pa-go[data-when='now'] {
   color: var(--ice);
 }
+
+/* A sub-issue merged off the default branch (#199): its one way through, and what it costs. */
+.cm-go {
+  color: var(--attention-ink);
+}
+.cm-go:hover:not(:disabled),
+.cm-go:focus-visible {
+  color: var(--attention-ink);
+  background: rgb(255 159 67 / 0.08);
+}
+.cm-note {
+  color: var(--muted);
+  font-size: var(--fs-small);
+}

@@ -554,7 +554,7 @@ export function diffPulls(
   const fresh: PullRequest[] = [
     ...(repo.mergedPulls?.nodes ?? []).filter((p) => p.mergedAt && Date.parse(p.mergedAt) >= since),
     ...repo.openPulls.nodes,
-  ].map((node) => toPullRequest(projectId, node));
+  ].map((node) => toPullRequest(projectId, node, repo.defaultBranchRef?.name));
   for (const [i, pr] of fresh.entries())
     if (pr.state === 'open' && pr.mergeable === 'mergeable' && rebased.has(pr.baseRef))
       fresh[i] = { ...pr, mergeable: 'unknown', mergeState: 'unknown' };

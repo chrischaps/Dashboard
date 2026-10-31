@@ -3,15 +3,18 @@ import {
   epicOf,
   isRunLive,
   issueKey,
+  mergedText,
   queuedPlace,
   type EpicHold,
+  type EpicPause,
+  type MergedPause,
   type Run,
   type Snapshot,
 } from '@signal/shared';
 
 // Epic runs on screen (#167). signald holds a sub-issue of an epic run `blocked` until what it
 // depends on has merged, and marks it `paused` when a run it depends on failed or was stopped
-// (#165). These say where each one stands, for the Board, the Working pane, Needs you and the
+// (#165), or when what it depends on merged into a branch that isn't the default (#199). These say where each one stands, for the Board, the Working pane, Needs you and the
 // epic's Issue focus, all from the same runs, so the views can never disagree.
 
 type Runs = Pick<Snapshot, 'runs'>;
@@ -28,8 +31,8 @@ export interface BlockedRun {
   title: string;
   /** What it waits on now: `#12`, and `owner/repo#3` for blockers in another repo. */
   waitingOn: string[];
-  /** The failure that holds its branch, while that failure still stands; else null. */
-  paused: { by: number; status: 'failed' | 'stopped'; at: string } | null;
+  /** The failure, or merge off default, that holds its branch while it still stands; else null. */
+  paused: EpicPause | null;
   /** When it was created, which is when the epic run started. */
   since: string;
 }
@@ -37,12 +40,15 @@ export interface BlockedRun {
 /**
  * A pause still stands while the run that failed is the last word on its issue: the issue is
  * open and nothing live works on it. Chris relaunching it, or closing it, answers the pause, and
- * signald's release carries the branch on from there by itself.
+ * signald's release carries the branch on from there by itself. A merge off the default branch
+ * (#199) stands while its issue is open, whatever runs: the session that merged it is often
+ * still alive, and its work is done.
  */
 function pauseStands(hold: EpicHold, projectId: string, state: Runs & Issues): boolean {
   const by = hold.paused?.by;
   if (by == null) return false;
   if (state.issues[issueKey(projectId, by)]?.state === 'closed') return false;
+  if (hold.paused?.status === 'merged') return true;
   return !Object.values(state.runs).some(
     (r) => r.projectId === projectId && r.issueN === by && isRunLive(r),
   );
@@ -77,6 +83,8 @@ export function blockedRuns(state: Runs & Issues, projectId?: string): BlockedRu
 
 /** "waiting on #164", "waiting on #164, #165": what a blocked run says on its card. */
 export function waitingText(b: Pick<BlockedRun, 'waitingOn' | 'paused'>): string {
+  if (b.paused?.status === 'merged')
+    return `paused · #${b.paused.by} merged into ${b.paused.base}, not ${b.paused.defaultRef}`;
   if (b.paused) return `paused · #${b.paused.by} ${b.paused.status}`;
   return b.waitingOn.length ? `waiting on ${b.waitingOn.join(', ')}` : 'waiting to be released';
 }
@@ -84,15 +92,19 @@ export function waitingText(b: Pick<BlockedRun, 'waitingOn' | 'paused'>): string
 /**
  * A sub-issue of an epic run that failed or was stopped, with the runs behind it it holds: a
  * decision waiting (#167). Chris relaunches it, fixes and merges it by hand (the branch then
- * carries on by itself), or cancels the epic run.
+ * carries on by itself), or cancels the epic run. Or its PR merged off the default branch
+ * (#199, `merged`): the issue stays open, and Chris closes it once he's sure the work reaches
+ * the default branch some other way.
  */
 export interface Stall {
   key: string;
   projectId: string;
   projectName: string;
   epic: { n: number; title: string | null };
-  /** The sub-issue whose run ended without merging. */
-  by: { n: number; title: string | null; status: 'failed' | 'stopped' };
+  /** The sub-issue whose run ended without merging, or whose PR merged off the default branch. */
+  by: { n: number; title: string | null; status: EpicPause['status'] };
+  /** For a merge off the default branch: its PR, the base it went into, and the default. */
+  merged: MergedPause | null;
   /** The blocked runs it holds, sub-issues first, the close-out last. */
   held: BlockedRun[];
   /** When it paused them. */
@@ -128,6 +140,7 @@ export function stalls(state: Snapshot, now = Date.now()): Stall[] {
           title: state.issues[issueKey(b.projectId, b.paused.by)]?.title ?? null,
           status: b.paused.status,
         },
+        merged: b.paused.status === 'merged' ? b.paused : null,
         held: [],
         since: b.paused.at,
         days: 0,
@@ -148,6 +161,17 @@ export function stalls(state: Snapshot, now = Date.now()): Stall[] {
       a.projectName.localeCompare(b.projectName) ||
       a.by.n - b.by.n,
   );
+}
+
+/** "failed", or "#15 merged into feature/glow-up, not master": what happened, on the row. */
+export const stallText = (s: Pick<Stall, 'by' | 'merged'>): string =>
+  s.merged ? mergedText(s.merged) : s.by.status;
+
+/** What the row's hint says can be done about it. */
+export function stallHint(s: Pick<Stall, 'by' | 'merged' | 'epic'>): string {
+  if (s.merged)
+    return `Epic #${s.epic.n}: #${s.by.n} is still open, since GitHub closes an issue only on a merge into ${s.merged.defaultRef}. Close #${s.by.n} once ${s.merged.base} will reach ${s.merged.defaultRef}: the runs behind it then start from ${s.merged.defaultRef}, which doesn't have this work yet`;
+  return `Epic #${s.epic.n}: relaunch #${s.by.n}, merge a fix by hand, or cancel the epic run`;
 }
 
 /** "holds #165, #166 and the close-out": what a stall keeps from starting. */
