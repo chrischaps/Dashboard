@@ -300,6 +300,13 @@ export const MIGRATIONS: readonly string[] = [
   /* 14 */ `
   ALTER TABLE project ADD COLUMN default_branch TEXT;
   `,
+
+  // Migration 15 (#209): how a project's claim tool claims an issue, so the Board offers Release
+  // on a stale claim only where the claim is its own branch. NULL is `claim-branch`
+  // (`scripts/issue.sh`); 'issue-branch' is Soba's `tools/claim.py`, whose claim is the work.
+  /* 15 */ `
+  ALTER TABLE project ADD COLUMN claim_style TEXT;
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import {
   issueKey,
+  type ClaimStyle,
   type Issue,
   type Project,
   type SignalEvent,
@@ -34,15 +35,8 @@ export interface ClaimsOptions {
   log?: (message: string) => void;
 }
 
-/**
- * How a repo claims an issue; each repo's own claim tool decides it.
- * - `claim-branch`: The Capitol's `scripts/issue.sh`. The claim is its own branch,
- *   `claim/issue-<n>`, holding one empty commit with an `agent:` trailer.
- * - `issue-branch`: Soba's `tools/claim.py`. The claim is the work branch `issue-<n>` itself,
- *   which starts as an empty "Claim #n from <machine> at <time>" commit and later carries the
- *   work, plus a `claimed` label and a "Claimed … by an agent on `<machine>`" comment.
- */
-export type ClaimStyle = 'claim-branch' | 'issue-branch';
+/** How a repo claims an issue (`@signal/shared`'s `ClaimStyle`): its own claim tool decides. */
+export type { ClaimStyle };
 
 const CLAIM_REFS: Record<ClaimStyle, { glob: string; ref: RegExp; branch: (n: number) => string }> =
   {
@@ -59,8 +53,11 @@ const CLAIM_REFS: Record<ClaimStyle, { glob: string; ref: RegExp; branch: (n: nu
   };
 
 /** The repo's claim tool says which style it uses: Soba's `tools/claim.py`, else The Capitol's. */
-export function claimStyle(project: Pick<Project, 'path'>): ClaimStyle {
-  return existsSync(`${project.path}/tools/claim.py`) ? 'issue-branch' : 'claim-branch';
+export function claimStyle(project: Pick<Project, 'path' | 'claimStyle'>): ClaimStyle {
+  return (
+    project.claimStyle ??
+    (existsSync(`${project.path}/tools/claim.py`) ? 'issue-branch' : 'claim-branch')
+  );
 }
 
 /**

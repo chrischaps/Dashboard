@@ -4,11 +4,13 @@ import type { Claude } from '../actions/claude.js';
 import type { LauncherDeps } from '../actions/launch.js';
 import type { Runs } from '../actions/runs.js';
 import type { Config } from '../config.js';
+import type { Runner } from '../collectors/claims.js';
 import type { IssueDetails } from '../collectors/github/issue.js';
 import type { PullDetails } from '../collectors/github/pull.js';
 import type { RunResult } from '../run.js';
 import type { Store } from '../store/store.js';
 import type { VaultQuery } from '../vault/query.js';
+import { claimRoutes } from './claims.js';
 import { claimsKitRoutes } from './claims-kit.js';
 import { hiddenRoutes } from './hidden.js';
 import { issueRoutes } from './issue.js';
@@ -86,6 +88,11 @@ export interface RouteDeps {
   registry?: { reload(): void };
   /** #158: the usage hook in Claude Code's status line, and the files that wiring touches. */
   statusline: StatusLineDeps;
+  /**
+   * #209: releasing a stale claim. `runner` runs git and gh with argument arrays (the claims
+   * collector's `Runner`); tests pass a fake. `now` is the clock a claim's age is read against.
+   */
+  claims: { runner: Runner; now: () => number };
 }
 
 export type RouteModule = (api: Hono, deps: RouteDeps) => void;
@@ -132,4 +139,6 @@ export const ROUTES: RouteModule[] = [
   statusLineRoutes,
   /** #216: GET /api/claims-kit?projectId=, a repo's vendored claims kit against Signal's. */
   claimsKitRoutes,
+  /** #209: GET /api/claims/check and POST /api/claims/release, one stale claim from the Board. */
+  claimRoutes,
 ];

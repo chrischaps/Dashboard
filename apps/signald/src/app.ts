@@ -72,6 +72,8 @@ export interface Services {
   registry?: RouteDeps['registry'];
   /** #158: the settings file, the hook and the checks the wiring uses. Tests pass temp ones. */
   statusline?: Partial<StatusLineDeps>;
+  /** #209: how a claim release runs git and gh, and its clock. Tests pass a fake runner. */
+  claims?: Partial<RouteDeps['claims']>;
 }
 
 export function createApp(config: Config, services: Services = {}): Hono {
@@ -133,6 +135,10 @@ export function createApp(config: Config, services: Services = {}): Hono {
       projects: () =>
         Object.values(store.snapshot().projects).map((p) => ({ name: p.name, path: p.path })),
       ...services.statusline,
+    },
+    claims: {
+      runner: services.claims?.runner ?? ((file, args) => run(file, args)),
+      now: services.claims?.now ?? Date.now,
     },
   };
   for (const mount of ROUTES) mount(api, deps);
