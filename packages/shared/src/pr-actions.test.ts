@@ -1,10 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
+  againstHint,
+  asksForMergeCommit,
   hasConflicts,
   heldAfterMerge,
   isCommitSha,
+  isMergeMethod,
   mergeBlock,
+  mergeHint,
   prActionPath,
+  subtreeDirs,
   type MergeFacts,
 } from './pr-actions.ts';
 
@@ -87,5 +92,74 @@ describe('the request', () => {
     expect(isCommitSha('1d51c4e8ce2f0518b6d84587ed3aa57ff8017e91')).toBe(true);
     expect(isCommitSha('1d51c4e')).toBe(false);
     expect(isCommitSha('HEAD')).toBe(false);
+  });
+});
+
+// What `git subtree pull --squash --prefix engine` wrote on FlintKart #18: the squashed engine
+// commit, then the merge that brings it in. Both carry the markers the next pull looks for.
+const SQUASHED = `Squashed 'engine/' changes from 3f1a2b4..9c8d7e6
+
+9c8d7e6 Spline textures follow the track
+4d5e6f7 Shadow cascades blend
+
+git-subtree-dir: engine
+git-subtree-split: 9c8d7e6a1b2c3d4e5f60718293a4b5c6d7e8f901`;
+const MERGED = `Merge commit '0a1b2c3d4e5f60718293a4b5c6d7e8f9011a2b3c' into engine-sync`;
+
+describe('mergeHint: a PR that must land as a merge commit (#204)', () => {
+  it('finds the subtree a sync names, once, without its trailing slash', () => {
+    expect(subtreeDirs([SQUASHED, MERGED])).toEqual(['engine']);
+    expect(
+      subtreeDirs(['git-subtree-dir: vendor/lib/\r\ngit-subtree-split: abc', SQUASHED]),
+    ).toEqual(['vendor/lib', 'engine']);
+    expect(subtreeDirs(['Fix the kart', 'Mention git-subtree-dir: in the docs'])).toEqual([]);
+  });
+
+  it('chooses a merge commit for a subtree sync, and says why', () => {
+    const hint = mergeHint({ body: '', subtreeDirs: subtreeDirs([SQUASHED]) });
+    expect(hint).toEqual({
+      method: 'merge',
+      source: 'subtree',
+      dirs: ['engine'],
+      why: 'Carries a git subtree sync (engine/): squashing breaks the next subtree pull.',
+    });
+    expect(mergeHint({ body: 'Closes #12.', subtreeDirs: [] })).toBeNull();
+  });
+
+  it('reads a description that asks for a merge commit', () => {
+    for (const body of [
+      'Use a merge commit, not a squash.',
+      'This needs a merge commit: the subtree history has to survive.',
+      "**Don't squash this one.**",
+      'Please merge with a merge-commit.',
+    ])
+      expect(asksForMergeCommit(body), body).toBe(true);
+    for (const body of [
+      "Don't use a merge commit here.",
+      'Squash it; no merge commit needed.',
+      'Fixes the merge commit message parser.',
+      '<!-- use a merge commit -->',
+      'The bug came in by a merge commit on main.',
+    ])
+      expect(asksForMergeCommit(body), body).toBe(false);
+    expect(mergeHint({ body: 'Use a merge commit, not a squash.', subtreeDirs: [] })).toMatchObject(
+      {
+        source: 'body',
+        dirs: [],
+      },
+    );
+  });
+
+  it('asks once more only when the choice goes against the hint', () => {
+    const hint = mergeHint({ body: '', subtreeDirs: ['engine'] });
+    expect(againstHint(hint, 'merge')).toBe(false);
+    expect(againstHint(hint, 'squash')).toBe(true);
+    expect(againstHint(hint, 'rebase')).toBe(true);
+    expect(againstHint(null, 'squash')).toBe(false);
+  });
+
+  it('knows the three methods and nothing else', () => {
+    expect(['squash', 'merge', 'rebase'].every(isMergeMethod)).toBe(true);
+    expect([' merge', 'MERGE', '--merge', null, 1].some(isMergeMethod)).toBe(false);
   });
 });
