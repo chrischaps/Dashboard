@@ -3,6 +3,7 @@ import { create } from 'zustand';
 import {
   CANCEL_EPIC_PATH,
   LAUNCH_BUDGET_PATH,
+  RELAUNCH_EPIC_PATH,
   cancelQueuedPath,
   pauseSessionPath,
   reorderQueuedPath,
@@ -188,6 +189,14 @@ export async function cancelQueued(runId: string): Promise<string | null> {
  */
 export const cancelEpicRun = (projectId: string, epic: number): Promise<string | null> =>
   post(CANCEL_EPIC_PATH, { projectId, epic });
+
+/**
+ * Starts sub-issue `n` of an epic run again (#203), and lifts the pause it put on the runs behind
+ * it. signald's refusal (a live run of #n, or #n closed), or null. A launch that claude refuses
+ * again isn't an error here: the stall comes back by itself, saying the new words.
+ */
+export const relaunchEpicSub = (projectId: string, epic: number, n: number) =>
+  post(RELAUNCH_EPIC_PATH, { projectId, epic, n });
 
 /** POSTs `json` and answers with signald's error, or null. */
 async function post(path: string, json: unknown): Promise<string | null> {

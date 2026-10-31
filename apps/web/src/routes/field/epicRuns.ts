@@ -201,6 +201,57 @@ export function stalls(state: Snapshot, now = Date.now()): Stall[] {
 export const stallText = (s: Pick<Stall, 'by'>): string =>
   failedText(s.by.map((c) => ({ by: c.n, status: c.status })));
 
+/**
+ * How a sub-issue's run in an epic run ended, read from its newest run of that epic (#203): what
+ * a stall says in words, beside the Relaunch button.
+ */
+export interface Failure {
+  n: number;
+  status: 'failed' | 'stopped';
+  /** What claude or signald said, as they said it (`result.error`); null when nothing was. */
+  error: string | null;
+  /** Whether a session had started. A launch refused at once (FlintKart's #9) never had one. */
+  started: boolean;
+}
+
+/**
+ * Sub-issue `n`'s newest run of the epic, when it ended failed or stopped; null when its newest
+ * run is anything else (live again after a relaunch, done, or none at all).
+ */
+export function failureOf(state: Runs, projectId: string, epic: number, n: number): Failure | null {
+  let last: Run | undefined;
+  for (const r of Object.values(state.runs)) {
+    if (r.projectId !== projectId || r.issueN !== n || epicOf(r) !== epic) continue;
+    if (!last || r.startedAt > last.startedAt || (r.startedAt === last.startedAt && r.id > last.id))
+      last = r;
+  }
+  if (!last || (last.status !== 'failed' && last.status !== 'stopped')) return null;
+  const r = last.result as { error?: unknown } | null;
+  const error = r && typeof r === 'object' && typeof r.error === 'string' ? r.error.trim() : '';
+  return { n, status: last.status, error: error || null, started: !!last.sessionId };
+}
+
+/** claude's words as the end of a sentence: one line, with a full stop if it has none. */
+const sentence = (words: string): string => {
+  const line = words.replace(/\s+/g, ' ').trim();
+  return /[.!?…]["')\]]*$/.test(line) ? line : `${line}.`;
+};
+
+/**
+ * "The launch of #9 failed: Couldn't reach the background service…": what happened, said as a
+ * sentence a person can act on, with claude's own words kept as they were (#203).
+ */
+export function failureText(f: Failure): string {
+  if (f.status === 'stopped')
+    return f.started
+      ? `#${f.n}'s session was stopped before its work merged.`
+      : `#${f.n} was taken off the run before it started.`;
+  const what = f.started ? `#${f.n}'s session` : `The launch of #${f.n}`;
+  return f.error
+    ? `${what} failed: ${sentence(f.error)}`
+    : `${what} failed, and said nothing about why.`;
+}
+
 /** "holds #165, #166 and the close-out": what a stall keeps from starting. */
 export function heldText(held: readonly Pick<BlockedRun, 'n' | 'hold'>[]): string {
   const subs = held.filter((b) => !b.hold.closeOut).map((b) => `#${b.n}`);

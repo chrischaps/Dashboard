@@ -4,6 +4,7 @@ import { issueKey, pausedOf, pausedRuns, queuedText } from '@signal/shared';
 import { useSlots } from '../../../actions/launch/budget';
 import { PausedActions } from '../../../actions/launch/PausedActions';
 import { QueueMoves } from '../../../actions/launch/QueueMoves';
+import { StallActions } from '../../../actions/launch/StallActions';
 import { failedText, heldText, stallText, waitingText } from '../../field/epicRuns';
 import { useSignal } from '../../../store/signal';
 import { Pane } from '../../../ui/Pane';
@@ -354,7 +355,8 @@ export function Board({ projectId }: { projectId: string }) {
                   ✗ {one ? one.status : stallText(s)} · {heldText(s.held)}
                 </>
               }
-              hint={`Epic #${s.epic.n}: relaunch ${s.by.map((c) => `#${c.n}`).join(' and ')}, merge a fix by hand, or cancel the epic run`}
+              hint={`Open epic #${s.epic.n}, where the whole run stands. A fix merged by hand carries the branch on too.`}
+              actions={<StallActions projectId={s.projectId} epic={s.epic.n} causes={s.by} />}
             />
           );
         })}

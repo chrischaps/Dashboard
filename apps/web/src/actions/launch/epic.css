@@ -246,3 +246,56 @@
   line-height: 1.5;
   color: var(--attention-ink);
 }
+
+/*
+ * A stalled epic run, answered in place (#203). Under the stall's row in Needs you and on its
+ * Decide card: what happened as a sentence on a hairline of alarm, then the answers. Relaunch is
+ * the one lit control, since it's the usual answer; Cancel stays the quiet ghost it is elsewhere.
+ */
+.stall-act {
+  display: grid;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 2px 4px 12px;
+}
+.board-card-actions:has(> .stall-act) {
+  justify-content: stretch;
+  padding: 0 0 4px 2px;
+}
+.board-card-actions > .stall-act {
+  padding: 8px 10px 10px;
+  border-left: 2px solid var(--lane);
+  background: rgb(255 107 129 / 0.04);
+}
+.stall-why {
+  margin: 0;
+  padding: 2px 0 2px 10px;
+  border-left: 1px solid rgb(255 107 129 / 0.55);
+  font-size: var(--fs-small);
+  line-height: 1.5;
+  color: var(--text-soft);
+  overflow-wrap: anywhere;
+}
+.stall-why[data-status='stopped'] {
+  border-left-color: var(--attention-edge);
+}
+.stall-go {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+}
+.stall-go .cancel-epic {
+  margin-top: 0;
+}
+.button.stall-relaunch {
+  min-height: 32px;
+  padding: 6px 12px;
+  font-size: 11px;
+}
+.stall-error {
+  margin: 0;
+  font-size: var(--fs-small);
+  color: var(--alarm);
+}

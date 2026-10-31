@@ -543,6 +543,15 @@ export interface Launcher {
   /** Ends every blocked and queued run of the epic, `stopped`. Started sessions carry on. */
   cancelEpic(projectId: string, epic: number): Run[];
   /**
+   * Starts sub-issue `n` of an epic run again after its run failed or was stopped (#203): a new
+   * run of the same epic, with the same prompt in a new worktree, started or queued as any
+   * launch, so its merge releases what's behind it. First it lifts the pause `n` put on those
+   * runs, synchronously with the new run's creation, so the stall goes at once. If the relaunch
+   * fails too, its end goes through `pauseBehind` like any other, and the pause comes back with
+   * the new failure.
+   */
+  relaunch(projectId: string, epic: number, n: number): Promise<Relaunched>;
+  /**
    * Pauses a background session here (#153). Idle or waiting (or `now`): the run is marked
    * `paused` first, then `claude stop`; a refused stop puts it back. Busy: the run is marked
    * `pausing`, and `settle` pauses it at its next idle or waiting. A session Signal didn't
@@ -560,6 +569,29 @@ export interface Launcher {
    */
   settle(): Run[];
 }
+
+export type Relaunched =
+  | { ok: true; outcome: LaunchOutcome; lifted: Run[] }
+  | { ok: false; status: 404 | 409; error: string };
+
+/**
+ * A hold's `paused` without sub-issue `n`'s entry: undefined when nothing else holds it, the same
+ * value when `n` was never there. It reads both shapes a hold has stored: one `{ by }` (#165),
+ * and a list of them, one per failure (#202).
+ */
+export function liftPause(paused: unknown, n: number): unknown {
+  if (Array.isArray(paused)) {
+    const rest = paused.filter((p: { by?: unknown } | null) => p?.by !== n);
+    return rest.length === paused.length ? paused : rest.length ? rest : undefined;
+  }
+  return (paused as { by?: unknown } | null)?.by === n ? undefined : paused;
+}
+
+/** `#601 ticket 601`: the session name a run was launched with, from its `-n`. */
+const nameIn = (args: readonly string[]): string | null => {
+  const i = args.indexOf('-n');
+  return i >= 0 ? (args[i + 1] ?? null) : null;
+};
 
 export type Paused =
   { ok: true; run: Run; pausing: boolean } | { ok: false; status: 404 | 409 | 502; error: string };
@@ -1251,6 +1283,64 @@ export function launcher(deps: LauncherDeps): Launcher {
           if (!name) return []; // started: stop its session instead
           return [runs.finish(r.id, 'stopped', { cancelled: { name }, epic, epicCancelled: true })];
         });
+    },
+
+    async relaunch(projectId, epic, n) {
+      const state = deps.snapshot();
+      const project = state.projects[projectId];
+      if (!project) return { ok: false, status: 404, error: `${projectId} isn't a project here` };
+      if (state.issues[issueKey(projectId, n)]?.state === 'closed')
+        return { ok: false, status: 409, error: `#${n} is closed, so there's nothing to relaunch` };
+      const o = occupancy();
+      const live = o.runs.find(
+        (r) => r.kind === 'agent' && r.projectId === projectId && r.issueN === n,
+      );
+      if (live) return { ok: false, status: 409, error: `#${n} already has a run, ${live.status}` };
+      // Its newest run of this epic says how it ended, and holds the prompt to start it with.
+      const last = Object.values(state.runs)
+        .filter((r) => r.projectId === projectId && r.issueN === n && epicOf(r) === epic)
+        .sort((a, b) => b.startedAt.localeCompare(a.startedAt) || b.id.localeCompare(a.id))[0];
+      if (!last)
+        return { ok: false, status: 404, error: `no run of #${n} in epic #${epic} to relaunch` };
+      if (last.status !== 'failed' && last.status !== 'stopped')
+        return {
+          ok: false,
+          status: 409,
+          error: `#${n}'s last run is ${last.status}, not failed or stopped`,
+        };
+
+      // The same prompt, model and mode, in a worktree of its own: a stopped session may have
+      // left the old one behind, with its work in it.
+      const args = [...last.args];
+      const w = args.indexOf('--worktree');
+      const worktree = w >= 0 ? worktreeName([n], null, randomBytes(2).toString('hex')) : null;
+      if (worktree) args[w + 1] = worktree;
+      const p = { name: nameIn(args) ?? `#${n}`, worktree, cwd: null };
+
+      // Lifted, and the new run made, with no await between: the stall never shows the two apart.
+      const lifted: Run[] = [];
+      for (const run of o.runs) {
+        const hold = epicHold(run);
+        if (!hold || run.projectId !== projectId || hold.epic !== epic) continue;
+        const rest = liftPause(hold.paused, n);
+        if (rest === hold.paused) continue;
+        const next: Record<string, unknown> = { ...hold, paused: rest };
+        if (rest === undefined) delete next.paused;
+        lifted.push(runs.update(run.id, { result: next }));
+      }
+      const target = last.target ?? 'worktree';
+      const go = room(target);
+      const run = runs.create({
+        kind: 'agent',
+        args,
+        target,
+        projectId,
+        issueN: n,
+        skillId: last.skillId,
+        result: { epic },
+      });
+      const outcome = go ? await launchBg(args, project, p, run, null) : enqueue(run, p);
+      return { ok: true, outcome, lifted };
     },
 
     async launch(body) {

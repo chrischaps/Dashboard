@@ -351,6 +351,18 @@ export const closeOutText = (epic: number, skill: Skill | null): string =>
 export const LAUNCH_EPIC_PATH = '/api/launch/epic';
 /** `POST` (token required): `{ projectId, epic }` → `{ runs }`, every waiting run it stopped. */
 export const CANCEL_EPIC_PATH = '/api/launch/epic/cancel';
+/**
+ * `POST` (token required): `{ projectId, epic, n }` → `{ outcome, lifted }` (#203). Starts a
+ * sub-issue whose run failed or was stopped again, as a run of the same epic, and lifts the
+ * pause it put on the runs behind it. 409 while #n has a live run, or once it's closed.
+ */
+export const RELAUNCH_EPIC_PATH = '/api/launch/epic/relaunch';
+
+/** What a relaunch answers: the new run's outcome, and the blocked runs whose pause it lifted. */
+export interface RelaunchAnswer {
+  outcome: LaunchOutcome;
+  lifted: Run[];
+}
 
 /** What a launch takes, for an epic: its sub-issues are the issues, one session each. */
 export type EpicRunBody = Omit<LaunchBody, 'issues' | 'perIssue'> & { epic: number };

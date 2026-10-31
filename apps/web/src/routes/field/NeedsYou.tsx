@@ -10,6 +10,7 @@ import { projectPath } from '../project/route';
 import { heldText, stallText, stalls, type Stall } from './epicRuns';
 import { checksLabel, reviewQueue, sizeLabel, type ReviewPull } from './pulls';
 import { FreshnessTag, useFreshness } from '../../ui/Freshness';
+import { StallActions } from '../../actions/launch/StallActions';
 import './NeedsYou.css';
 
 /** #31: decisions and PRs both come from GitHub. */
@@ -119,7 +120,8 @@ export function NeedsYou() {
 /**
  * Epic runs a failure has paused (#167): the sub-issues that failed or were stopped, and the runs
  * behind them that wait on them. One row per epic run, naming every failure in it (#202). Each
- * opens the epic's Issue focus, where the whole run stands.
+ * opens the epic's Issue focus, where the whole run stands; under it, what happened in words and
+ * the buttons that answer it (#203).
  */
 function StallList({ stalls }: { stalls: Stall[] }) {
   if (stalls.length === 0) return null;
@@ -149,14 +151,14 @@ function StallRow({ stall: s }: { stall: Stall }) {
   const epic = `epic #${s.epic.n}`;
   const statuses = [...new Set(s.by.map((c) => c.status))].join(' · ');
   return (
-    <li>
+    <li className="needs-stall">
       <button
         type="button"
         className="needs-row"
         data-several={several || undefined}
         onClick={() => void navigate(projectPath(s.projectId, 'issues', { issue: s.epic.n }))}
-        aria-label={`${s.projectName} ${stallText(s)}: ${several ? 'they' : 'it'} ${heldText(s.held)} in ${epic}`}
-        title={`Epic #${s.epic.n}${s.epic.title ? ` ${s.epic.title}` : ''}: relaunch ${s.by.map((c) => `#${c.n}`).join(' and ')}, merge a fix by hand, or cancel the run`}
+        aria-label={`${s.projectName} ${stallText(s)}: ${several ? 'they' : 'it'} ${heldText(s.held)} in ${epic}. Open the epic`}
+        title={`Open epic #${s.epic.n}${s.epic.title ? ` ${s.epic.title}` : ''}, where the whole run stands. A fix merged by hand carries the branch on too.`}
       >
         <span className="needs-n">{s.by.map((c) => `#${c.n}`).join(' ')}</span>
         <span className="needs-row-title">
@@ -169,6 +171,7 @@ function StallRow({ stall: s }: { stall: Stall }) {
           {several ? `${stallText(s)} · ${heldText(s.held)}` : `${heldText(s.held)} · ${epic}`}
         </span>
       </button>
+      <StallActions projectId={s.projectId} epic={s.epic.n} causes={s.by} />
     </li>
   );
 }

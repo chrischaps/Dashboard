@@ -11,6 +11,7 @@ import type {
   LaunchBody,
   LaunchOutcome,
   LaunchTargetInfo,
+  RelaunchAnswer,
   Run,
   Session,
   Skill,
@@ -21,6 +22,7 @@ import {
   CLOSE_OUT_BRIEF,
   LAUNCH_BUDGET_PATH,
   LAUNCH_EPIC_PATH,
+  RELAUNCH_EPIC_PATH,
   cancelQueuedPath,
   epicHold,
   queuedPlace,
@@ -42,6 +44,7 @@ import {
   launchPrompt,
   launcher,
   laptopDir,
+  liftPause,
   parseBackgrounded,
   parseCloudSession,
   plan,
@@ -1437,6 +1440,122 @@ describe('the agent budget and the launch queue (#132)', () => {
         l.pauseBehind(runsOf(store).finish(ids[D], 'failed'));
         const stored = store.run(ids.close)!.result as { paused: unknown };
         expect(stored.paused).toEqual([old, expect.objectContaining({ by: D, status: 'failed' })]);
+        store.close();
+      });
+
+      it('relaunching a failed A lifts its pause and starts A again as a run of the epic (#203)', async () => {
+        const store = seeded();
+        store.publishAll(epicOf(true));
+        const { claude: works, launches } = manyClaude();
+        // The background service refuses A once, for a moment, as FlintKart's #9 was refused.
+        let refusals = 1;
+        const claude: Claude = (args, opts) =>
+          args.includes('#601 ticket 601') && refusals-- > 0
+            ? Promise.resolve({
+                stdout: '',
+                stderr: "Couldn't reach the background service (couldn't write dispatch file)",
+                exitCode: 1,
+              })
+            : works(args, opts);
+        const { l } = epicLauncher(store, claude, null);
+        const answer = await l.launchEpic(epicBody());
+        if (!answer.ok) throw new Error(answer.error);
+        const ids = idsOf(answer.outcomes);
+        l.pauseBehind(store.run(ids[A])!);
+        expect(store.run(ids.close)!.result).toMatchObject({ paused: [{ by: A }] });
+
+        // Nothing to relaunch where no run of the epic was, or where one is still live.
+        expect(await l.relaunch(CAP, EPIC, 999)).toMatchObject({ ok: false, status: 404 });
+        expect(await l.relaunch(CAP, EPIC, B)).toMatchObject({
+          ok: false,
+          status: 409,
+          error: '#602 already has a run, blocked',
+        });
+        expect(await l.relaunch(CAP, EPIC, D)).toMatchObject({ ok: false, status: 409 });
+
+        const done = await l.relaunch(CAP, EPIC, A);
+        if (!done.ok) throw new Error(done.error);
+        expect(done.outcome).toMatchObject({ ok: true, error: null });
+        expect(done.lifted.map((r) => r.id).sort()).toEqual([ids[B], ids[C], ids.close].sort());
+        for (const id of [ids[B], ids[C], ids.close]) {
+          expect(store.run(id)!.status).toBe('blocked');
+          expect(store.run(id)!.result).not.toHaveProperty('paused');
+        }
+        // A new run of the same epic, so its merge releases B and C; the old one stays failed.
+        const again = store.run(done.outcome.run.id)!;
+        expect(again).toMatchObject({ status: 'running', issueN: A, result: { epic: EPIC } });
+        expect(store.run(ids[A])!.status).toBe('failed');
+        // The same prompt, model and mode, in a new worktree.
+        const before = store.run(ids[A])!.args;
+        const wt = (args: readonly string[]) => args[args.indexOf('--worktree') + 1];
+        expect(again.args.filter((a) => a !== wt(again.args))).toEqual(
+          before.filter((a) => a !== wt(before)),
+        );
+        expect(wt(again.args)).toMatch(/^signal-601-[0-9a-f]{4}$/);
+        expect(wt(again.args)).not.toBe(wt(before));
+        expect(launches.map((x) => whatFor(x.args))).toEqual(['#604', '#601']);
+
+        // Running now: a second press is refused, and its merge carries the branch on.
+        expect(await l.relaunch(CAP, EPIC, A)).toMatchObject({ ok: false, status: 409 });
+        expect(l.release([{ projectId: CAP, n: A }]).released.map((r) => r.issueN)).toEqual([B, C]);
+        store.close();
+      });
+
+      it('liftPause reads one pause (#165) and a list of them (#202)', () => {
+        const at = '2026-10-31T00:00:00Z';
+        const one = { by: A, status: 'failed', at };
+        expect(liftPause(one, A)).toBeUndefined();
+        expect(liftPause(one, B)).toBe(one);
+        expect(liftPause(undefined, A)).toBeUndefined();
+        const two = [one, { by: B, status: 'stopped', at }];
+        expect(liftPause(two, A)).toEqual([{ by: B, status: 'stopped', at }]);
+        expect(liftPause(two, C)).toBe(two);
+        expect(liftPause([one], A)).toBeUndefined();
+      });
+
+      it('through the route: a relaunch that fails too pauses the branch again, with its own words', async () => {
+        const { config, dbPath } = setup(null);
+        const store = opened(dbPath);
+        store.publishAll(epicOf());
+        const { claude: works } = manyClaude();
+        const words = ['Workspace not trusted.', "Couldn't reach the background service"];
+        let tries = 0;
+        const claude: Claude = (args, opts) =>
+          args.includes('#601 ticket 601')
+            ? Promise.resolve({ stdout: '', stderr: words[tries++] ?? 'no', exitCode: 1 })
+            : works(args, opts);
+        const app = createApp(config, { store, claude, spawn: noGit });
+        const started = await call(app, config.token, LAUNCH_EPIC_PATH, epicBody());
+        const ids = idsOf((started.json as EpicRunAnswer).outcomes);
+        await expect
+          .poll(() => store.run(ids.close)!.result)
+          .toMatchObject({ paused: [{ by: A, status: 'failed' }] });
+        const firstAt = (store.run(ids.close)!.result as EpicHold).paused![0]!.at;
+
+        expect((await call(app, null, RELAUNCH_EPIC_PATH, { projectId: CAP })).status).toBe(403);
+        expect((await call(app, config.token, RELAUNCH_EPIC_PATH, { projectId: CAP })).status).toBe(
+          400,
+        );
+        const res = await call(app, config.token, RELAUNCH_EPIC_PATH, {
+          projectId: CAP,
+          epic: EPIC,
+          n: A,
+        });
+        expect(res.status).toBe(200);
+        const answer = res.json as RelaunchAnswer;
+        // claude refused it again: the new run says so in claude's words, and the branch it
+        // holds is paused again, by the new failure.
+        expect(answer.outcome).toMatchObject({ ok: false, error: words[1] });
+        expect(store.run(answer.outcome.run.id)).toMatchObject({
+          status: 'failed',
+          result: { error: words[1], epic: EPIC },
+        });
+        await expect
+          .poll(() => store.run(ids.close)!.result)
+          .toMatchObject({ paused: [{ by: A, status: 'failed' }] });
+        expect((store.run(ids.close)!.result as EpicHold).paused).toHaveLength(1);
+        expect((store.run(ids.close)!.result as EpicHold).paused![0]!.at >= firstAt).toBe(true);
+        expect(store.run(ids[B])!.result).toMatchObject({ paused: [{ by: A }] });
         store.close();
       });
 
