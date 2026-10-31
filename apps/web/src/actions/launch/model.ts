@@ -88,7 +88,14 @@ export type Stage =
    * An epic's sub-issue (or its close-out) waiting on a merge (#165, #166): `waitingOn` as refs,
    * `#12` or `owner/repo#12`. `paused`: a run it depends on failed or was stopped.
    */
-  | { stage: 'blocked'; waitingOn: string[]; closeOut: boolean; paused: number | null }
+  | {
+      stage: 'blocked';
+      waitingOn: string[];
+      closeOut: boolean;
+      paused: number | null;
+      /** #199: the pause is a merge into this branch, not the default; absent for a failure. */
+      mergedInto?: string;
+    }
   /** Paused by Chris to free its slot (#153): its session is stopped until a resume. */
   | { stage: 'paused' }
   /** claude said yes; `claude agents` hasn't listed the session yet. */
@@ -120,6 +127,7 @@ export function stageOf(
       waitingOn: [...hold.blockedBy.map((n) => `#${n}`), ...(hold.elsewhere ?? [])],
       closeOut: !!hold.closeOut,
       paused: hold.paused?.by ?? null,
+      ...(hold.paused?.status === 'merged' ? { mergedInto: hold.paused.base } : {}),
     };
   if (r.status === 'paused') return { stage: 'paused' };
   if (r.target === 'cloud') return { stage: 'cloud', url: r.url };

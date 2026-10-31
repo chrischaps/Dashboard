@@ -172,9 +172,11 @@ export function Board({ projectId }: { projectId: string }) {
               </>
             }
             hint={
-              b.paused
-                ? `#${b.paused.by} ${b.paused.status}: relaunch it, or merge a fix by hand, and this branch carries on`
-                : 'Takes no slot until a merge releases it'
+              b.paused?.status === 'merged'
+                ? `#${b.paused.by} merged into ${b.paused.base}, so GitHub left it open: close it once ${b.paused.base} will reach ${b.paused.defaultRef}, and this branch carries on`
+                : b.paused
+                  ? `#${b.paused.by} ${b.paused.status}: relaunch it, or merge a fix by hand, and this branch carries on`
+                  : 'Takes no slot until a merge releases it'
             }
           />
         ))}
