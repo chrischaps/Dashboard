@@ -5,14 +5,15 @@ import {
   issueKey,
   queuedPlace,
   type EpicHold,
+  type EpicPause,
   type Run,
   type Snapshot,
 } from '@signal/shared';
 
 // Epic runs on screen (#167). signald holds a sub-issue of an epic run `blocked` until what it
-// depends on has merged, and marks it `paused` when a run it depends on failed or was stopped
-// (#165). These say where each one stands, for the Board, the Working pane, Needs you and the
-// epic's Issue focus, all from the same runs, so the views can never disagree.
+// depends on has merged, and marks it `paused` by each run it depends on that failed or was
+// stopped (#165, #202). These say where each one stands, for the Board, the Working pane, Needs
+// you and the epic's Issue focus, all from the same runs, so the views can never disagree.
 
 type Runs = Pick<Snapshot, 'runs'>;
 type Issues = Pick<Snapshot, 'issues'>;
@@ -28,8 +29,11 @@ export interface BlockedRun {
   title: string;
   /** What it waits on now: `#12`, and `owner/repo#3` for blockers in another repo. */
   waitingOn: string[];
-  /** The failure that holds its branch, while that failure still stands; else null. */
-  paused: { by: number; status: 'failed' | 'stopped'; at: string } | null;
+  /**
+   * The failures that hold its branch and still stand, by issue number (#202); null when none
+   * does. Answering one leaves the others standing.
+   */
+  paused: EpicPause[] | null;
   /** When it was created, which is when the epic run started. */
   since: string;
 }
@@ -39,13 +43,41 @@ export interface BlockedRun {
  * open and nothing live works on it. Chris relaunching it, or closing it, answers the pause, and
  * signald's release carries the branch on from there by itself.
  */
-function pauseStands(hold: EpicHold, projectId: string, state: Runs & Issues): boolean {
-  const by = hold.paused?.by;
-  if (by == null) return false;
+function pauseStands(by: number, projectId: string, state: Runs & Issues): boolean {
   if (state.issues[issueKey(projectId, by)]?.state === 'closed') return false;
   return !Object.values(state.runs).some(
     (r) => r.projectId === projectId && r.issueN === by && isRunLive(r),
   );
+}
+
+function standing(hold: EpicHold, projectId: string, state: Runs & Issues): EpicPause[] | null {
+  const stand = (hold.paused ?? [])
+    .filter((p) => pauseStands(p.by, projectId, state))
+    .sort((a, b) => a.by - b.by);
+  return stand.length ? stand : null;
+}
+
+/**
+ * "#9 failed", "#9 and #12 failed", "#9 and #12 failed, #14 stopped": every failure a stall
+ * names, in issue order within each status (#202).
+ */
+export function failedText(by: readonly Pick<EpicPause, 'by' | 'status'>[]): string {
+  return (['failed', 'stopped'] as const)
+    .flatMap((status) => {
+      const ns = by
+        .filter((p) => p.status === status)
+        .map((p) => p.by)
+        .sort((a, b) => a - b)
+        .map((n) => `#${n}`);
+      return ns.length ? [`${listText(ns)} ${status}`] : [];
+    })
+    .join(', ');
+}
+
+/** "a", "a and b", "a, b and c". */
+function listText(parts: readonly string[]): string {
+  if (parts.length <= 1) return parts[0] ?? '';
+  return `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`;
 }
 
 /** Every blocked epic run, in one project when `projectId` is given; oldest first, then by issue. */
@@ -63,7 +95,7 @@ export function blockedRuns(state: Runs & Issues, projectId?: string): BlockedRu
       n,
       title: state.issues[issueKey(run.projectId, n)]?.title ?? hold.name,
       waitingOn: [...hold.blockedBy.map((b) => `#${b}`), ...(hold.elsewhere ?? [])],
-      paused: hold.paused && pauseStands(hold, run.projectId, state) ? hold.paused : null,
+      paused: standing(hold, run.projectId, state),
       since: run.startedAt,
     });
   }
@@ -77,25 +109,33 @@ export function blockedRuns(state: Runs & Issues, projectId?: string): BlockedRu
 
 /** "waiting on #164", "waiting on #164, #165": what a blocked run says on its card. */
 export function waitingText(b: Pick<BlockedRun, 'waitingOn' | 'paused'>): string {
-  if (b.paused) return `paused · #${b.paused.by} ${b.paused.status}`;
+  if (b.paused) return `paused · ${failedText(b.paused)}`;
   return b.waitingOn.length ? `waiting on ${b.waitingOn.join(', ')}` : 'waiting to be released';
 }
 
+/** A sub-issue whose run ended without merging, as a stall names it. */
+export interface StallCause {
+  n: number;
+  title: string | null;
+  status: 'failed' | 'stopped';
+}
+
 /**
- * A sub-issue of an epic run that failed or was stopped, with the runs behind it it holds: a
- * decision waiting (#167). Chris relaunches it, fixes and merges it by hand (the branch then
- * carries on by itself), or cancels the epic run.
+ * An epic run stalled behind the sub-issues that failed or were stopped, with the runs they hold:
+ * a decision waiting (#167). Chris relaunches each, fixes and merges it by hand (the branch then
+ * carries on by itself), or cancels the epic run. Every failure behind the one close-out is in
+ * the one stall (#202), so relaunching the first never leaves a second one unseen.
  */
 export interface Stall {
   key: string;
   projectId: string;
   projectName: string;
   epic: { n: number; title: string | null };
-  /** The sub-issue whose run ended without merging. */
-  by: { n: number; title: string | null; status: 'failed' | 'stopped' };
-  /** The blocked runs it holds, sub-issues first, the close-out last. */
+  /** The sub-issues whose runs ended without merging, by number. Never empty. */
+  by: StallCause[];
+  /** The blocked runs they hold, sub-issues first, the close-out last. */
   held: BlockedRun[];
-  /** When it paused them. */
+  /** When the first of them paused anything. */
   since: string;
   days: number;
 }
@@ -103,16 +143,17 @@ export interface Stall {
 const DAY = 86_400_000;
 
 /**
- * Every stalled branch across the registered repos, oldest first. Hidden projects are left out,
- * as their decisions are (#154). One per failure, however many runs it holds.
+ * Every stalled epic run across the registered repos, oldest first. Hidden projects are left out,
+ * as their decisions are (#154). One per epic run, however many failures and runs it holds: the
+ * close-out waits on every sub-issue, so each failure of one epic run holds it.
  */
 export function stalls(state: Snapshot, now = Date.now()): Stall[] {
-  const out = new Map<string, Stall>();
+  const out = new Map<string, Stall & { causes: Map<number, StallCause> }>();
   for (const b of blockedRuns(state)) {
     if (!b.paused) continue;
     const project = state.projects[b.projectId];
     if (!project || project.hidden) continue;
-    const key = `${b.projectId}#${b.hold.epic}:${b.paused.by}`;
+    const key = `${b.projectId}#${b.hold.epic}`;
     let stall = out.get(key);
     if (!stall) {
       stall = {
@@ -123,32 +164,42 @@ export function stalls(state: Snapshot, now = Date.now()): Stall[] {
           n: b.hold.epic,
           title: state.issues[issueKey(b.projectId, b.hold.epic)]?.title ?? null,
         },
-        by: {
-          n: b.paused.by,
-          title: state.issues[issueKey(b.projectId, b.paused.by)]?.title ?? null,
-          status: b.paused.status,
-        },
+        by: [],
+        causes: new Map(),
         held: [],
-        since: b.paused.at,
+        since: b.paused[0]!.at,
         days: 0,
       };
       out.set(key, stall);
     }
     stall.held.push(b);
-    if (b.paused.at < stall.since) stall.since = b.paused.at;
+    for (const p of b.paused) {
+      if (!stall.causes.has(p.by))
+        stall.causes.set(p.by, {
+          n: p.by,
+          title: state.issues[issueKey(b.projectId, p.by)]?.title ?? null,
+          status: p.status,
+        });
+      if (p.at < stall.since) stall.since = p.at;
+    }
   }
-  const list = [...out.values()];
-  for (const s of list) {
-    s.held.sort((a, b) => Number(!!a.hold.closeOut) - Number(!!b.hold.closeOut) || a.n - b.n);
-    s.days = Math.max(0, (now - Date.parse(s.since)) / DAY);
-  }
+  const list: Stall[] = [...out.values()].map(({ causes, ...s }) => ({
+    ...s,
+    by: [...causes.values()].sort((a, b) => a.n - b.n),
+    held: s.held.sort((a, b) => Number(!!a.hold.closeOut) - Number(!!b.hold.closeOut) || a.n - b.n),
+    days: Math.max(0, (now - Date.parse(s.since)) / DAY),
+  }));
   return list.sort(
     (a, b) =>
       a.since.localeCompare(b.since) ||
       a.projectName.localeCompare(b.projectName) ||
-      a.by.n - b.by.n,
+      a.epic.n - b.epic.n,
   );
 }
+
+/** "#9 failed", "#9 and #12 failed": what failed, as a stall's row and card say it. */
+export const stallText = (s: Pick<Stall, 'by'>): string =>
+  failedText(s.by.map((c) => ({ by: c.n, status: c.status })));
 
 /** "holds #165, #166 and the close-out": what a stall keeps from starting. */
 export function heldText(held: readonly Pick<BlockedRun, 'n' | 'hold'>[]): string {

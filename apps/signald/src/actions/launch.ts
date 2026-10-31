@@ -535,7 +535,10 @@ export interface Launcher {
    * as `drain` and `cancel` are, so a release, a drain and a cancel can't interleave.
    */
   release(closed?: readonly { projectId: string; n: number }[]): { released: Run[]; ended: Run[] };
-  /** A sub-issue's run failed or was stopped: the blocked runs behind it are marked paused. */
+  /**
+   * A sub-issue's run failed or was stopped: the blocked runs behind it are marked paused, each
+   * adding it to the failures it already waits on (#202).
+   */
   pauseBehind(ended: Run): Run[];
   /** Ends every blocked and queued run of the epic, `stopped`. Started sessions carry on. */
   cancelEpic(projectId: string, epic: number): Run[];
@@ -1225,17 +1228,17 @@ export function launcher(deps: LauncherDeps): Launcher {
       const paused: Run[] = [];
       for (const run of occupancy().runs) {
         const hold = epicHold(run);
-        if (!hold || hold.paused || run.projectId !== projectId) continue;
+        if (!hold || run.projectId !== projectId) continue;
         const epic = state.issues[issueKey(projectId, hold.epic)];
         if (!epic?.subIssueLinks?.some((l) => l.n === n)) continue;
         // The close-out waits on every sub-issue; the others on their own branch of the graph.
         if (!hold.closeOut && !behind(epicGraph(epic, state.issues).edges, n).has(run.issueN!))
           continue;
-        paused.push(
-          runs.update(run.id, {
-            result: { ...hold, paused: { by: n, status, at: new Date().toISOString() } },
-          }),
-        );
+        // Every failure behind it is kept (#202): a second one used to go unrecorded. The same
+        // sub-issue failing again, after a relaunch, replaces its own entry.
+        const others = (hold.paused ?? []).filter((p) => p.by !== n);
+        const pause = { by: n, status, at: new Date().toISOString() };
+        paused.push(runs.update(run.id, { result: { ...hold, paused: [...others, pause] } }));
       }
       return paused;
     },

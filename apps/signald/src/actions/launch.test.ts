@@ -3,6 +3,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type {
+  EpicHold,
   EpicRunAnswer,
   EpicRunBody,
   IssueDetail,
@@ -21,6 +22,7 @@ import {
   LAUNCH_BUDGET_PATH,
   LAUNCH_EPIC_PATH,
   cancelQueuedPath,
+  epicHold,
   queuedPlace,
   reorderQueuedPath,
   slotsUsed,
@@ -1357,7 +1359,7 @@ describe('the agent budget and the launch queue (#132)', () => {
         expect(paused.map((r) => r.id).sort()).toEqual([ids[B], ids[C], ids.close].sort());
         expect(store.run(ids[B])!.result).toMatchObject({
           blockedBy: [A],
-          paused: { by: A, status: 'failed' },
+          paused: [{ by: A, status: 'failed' }],
         });
         // D's PR merges; nothing behind A moves, and D's own run is untouched.
         expect(l.release([{ projectId: CAP, n: D }]).released).toEqual([]);
@@ -1369,6 +1371,72 @@ describe('the agent budget and the launch queue (#132)', () => {
         expect(launches.map((x) => whatFor(x.args))).toEqual(['#604']);
         // D's ending pauses nothing: it's done, and nothing was behind it.
         expect(l.pauseBehind(runsOf(store).finish(ids[D], 'done'))).toEqual([]);
+        store.close();
+      });
+
+      it('two sub-issues failing behind one close-out are both recorded on it (#202)', async () => {
+        const store = seeded();
+        store.publishAll(epicOf(true));
+        const { claude: works } = manyClaude();
+        const claude: Claude = (args, opts) =>
+          args.includes('#601 ticket 601')
+            ? Promise.resolve({
+                stdout: '',
+                stderr: "Couldn't reach the background service.",
+                exitCode: 1,
+              })
+            : works(args, opts);
+        const { l } = epicLauncher(store, claude, null);
+        const answer = await l.launchEpic(epicBody());
+        if (!answer.ok) throw new Error(answer.error);
+        const ids = idsOf(answer.outcomes);
+        l.pauseBehind(store.run(ids[A])!);
+
+        // D, the sibling not behind A, fails too. The close-out already waits on A's failure;
+        // it used to be skipped as paused, so D's failure was never shown.
+        const paused = l.pauseBehind(runsOf(store).finish(ids[D], 'failed'));
+        expect(paused.map((r) => r.id)).toEqual([ids.close]);
+        expect(store.run(ids.close)!.result).toMatchObject({
+          closeOut: true,
+          paused: [
+            { by: A, status: 'failed' },
+            { by: D, status: 'failed' },
+          ],
+        });
+        // B and C wait on A alone: D's failure isn't theirs.
+        expect(store.run(ids[B])!.result).toMatchObject({ paused: [{ by: A }] });
+        expect((store.run(ids[C])!.result as EpicHold).paused).toHaveLength(1);
+
+        // A fails again after a relaunch: its own entry is replaced, not doubled.
+        const again = { ...store.run(ids[A])!, id: 'a-again', status: 'stopped' as const };
+        l.pauseBehind(again);
+        expect(store.run(ids.close)!.result).toMatchObject({
+          paused: [
+            { by: D, status: 'failed' },
+            { by: A, status: 'stopped' },
+          ],
+        });
+        expect((store.run(ids.close)!.result as EpicHold).paused).toHaveLength(2);
+        store.close();
+      });
+
+      it('reads a pause stored before #202 as one object, and writes the list (#202)', async () => {
+        const store = seeded();
+        store.publishAll(epicOf(true));
+        const { claude } = manyClaude();
+        const { l } = epicLauncher(store, claude, null);
+        const answer = await l.launchEpic(epicBody());
+        if (!answer.ok) throw new Error(answer.error);
+        const ids = idsOf(answer.outcomes);
+        // The close-out as signal.db holds it from before: `paused` is one object.
+        const old = { by: A, status: 'failed', at: '2026-10-30T23:51:00.000Z' };
+        const close = store.run(ids.close)!;
+        runsOf(store).update(ids.close, { result: { ...(close.result as object), paused: old } });
+        expect(epicHold(store.run(ids.close)!)!.paused).toEqual([old]);
+
+        l.pauseBehind(runsOf(store).finish(ids[D], 'failed'));
+        const stored = store.run(ids.close)!.result as { paused: unknown };
+        expect(stored.paused).toEqual([old, expect.objectContaining({ by: D, status: 'failed' })]);
         store.close();
       });
 
@@ -1456,8 +1524,8 @@ describe('the agent budget and the launch queue (#132)', () => {
         const ids = idsOf(((await res.json()) as EpicRunAnswer).outcomes);
         await expect
           .poll(() => store.run(ids[C])!.result)
-          .toMatchObject({ paused: { by: A, status: 'failed' } });
-        expect(store.run(ids[B])!.result).toMatchObject({ paused: { by: A } });
+          .toMatchObject({ paused: [{ by: A, status: 'failed' }] });
+        expect(store.run(ids[B])!.result).toMatchObject({ paused: [{ by: A }] });
         expect(statusOf(store, ids)).toMatchObject({
           [A]: 'failed',
           [B]: 'blocked',

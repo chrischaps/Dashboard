@@ -4,7 +4,7 @@ import { issueKey, pausedOf, pausedRuns, queuedText } from '@signal/shared';
 import { useSlots } from '../../../actions/launch/budget';
 import { PausedActions } from '../../../actions/launch/PausedActions';
 import { QueueMoves } from '../../../actions/launch/QueueMoves';
-import { heldText, waitingText } from '../../field/epicRuns';
+import { failedText, heldText, stallText, waitingText } from '../../field/epicRuns';
 import { useSignal } from '../../../store/signal';
 import { Pane } from '../../../ui/Pane';
 import { waited, type Decision } from '../../field/needs';
@@ -172,7 +172,7 @@ export function Board({ projectId }: { projectId: string }) {
             }
             hint={
               b.paused
-                ? `#${b.paused.by} ${b.paused.status}: relaunch it, or merge a fix by hand, and this branch carries on`
+                ? `${failedText(b.paused)}: relaunch ${b.paused.length > 1 ? 'them' : 'it'}, or merge a fix by hand, and this branch carries on`
                 : 'Takes no slot until a merge releases it'
             }
           />
@@ -339,21 +339,25 @@ export function Board({ projectId }: { projectId: string }) {
         {lanes.decide.map((d) => (
           <DecideCard key={d.key} decision={d} projectId={projectId} to={focus(d.issue.n)} />
         ))}
-        {lanes.stalls.map((s) => (
-          <Card
-            key={s.key}
-            tone="attention"
-            n={s.by.n}
-            to={focus(s.epic.n)}
-            title={s.by.title ?? `#${s.by.n}`}
-            note={
-              <>
-                ✗ {s.by.status} · {heldText(s.held)}
-              </>
-            }
-            hint={`Epic #${s.epic.n}: relaunch #${s.by.n}, merge a fix by hand, or cancel the epic run`}
-          />
-        ))}
+        {lanes.stalls.map((s) => {
+          // One failure: the card is that sub-issue. Several (#202): the epic, naming them all.
+          const one = s.by.length === 1 ? s.by[0]! : null;
+          return (
+            <Card
+              key={s.key}
+              tone="attention"
+              n={one ? one.n : s.epic.n}
+              to={focus(s.epic.n)}
+              title={one ? (one.title ?? `#${one.n}`) : (s.epic.title ?? `epic #${s.epic.n}`)}
+              note={
+                <>
+                  ✗ {one ? one.status : stallText(s)} · {heldText(s.held)}
+                </>
+              }
+              hint={`Epic #${s.epic.n}: relaunch ${s.by.map((c) => `#${c.n}`).join(' and ')}, merge a fix by hand, or cancel the epic run`}
+            />
+          );
+        })}
       </Lane>
     </div>
   );

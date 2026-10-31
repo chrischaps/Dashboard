@@ -245,7 +245,7 @@ describe('after Start (#166)', () => {
       stage: 'blocked',
       waitingOn: [`#${A}`],
       closeOut: false,
-      paused: null,
+      paused: [],
     });
     expect(
       at(run({ issueN: EPIC, result: { ...hold, blockedBy: [A, B, C], closeOut: true } })),
@@ -256,11 +256,26 @@ describe('after Start (#166)', () => {
           result: {
             ...hold,
             blockedBy: [A],
+            // As stored before #202: one object, read as a list of one.
             paused: { by: A, status: 'failed', at: '2026-10-29T01:00:00Z' },
           },
         }),
       ),
-    ).toMatchObject({ stage: 'blocked', paused: A });
+    ).toMatchObject({ stage: 'blocked', paused: [A] });
+    expect(
+      at(
+        run({
+          result: {
+            ...hold,
+            blockedBy: [A, B],
+            paused: [
+              { by: B, status: 'failed', at: '2026-10-29T01:01:00Z' },
+              { by: A, status: 'stopped', at: '2026-10-29T01:00:00Z' },
+            ],
+          },
+        }),
+      ),
+    ).toMatchObject({ stage: 'blocked', paused: [A, B] });
   });
 
   it('follows a released one like any launch', () => {
