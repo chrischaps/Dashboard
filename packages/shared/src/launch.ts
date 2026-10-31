@@ -322,7 +322,7 @@ export const CLOSE_EPIC_SKILL = 'close-epic';
  * The close-epic skill a project's close-out can run: its own, or one installed for every
  * project. Null where neither is: the skill lives in Signal's own repo, so in any other project
  * `/close-epic` is an unknown command and the session does nothing (found closing out #163).
- * There the close-out is asked in words instead (`CLOSE_OUT_BRIEF`).
+ * There the close-out is asked in words instead (`closeOutBrief`).
  */
 export function closeOutSkill(
   skills: Readonly<Record<string, Skill>>,
@@ -336,12 +336,40 @@ export function closeOutSkill(
 }
 
 /** The close-out where there's no close-epic skill: what the skill does, said plainly. */
-export const CLOSE_OUT_BRIEF =
-  'It is an epic, and every sub-issue of it has closed, so close it out. Start from main as ' +
-  'GitHub has it now. Check each box of its own Done when against the real, running system, ' +
-  "end to end, not by the sub-issues' tests. File each box that fails as a new sub-issue of the " +
-  'epic, and leave it open. When every box holds, tick them, comment with the evidence for each, ' +
-  'and close the epic. Merge nothing.';
+export const closeOutBrief = (defaultBranch?: string | null): string =>
+  'It is an epic, and every sub-issue of it has closed, so close it out. Start from ' +
+  `${defaultBranch ?? 'the default branch'} as GitHub has it now. Check each box of its own ` +
+  "Done when against the real, running system, end to end, not by the sub-issues' tests. File " +
+  'each box that fails as a new sub-issue of the epic, and leave it open. When every box holds, ' +
+  'tick them, comment with the evidence for each, and close the epic. Merge nothing.';
+
+/**
+ * Where an epic run's work lands (#200), as the launch form says it after the branch's name.
+ * Only a merge into the default branch closes an issue, so only that releases what waits on it:
+ * a PR merged into another branch (a plan doc's `feature/x`) leaves its issue open and its
+ * dependants waiting.
+ */
+export const epicBaseText = (defaultBranch?: string | null): string =>
+  defaultBranch
+    ? `the default branch. Each session is told to open its PR against ${defaultBranch}, since ` +
+      'only a merge there closes a sub-issue and starts the ones that wait on it.'
+    : "Signal hasn't read this repo's default branch from GitHub yet. Each session is told to " +
+      'open its PR against it, since only a merge there closes a sub-issue and starts the ones ' +
+      'that wait on it.';
+
+/**
+ * What each session of an epic run is told about its PR's base (#200), after its brief. It
+ * overrides a plan or doc in the repo that names another branch, which is how FlintKart's #15
+ * merged into `feature/glow-up` and left #6 open.
+ */
+export const epicBaseBrief = (epic: number, defaultBranch?: string | null): string => {
+  const base = defaultBranch ?? "the repo's default branch";
+  return (
+    `This issue is a sub-issue of epic #${epic}. Open its pull request against ${base}, even ` +
+    `where a plan or doc in the repo names another branch: only a merge into ${base} closes the ` +
+    'issue, and the sub-issues waiting on it start from there.'
+  );
+};
 
 /** How the launch form names the close-out: `/close-epic 12`, or `a close-out of #12`. */
 export const closeOutText = (epic: number, skill: Skill | null): string =>

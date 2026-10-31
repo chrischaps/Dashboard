@@ -169,6 +169,21 @@ describe('Cancel epic run (#182)', () => {
     expect(after).not.toContain('is already running');
   });
 
+  it('names the branch the run lands on, above the graph, once GitHub has named it (#200)', () => {
+    const s = cancelled(stalled());
+    useSignal.setState({ state: s });
+    const unknown = form();
+    expect(unknown).toContain('Signal hasn&#x27;t read this repo&#x27;s default branch');
+    expect(unknown).not.toContain('lf-epic-branch');
+
+    s.projects[P] = { ...s.projects[P]!, defaultBranch: 'master' };
+    useSignal.setState({ state: { ...s } });
+    const html = form();
+    expect(html).toContain('<code class="lf-epic-branch">master</code>');
+    expect(html).toContain('open its PR against master');
+    expect(html.indexOf('lf-epic-base')).toBeLessThan(html.indexOf('lf-graph'));
+  });
+
   it('draws nothing when nothing waits: a started session carries on, as the route leaves it', () => {
     const html = renderToStaticMarkup(
       <CancelEpicRun projectId={P} epic={EPIC} live={{ waiting: 0, carryOn: [A] }} />,

@@ -289,11 +289,12 @@ describe('diffPulls', () => {
     });
     expect(poll(withDefault(repo([], [off])))).toEqual(['pr.merged 115']);
     const stored = store.snapshot().pulls['a/b#115']!;
+    // GitHub closes nothing for it; its issue comes from Signal's own branch name (#200).
     expect(stored).toMatchObject({
       baseRef: 'feature/glow-up',
       defaultRef: 'master',
       closes: [],
-      issueN: null,
+      issueN: 6,
     });
     expect(mergedOffDefault(stored)).toBe(true);
     expect(client().pulls['a/b#115']).toEqual(stored);

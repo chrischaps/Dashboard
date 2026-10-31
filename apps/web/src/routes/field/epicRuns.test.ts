@@ -5,6 +5,7 @@ import {
   type EpicHold,
   type Issue,
   type Project,
+  type PullRequest,
   type Run,
   type Session,
   type Snapshot,
@@ -18,6 +19,9 @@ import {
   heldText,
   liveEpicRun,
   liveEpicText,
+  offBase,
+  offBaseHint,
+  offBaseText,
   progressText,
   stallHint,
   stallText,
@@ -530,5 +534,75 @@ describe('what Cancel epic run takes back (#182)', () => {
     );
     expect(liveEpicRun(chain(), P, 999)).toBeNull();
     expect(liveEpicRun(chain(), 'a/soba', EPIC)).toBeNull();
+  });
+});
+
+describe('a sub-issue PR on another base (#200)', () => {
+  /** A's PR, as FlintKart's #15 was: on `feature/glow-up`, named for A only by its branch. */
+  const prA = (extra: Partial<PullRequest> = {}): PullRequest => ({
+    projectId: P,
+    n: 615,
+    title: 'Physics feel pass',
+    url: `https://github.com/${P}/pull/615`,
+    state: 'open',
+    isDraft: false,
+    headRef: `worktree-signal-${A}-300e`,
+    headSha: 'abc',
+    baseRef: 'feature/glow-up',
+    mergeable: 'mergeable',
+    mergeState: 'clean',
+    checks: null,
+    additions: 1,
+    deletions: 0,
+    changedFiles: 1,
+    comments: 0,
+    // GitHub leaves closingIssuesReferences empty on a non-default base.
+    closes: [],
+    issueN: A,
+    presentation: null,
+    createdAt: at(-20),
+    updatedAt: at(-10),
+    mergedAt: null,
+    ...extra,
+  });
+  const onMaster = () => {
+    const s = chain();
+    s.projects[P] = { ...s.projects[P]!, defaultBranch: 'master' };
+    s.pulls = { [`${P}#615`]: prA() };
+    return s;
+  };
+
+  it('warns on the Review card while the epic run is live, and says how to retarget it', () => {
+    const s = onMaster();
+    const warned = offBase(s, prA());
+    expect(warned).toEqual({ n: A, epic: EPIC, base: 'feature/glow-up', defaultBranch: 'master' });
+    expect(offBaseText(warned!)).toBe(`merges into feature/glow-up, so #${A} won't close`);
+    expect(offBaseHint(warned!, 615)).toContain('gh pr edit 615 --base master');
+    expect(board(s, P, NOW).review.map((c) => [c.pr.n, c.offBase?.base ?? null])).toEqual([
+      [615, 'feature/glow-up'],
+    ]);
+  });
+
+  it('says nothing on the default base, once merged, or before the default branch is known', () => {
+    const s = onMaster();
+    expect(offBase(s, prA({ baseRef: 'master' }))).toBeNull();
+    expect(offBase(s, prA({ state: 'merged' }))).toBeNull();
+    expect(offBase(chain(), prA())).toBeNull();
+  });
+
+  it('says nothing without a live epic run, or for an issue outside the epic or already closed', () => {
+    const s = onMaster();
+    for (const id of Object.keys(s.runs)) s.runs[id] = { ...s.runs[id]!, status: 'stopped' };
+    expect(offBase(s, prA())).toBeNull();
+
+    const live = onMaster();
+    expect(offBase(live, prA({ issueN: 999, headRef: 'feature/x' }))).toBeNull();
+    expect(offBase(live, prA({ issueN: null, headRef: 'feature/x' }))).toBeNull();
+    live.issues[`${P}#${A}`] = issue(A, { state: 'closed' });
+    expect(offBase(live, prA())).toBeNull();
+  });
+
+  it('finds the sub-issue through closes too, where GitHub did link it', () => {
+    expect(offBase(onMaster(), prA({ closes: [B], issueN: B }))?.n).toBe(B);
   });
 });

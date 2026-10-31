@@ -8,6 +8,7 @@ import {
   type EpicHold,
   type EpicPause,
   type MergedPause,
+  type PullRequest,
   type Run,
   type Snapshot,
 } from '@signal/shared';
@@ -421,3 +422,56 @@ export function liveEpicText(epic: number, live: LiveEpicRun): string {
     live.waiting === 1 ? '1 run of it still waits' : `${live.waiting} runs of it still wait`;
   return `#${epic} is already running as an epic, and ${waits}. Cancel the run to start it again from here.`;
 }
+
+/**
+ * An open PR of an epic run's sub-issue that merges into a branch other than the default (#200).
+ * GitHub closes an issue only on a merge into the default branch, and an epic run releases what
+ * waits on a sub-issue only once it closes, so this PR's merge would leave its dependants waiting
+ * with no sign. FlintKart's #15 merged into `feature/glow-up` that way, and #10 never started.
+ */
+export interface OffBase {
+  /** The sub-issue the PR is for, still open. */
+  n: number;
+  /** The epic whose run waits on it. */
+  epic: number;
+  /** Where the PR merges now. */
+  base: string;
+  /** Where it must merge for the run to go on. */
+  defaultBranch: string;
+}
+
+/**
+ * The warning for one PR, or null. Only while an epic run of the issue's epic is live: a repo
+ * that merges into a release branch on purpose is warned only where the run really waits on the
+ * default branch. Nothing before the GitHub collector has named the default branch.
+ */
+export function offBase(
+  state: Pick<Snapshot, 'runs' | 'issues' | 'projects'>,
+  pr: Pick<PullRequest, 'projectId' | 'state' | 'baseRef' | 'issueN' | 'closes' | 'defaultRef'>,
+): OffBase | null {
+  if (pr.state !== 'open') return null;
+  const defaultBranch = state.projects[pr.projectId]?.defaultBranch ?? pr.defaultRef;
+  if (!defaultBranch || pr.baseRef === defaultBranch) return null;
+  const mine = new Set([...pr.closes, ...(pr.issueN != null ? [pr.issueN] : [])]);
+  if (mine.size === 0) return null;
+  for (const epic of Object.values(state.issues)) {
+    if (epic.projectId !== pr.projectId || epic.state !== 'open') continue;
+    const sub = epic.subIssueLinks?.find(
+      (l) =>
+        mine.has(l.n) &&
+        l.state === 'open' &&
+        state.issues[issueKey(pr.projectId, l.n)]?.state !== 'closed',
+    );
+    if (sub && liveEpicRun(state, pr.projectId, epic.n))
+      return { n: sub.n, epic: epic.n, base: pr.baseRef, defaultBranch };
+  }
+  return null;
+}
+
+/** "merges into feature/glow-up, so #6 won't close": the Review card's and PR focus's line. */
+export const offBaseText = (o: OffBase): string => `merges into ${o.base}, so #${o.n} won't close`;
+
+/** What the warning means, and the one command that clears it. */
+export const offBaseHint = (o: OffBase, pr: number): string =>
+  `Only a merge into ${o.defaultBranch} closes #${o.n}, and epic #${o.epic}'s run waits on that ` +
+  `to start what depends on it. Retarget the PR first: gh pr edit ${pr} --base ${o.defaultBranch}`;
