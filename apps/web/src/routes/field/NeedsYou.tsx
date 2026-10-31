@@ -11,6 +11,7 @@ import { heldText, stallHint, stallText, stalls, type Stall } from './epicRuns';
 import { CloseMerged } from '../../actions/launch/CloseMerged';
 import { checksLabel, reviewQueue, sizeLabel, type ReviewPull } from './pulls';
 import { FreshnessTag, useFreshness } from '../../ui/Freshness';
+import { StallActions } from '../../actions/launch/StallActions';
 import './NeedsYou.css';
 
 /** #31: decisions and PRs both come from GitHub. */
@@ -120,7 +121,8 @@ export function NeedsYou() {
 /**
  * Epic runs a failure has paused (#167): the sub-issues that failed or were stopped, and the runs
  * behind them that wait on them. One row per epic run, naming every failure in it (#202). Each
- * opens the epic's Issue focus, where the whole run stands.
+ * opens the epic's Issue focus, where the whole run stands; under it, what happened in words
+ * and the buttons that answer it: Relaunch #n (#203), Close #n (#199).
  */
 function StallList({ stalls }: { stalls: Stall[] }) {
   if (stalls.length === 0) return null;
@@ -153,7 +155,10 @@ function StallRow({ stall: s }: { stall: Stall }) {
   ].join(' · ');
   const allMerged = s.merged.length === s.by.length;
   return (
-    <li data-reason={allMerged ? 'merged' : several ? 'several' : one!.status}>
+    <li
+      className="needs-stall"
+      data-reason={allMerged ? 'merged' : several ? 'several' : one!.status}
+    >
       <button
         type="button"
         className="needs-row"
@@ -175,6 +180,7 @@ function StallRow({ stall: s }: { stall: Stall }) {
             : `${s.merged.length ? `${stallText(s)}: ` : ''}${heldText(s.held)} · ${epic}`}
         </span>
       </button>
+      <StallActions projectId={s.projectId} epic={s.epic.n} causes={s.by} />
       {s.merged.map((m) => (
         <div key={m.by} className="needs-stall-act">
           <CloseMerged projectId={s.projectId} n={m.by} merged={m} />

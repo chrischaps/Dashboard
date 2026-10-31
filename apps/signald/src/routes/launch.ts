@@ -11,6 +11,7 @@ import {
   type EpicRunAnswer,
   type LaunchAnswer,
   type LaunchTargetInfo,
+  type RelaunchAnswer,
   type Run,
 } from '@signal/shared';
 import {
@@ -50,6 +51,10 @@ import type { RouteDeps, RouteModule } from './index.js';
  *                              an epic with no sub-issues read, a cycle, or one already running.
  *   POST /api/launch/epic/cancel  `{ projectId, epic }` → `{ runs }`: its blocked and queued
  *                              runs end `stopped`; sessions already started carry on.
+ *   POST /api/launch/epic/relaunch  `{ projectId, epic, n }` → `RelaunchAnswer` (#203): sub-issue
+ *                              n, whose run failed or was stopped, starts again as a run of the
+ *                              epic, and the pause it put on the runs behind it is lifted. 409
+ *                              while #n has a live run, once it's closed, or if it didn't fail.
  *   POST /api/launch/epic/close-merged  `{ projectId, n }` → `{ run }` (#199): `gh issue close`
  *                              on a sub-issue whose PR merged off the default branch, with a
  *                              comment linking the PR. Only an `n` a stall names (409 for any
@@ -249,6 +254,26 @@ export const launchRoutesWith =
       if (typeof projectId !== 'string' || !Number.isInteger(epic))
         return c.json({ error: 'projectId and epic, the epic issue number' }, 400);
       return c.json({ runs: launch.cancelEpic(projectId, epic as number) });
+    });
+
+    // #203: start a failed sub-issue of an epic run again, from its stall.
+    api.post('/launch/epic/relaunch', async (c) => {
+      const input = (await c.req.json().catch(() => null)) as {
+        projectId?: unknown;
+        epic?: unknown;
+        n?: unknown;
+      } | null;
+      const { projectId, epic, n } = input ?? {};
+      if (typeof projectId !== 'string' || !Number.isInteger(epic) || !Number.isInteger(n))
+        return c.json(
+          { error: 'projectId, epic and n: the epic and the sub-issue to relaunch' },
+          400,
+        );
+      const done = await launch.relaunch(projectId, epic as number, n as number);
+      if (!done.ok) return c.json({ error: done.error }, done.status);
+      // A refusal ends the new run `failed`, and the tick that follows pauses the branch again.
+      drainSoon();
+      return c.json<RelaunchAnswer>({ outcome: done.outcome, lifted: done.lifted });
     });
 
     // #199: the stall's Close #n. Only an issue a merged-off-default pause names, so this can't

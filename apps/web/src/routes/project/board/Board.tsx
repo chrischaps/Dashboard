@@ -5,6 +5,7 @@ import { useSlots } from '../../../actions/launch/budget';
 import { CloseMerged } from '../../../actions/launch/CloseMerged';
 import { PausedActions } from '../../../actions/launch/PausedActions';
 import { QueueMoves } from '../../../actions/launch/QueueMoves';
+import { StallActions } from '../../../actions/launch/StallActions';
 import {
   failedText,
   heldText,
@@ -373,13 +374,12 @@ export function Board({ projectId }: { projectId: string }) {
               }
               hint={stallHint(s)}
               actions={
-                s.merged.length ? (
-                  <>
-                    {s.merged.map((m) => (
-                      <CloseMerged key={m.by} projectId={s.projectId} n={m.by} merged={m} />
-                    ))}
-                  </>
-                ) : undefined
+                <>
+                  <StallActions projectId={s.projectId} epic={s.epic.n} causes={s.by} />
+                  {s.merged.map((m) => (
+                    <CloseMerged key={m.by} projectId={s.projectId} n={m.by} merged={m} />
+                  ))}
+                </>
               }
             />
           );
