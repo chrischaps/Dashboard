@@ -21,6 +21,7 @@ import { useIssueDetail } from '../focus/useIssueDetail';
 import { prFocusPath } from '../pr/open';
 import { blocker, checksLabel, mergeLabel, sizeLabel, type PullStatus } from '../../field/pulls';
 import { projectPath } from '../route';
+import { ClaimsKitNote } from './ClaimsKit';
 import { board, type WorkingCard } from './lanes';
 import './Board.css';
 
@@ -200,6 +201,7 @@ export function Board({ projectId }: { projectId: string }) {
         count={lanes.claimed.length}
         meta={stale ? `${stale} past 24h` : 'no session here'}
         empty="every claim has a session"
+        notice={<ClaimsKitNote projectId={projectId} />}
       >
         {lanes.claimed.map(({ issue, stale, closeout }) => (
           <Card
@@ -467,6 +469,7 @@ function Lane({
   count,
   meta,
   empty,
+  notice,
   children,
 }: {
   title: string;
@@ -474,6 +477,8 @@ function Lane({
   count: number;
   meta: string;
   empty: string;
+  /** Above the cards: something about the lane as a whole (the claims kit, #216). */
+  notice?: ReactNode;
   children: ReactNode[];
 }) {
   return (
@@ -486,6 +491,7 @@ function Lane({
       className="board-lane"
       style={{ '--lane': `var(--board-${tone})` } as CSSProperties}
     >
+      {notice}
       {children.length > 0 ? (
         <ol className="board-cards" aria-label={title}>
           {children}
