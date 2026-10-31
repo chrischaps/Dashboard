@@ -267,7 +267,7 @@ export const launchRoutesWith =
         return c.json({ error: `${projectId} isn't a GitHub project Signal polls` }, 404);
       const pause = store
         .liveRuns()
-        .flatMap((r) => (r.projectId === projectId ? [epicHold(r)?.paused] : []))
+        .flatMap((r) => (r.projectId === projectId ? (epicHold(r)?.paused ?? []) : []))
         .find((p): p is MergedPause => p?.status === 'merged' && p.by === n);
       if (!pause)
         return c.json(

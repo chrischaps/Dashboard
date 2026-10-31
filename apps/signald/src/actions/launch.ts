@@ -582,7 +582,10 @@ export interface Launcher {
     ended: Run[];
     paused: Run[];
   };
-  /** A sub-issue's run failed or was stopped: the blocked runs behind it are marked paused. */
+  /**
+   * A sub-issue's run failed or was stopped: the blocked runs behind it are marked paused, each
+   * adding it to the failures it already waits on (#202).
+   */
   pauseBehind(ended: Run): Run[];
   /** Ends every blocked and queued run of the epic, `stopped`. Started sessions carry on. */
   cancelEpic(projectId: string, epic: number): Run[];
@@ -1264,24 +1267,31 @@ export function launcher(deps: LauncherDeps): Launcher {
       // got the work. Each holds its branch of the graph, as a failure does, until it's closed.
       const offDefault = Object.values(state.pulls).filter(mergedOffDefault);
       const allRuns = Object.values(state.runs);
-      const mergedPause = (run: Run, hold: EpicHold, graph: EpicGraph): EpicPause | null => {
-        if (hold.paused) return null;
+      // Every such merge behind a run is kept, beside its failures (#202). One already recorded
+      // as merged is left as it is; a failure of the same sub-issue gives way to its merge, since
+      // the merge is the later word on it.
+      const mergedPauses = (run: Run, hold: EpicHold, graph: EpicGraph): EpicPause[] => {
         const open = new Set(graph.nodes.filter((n) => n.state !== 'done').map((n) => n.n));
+        const known = new Set(
+          (hold.paused ?? []).filter((p) => p.status === 'merged').map((p) => p.by),
+        );
+        const found: EpicPause[] = [];
         for (const pr of offDefault) {
           if (pr.projectId !== run.projectId) continue;
           const by = pullSubIssue(pr, allRuns, open);
-          if (by === null || by === run.issueN) continue;
+          if (by === null || by === run.issueN || known.has(by)) continue;
           if (!hold.closeOut && !behind(graph.edges, by).has(run.issueN!)) continue;
-          return {
+          known.add(by);
+          found.push({
             by,
             status: 'merged',
             at: new Date().toISOString(),
             pr: pr.n,
             base: pr.baseRef,
             defaultRef: pr.defaultRef!,
-          };
+          });
         }
-        return null;
+        return found;
       };
       for (const run of occupancy().runs) {
         const hold = epicHold(run);
@@ -1316,12 +1326,16 @@ export function launcher(deps: LauncherDeps): Launcher {
           continue;
         }
         const now = splitBlockers(waitingOn);
-        const merged = mergedPause(run, hold, graph);
-        if (sameBlockers(now, hold) && !merged) continue;
-        const next: EpicHold = { ...hold, ...now, ...(merged ? { paused: merged } : {}) };
+        const merged = mergedPauses(run, hold, graph);
+        if (sameBlockers(now, hold) && merged.length === 0) continue;
+        const next: EpicHold = { ...hold, ...now };
+        if (merged.length) {
+          const mergedBy = new Set(merged.map((p) => p.by));
+          next.paused = [...(hold.paused ?? []).filter((p) => !mergedBy.has(p.by)), ...merged];
+        }
         if (!now.elsewhere) delete next.elsewhere;
         const updated = runs.update(run.id, { result: next });
-        if (merged) paused.push(updated);
+        if (merged.length) paused.push(updated);
       }
       return { released, ended, paused };
     },
@@ -1336,17 +1350,17 @@ export function launcher(deps: LauncherDeps): Launcher {
       const paused: Run[] = [];
       for (const run of occupancy().runs) {
         const hold = epicHold(run);
-        if (!hold || hold.paused || run.projectId !== projectId) continue;
+        if (!hold || run.projectId !== projectId) continue;
         const epic = state.issues[issueKey(projectId, hold.epic)];
         if (!epic?.subIssueLinks?.some((l) => l.n === n)) continue;
         // The close-out waits on every sub-issue; the others on their own branch of the graph.
         if (!hold.closeOut && !behind(epicGraph(epic, state.issues).edges, n).has(run.issueN!))
           continue;
-        paused.push(
-          runs.update(run.id, {
-            result: { ...hold, paused: { by: n, status, at: new Date().toISOString() } },
-          }),
-        );
+        // Every failure behind it is kept (#202): a second one used to go unrecorded. The same
+        // sub-issue failing again, after a relaunch, replaces its own entry.
+        const others = (hold.paused ?? []).filter((p) => p.by !== n);
+        const pause = { by: n, status, at: new Date().toISOString() };
+        paused.push(runs.update(run.id, { result: { ...hold, paused: [...others, pause] } }));
       }
       return paused;
     },

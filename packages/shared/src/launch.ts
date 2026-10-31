@@ -383,11 +383,13 @@ export interface EpicHold {
   /** The close-out: blocked by every open sub-issue, it runs `/close-epic <epic>`. */
   closeOut?: boolean;
   /**
-   * A run it depends on failed or was stopped, or its PR merged off the default branch (#199),
-   * so this branch of the graph waits on Chris. It stays blocked, and still starts by itself if
-   * its blockers close after all.
+   * Everything it depends on that holds it back, one entry per sub-issue, so this branch of the
+   * graph waits on Chris: a run that failed or was stopped, or a PR merged off the default branch
+   * (#199). Every one is kept (#202), not only the first. It stays blocked, and still starts by
+   * itself if its blockers close after all. Runs stored before #202 hold one object here;
+   * `epicHold` reads that as a list of one, so the next write stores the list.
    */
-  paused?: EpicPause;
+  paused?: EpicPause[];
   name: string;
   cwd: string | null;
   worktree: string | null;
@@ -446,10 +448,12 @@ export function pullSubIssue(
 /** The run's hold on an epic's graph, or null when it isn't blocked. */
 export function epicHold(run: Run): EpicHold | null {
   if (run.kind !== 'agent' || run.status !== 'blocked') return null;
-  const r = run.result as Partial<EpicHold> | null;
-  return r && typeof r === 'object' && typeof r.epic === 'number' && Array.isArray(r.blockedBy)
-    ? (r as EpicHold)
-    : null;
+  const r = run.result as (Omit<Partial<EpicHold>, 'paused'> & { paused?: unknown }) | null;
+  if (!r || typeof r !== 'object' || typeof r.epic !== 'number' || !Array.isArray(r.blockedBy))
+    return null;
+  // Before #202 a hold named one pause, as an object.
+  if (r.paused == null || Array.isArray(r.paused)) return r as EpicHold;
+  return { ...(r as EpicHold), paused: [r.paused as EpicPause] };
 }
 
 /** The epic a run was launched for, blocked, queued or started; null for any other run. */
