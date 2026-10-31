@@ -133,7 +133,7 @@ Split where pieces **can land or be reviewed apart**, or where **one blocks anot
   | impact     | Nice to have; few people or moments feel it | A real improvement, felt some of the time      | Changes how the owner works every day, or unblocks much else |
   | complexity | Well understood and local; hours            | One clear design, some new ground; about a day | Several parts or unknowns; days, likely more than one PR     |
 
-- **`labels`**: area labels **the repo already has** (`ui`, `daemon`), from the context output. Never `impact:*`, `complexity:*`, `epic`, `requested`, `bug` or `enhancement`: the fields make those.
+- **`labels`**: area labels (`ui`, `daemon`). Prefer ones **the repo already has**, from the context output; name a new one only when no existing label fits the area, since filing makes it on the repo. Never `impact:*`, `complexity:*`, `epic`, `requested`, `bug` or `enhancement`: the fields make those.
 - **`images`**: which of the request's image ids belong in this ticket.
 - **`duplicateOf`**: `"#n"` when an open or recently closed issue already asks for this, else `null`. When a PR did it, name the issue the PR closed (its `Closes #n`), or the PR itself if it closed none. If the whole request duplicates an issue, still answer with one ticket, `duplicateOf` set, and a `why` that says what (if anything) the request adds. The panel shows duplicates first.
 

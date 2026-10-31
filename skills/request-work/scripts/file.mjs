@@ -41,6 +41,33 @@ const KIND_LABELS = {
   bug: { color: 'd73a4a', description: "Something isn't working" },
 };
 
+/**
+ * An area or milestone label the repo lacks, made when a ticket first uses it. Its colour comes
+ * from its name, so the same label gets the same colour in every repo Signal files into.
+ */
+export function newLabel(name, milestone = false) {
+  const hue = [...createHash('sha256').update(name, 'utf8').digest()][0] * (360 / 256);
+  return {
+    name,
+    color: hsl(hue, milestone ? 0.35 : 0.55, milestone ? 0.72 : 0.62),
+    description: milestone ? 'Milestone, made by Request Work' : 'Area, made by Request Work',
+  };
+}
+
+/** `rrggbb` of an HSL colour, as GitHub's label API wants it. */
+function hsl(h, s, l) {
+  const k = (n) => (n + h / 30) % 12;
+  const a = s * Math.min(l, 1 - l);
+  const f = (n) => l - a * Math.max(-1, Math.min(k(n) - 3, Math.min(9 - k(n), 1)));
+  return [f(0), f(8), f(4)]
+    .map((v) =>
+      Math.round(v * 255)
+        .toString(16)
+        .padStart(2, '0'),
+    )
+    .join('');
+}
+
 /** `sha256:<hex>` of the proposal's canonical JSON (`proposalBasis`). */
 export function proposalHash(proposal, template) {
   return `sha256:${createHash('sha256').update(template.proposalBasis(proposal), 'utf8').digest('hex')}`;
@@ -187,8 +214,9 @@ async function file(proposal, hash, deps) {
   // Any step done before means a try before this one, which may have filed more than it saved.
   const resuming = record.labels !== null;
 
-  // 1. Labels: Request Work's own and the kind labels are made; an area or milestone label the
-  //    repo lacks is refused, not invented.
+  // 1. Labels: whichever the tickets use and the repo lacks are made first: Request Work's own and
+  //    the kind labels from their definitions, and an area or milestone label new to the repo
+  //    with a colour of its own, so a proposal never stops for want of a label.
   if (!record.labels) {
     const have = new Set(
       (await pages(api, `repos/${repo}/labels`)).map((l) => l.name.toLowerCase()),
@@ -196,14 +224,12 @@ async function file(proposal, hash, deps) {
     const wanted = new Set(proposal.tickets.flatMap((t) => template.ticketLabels(t, body)));
     if (newEpic) ['epic', 'requested'].forEach((l) => wanted.add(l));
     const ours = new Map(template.REQUEST_LABELS.map((l) => [l.name, l]));
+    const milestone = joins && !joins.startsWith('#') ? joins : null;
     const missing = [...wanted].filter((l) => !have.has(l.toLowerCase()));
-    const unknown = missing.filter((l) => !ours.has(l) && !(l in KIND_LABELS));
-    if (unknown.length)
-      throw new Error(
-        `${repo} has no label ${unknown.join(', ')}; filing doesn't invent area or milestone labels. Make ${unknown.length > 1 ? 'them' : 'it'} on GitHub or take ${unknown.length > 1 ? 'them' : 'it'} out of the proposal.`,
-      );
     for (const name of missing) {
-      const def = ours.get(name) ?? { name, ...KIND_LABELS[name] };
+      const def =
+        ours.get(name) ??
+        (name in KIND_LABELS ? { name, ...KIND_LABELS[name] } : newLabel(name, name === milestone));
       await api('POST', `repos/${repo}/labels`, def);
       log(`label ${name} created`);
     }
