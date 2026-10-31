@@ -20,7 +20,8 @@ import type {
 import {
   CANCEL_EPIC_PATH,
   CLOSE_MERGED_PATH,
-  CLOSE_OUT_BRIEF,
+  closeOutBrief,
+  epicBaseBrief,
   LAUNCH_BUDGET_PATH,
   LAUNCH_EPIC_PATH,
   RELAUNCH_EPIC_PATH,
@@ -248,6 +249,24 @@ describe('what Signal says to claude', () => {
     expect(launchPrompt({ brief: 'quick', present: true }, { id: CAP }, [557], titles, SKILL)).toBe(
       "/next-issue 557 quick When you're done, write a Vault note and make a presentation of the change, as CLAUDE.md asks.",
     );
+  });
+
+  it("puts an epic sub-issue's base after the brief, with a skill or without (#200)", () => {
+    const base = epicBaseBrief(600, 'master');
+    expect(
+      launchPrompt({ brief: '', present: false, base }, { id: CAP }, [557], titles, SKILL),
+    ).toBe(`/next-issue 557 ${base} Skip the Vault note and the presentation this time.`);
+    expect(
+      launchPrompt({ brief: '', present: false, base }, { id: CAP }, [557], titles, null).split(
+        '\n',
+      ),
+    ).toEqual([
+      'Issue #557 in chrischaps/thecapitol: Grass caps the faucet (gh issue view 557).',
+      'Work on it, and open a pull request that closes it.',
+      base,
+      'Skip the Vault note and the presentation this time.',
+    ]);
+    expect(epicBaseBrief(600, null)).toContain("against the repo's default branch");
   });
 
   it('quotes every remote argument for the laptop shell', () => {
@@ -1468,7 +1487,37 @@ describe('the agent budget and the launch queue (#132)', () => {
         const prompt = launches.at(-1)!.args.at(-1)!;
         expect(prompt).not.toMatch(/^\//);
         expect(prompt).toContain(`Issue #${EPIC} in ${CAP}: Run an epic`);
-        expect(prompt).toContain(CLOSE_OUT_BRIEF);
+        expect(prompt).toContain(closeOutBrief());
+        store.close();
+      });
+
+      it("tells each sub-issue's session to open its PR against the default branch (#200)", async () => {
+        const store = seeded();
+        const project = store.snapshot().projects[CAP]!;
+        store.publishAll([
+          { kind: 'project.upserted', project: { ...project, defaultBranch: 'master' } },
+          ...epicOf(),
+        ]);
+        const { claude, launches } = manyClaude();
+        const { l } = epicLauncher(store, claude, null);
+        const answer = await l.launchEpic(epicBody());
+        if (!answer.ok) throw new Error(answer.error);
+        const ids = idsOf(answer.outcomes);
+        // A starts at once, and its prompt says where its PR goes, after the default brief.
+        const first = launches[0]!.args.at(-1)!;
+        expect(first).toContain(epicBaseBrief(EPIC, 'master'));
+        expect(first).toContain('Open its pull request against master');
+        expect(first.indexOf('open a pull request that closes it')).toBeLessThan(
+          first.indexOf('against master'),
+        );
+        // The close-out starts from the default branch too, not from "main".
+        store.publishAll([issue(A, 'closed'), issue(B, 'closed'), issue(C, 'closed')]);
+        expect(l.release().released.map((r) => r.id)).toContain(ids.close);
+        await l.drain().started;
+        const close = launches.at(-1)!.args.at(-1)!;
+        expect(close).toContain(closeOutBrief('master'));
+        expect(close).toContain('Start from master as GitHub has it now');
+        expect(close).not.toContain(epicBaseBrief(EPIC, 'master'));
         store.close();
       });
 
@@ -1790,7 +1839,7 @@ describe('the agent budget and the launch queue (#132)', () => {
         expect(statusOf(store, ids)).toMatchObject({ [A]: 'done', [B]: 'done', [C]: 'done' });
         // The Capitol has no close-epic skill here, so the close-out is asked in words.
         expect(launches.map((x) => whatFor(x.args))).toEqual(['#601', '#602', '#603', '#600']);
-        expect(launches.at(-1)!.args.at(-1)).toContain(CLOSE_OUT_BRIEF);
+        expect(launches.at(-1)!.args.at(-1)).toContain(closeOutBrief());
         store.close();
       });
 

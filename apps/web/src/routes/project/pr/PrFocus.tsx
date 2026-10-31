@@ -14,6 +14,7 @@ import {
 import { useSignal } from '../../../store/signal';
 import { Pane } from '../../../ui/Pane';
 import { Button } from '../../../ui/primitives';
+import { offBase, offBaseText } from '../../field/epicRuns';
 import { age, webUrl } from '../../field/model';
 import { Markdown } from '../focus/Markdown';
 import { ISSUE_PARAM, projectPath } from '../route';
@@ -436,6 +437,20 @@ function Why({
 }) {
   const { pathname } = useLocation();
   const issues = useSignal((s) => s.state.issues);
+  const runs = useSignal((s) => s.state.runs);
+  const projects = useSignal((s) => s.state.projects);
+  // #200: an epic run's sub-issue PR on another base, whose merge won't close the issue. The
+  // detail's base is the fresher, as Chris may have just retargeted it.
+  const off = useMemo(
+    () =>
+      known
+        ? offBase(
+            { issues, runs, projects },
+            { ...known, baseRef: detail?.baseRef ?? known.baseRef },
+          )
+        : null,
+    [issues, runs, projects, known, detail?.baseRef],
+  );
   const closes = known?.closes.length
     ? known.closes
     : detail?.closes.length
@@ -497,6 +512,21 @@ function Why({
                 <dd className="prfocus-mono">
                   {(detail ?? known)!.headRef} → {(detail ?? known)!.baseRef}
                 </dd>
+                {off && (
+                  <>
+                    <dt className="label">base</dt>
+                    <dd className="prfocus-off-base" data-tone="attention">
+                      ◆ {offBaseText(off)}
+                      <span className="prfocus-off-base-why">
+                        Only a merge into {off.defaultBranch} closes #{off.n}, and epic #{off.epic}
+                        &rsquo;s run waits on that to start what depends on it. Retarget it first:{' '}
+                        <code>
+                          gh pr edit {pr} --base {off.defaultBranch}
+                        </code>
+                      </span>
+                    </dd>
+                  </>
+                )}
                 <dt className="label">head</dt>
                 <dd className="prfocus-mono" title={(detail ?? known)!.headSha}>
                   {(detail ?? known)!.headSha.slice(0, 12)}

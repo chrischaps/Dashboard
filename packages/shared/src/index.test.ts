@@ -34,7 +34,10 @@ describe('pull requests (#77)', () => {
     const { branchIssue } = await import('./index.js');
     expect(branchIssue('issue-582')).toBe(582);
     expect(branchIssue('claude/issue-77-6d7c41')).toBe(77);
-    expect(branchIssue('worktree-signal-28-b46c')).toBeNull();
+    // Signal's own worktree for one issue (#200); one for several, or for a skill, names none.
+    expect(branchIssue('worktree-signal-28-b46c')).toBe(28);
+    expect(branchIssue('worktree-signal-6-7-ab12')).toBeNull();
+    expect(branchIssue('worktree-signal-status-haiku-ab12')).toBeNull();
     expect(branchIssue('reissue-4')).toBeNull();
     expect(branchIssue('main')).toBeNull();
   });

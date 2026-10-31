@@ -33,7 +33,8 @@ const ACTIONS_APP_ID = 15368;
  * It costs 3 points (measured 2026-10-29 on Dashboard, TheCapitol and Soba; 2 before PRs).
  * Points follow the page sizes, not the PRs a repo has: 50 open and 30 merged cost 4.
  * Each issue's sub-issue counts (#134) cost nothing: Dashboard read 4 with and without them
- * (2026-10-29, after #81's reviews).
+ * (2026-10-29, after #81's reviews). Nor does the default branch's name (#200), a scalar on a
+ * ref the query already reads.
  */
 export const REPO_QUERY = `
 query ($owner: String!, $name: String!, $since: DateTime!) {
@@ -258,6 +259,7 @@ export interface RepoData {
   openPulls?: { totalCount: number; nodes: PullNode[] };
   mergedPulls?: { nodes: PullNode[] };
   defaultBranchRef?: {
+    /** The default branch's name (#199, #200): where an epic run's PRs must merge. */
     name?: string;
     target: {
       history?: { nodes: { oid: string; checkSuites: { nodes: SuiteNode[] } }[] };

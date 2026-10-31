@@ -209,6 +209,14 @@ describe('diffRegistry', () => {
       worktree: { ...store.snapshot().worktrees[path]!, dirtyCount: 4 },
     });
     expect(diffRegistry(store.snapshot(), scan, [root])).toEqual([]);
+
+    // The default branch is the GitHub collector's (#200): a scan neither drops nor re-sends it.
+    const id = scan.projects[0]!.id;
+    store.publish({
+      kind: 'project.upserted',
+      project: { ...store.snapshot().projects[id]!, defaultBranch: 'master' },
+    });
+    expect(diffRegistry(store.snapshot(), scan, [root])).toEqual([]);
     store.close();
   });
 

@@ -180,6 +180,31 @@
   color: var(--attention-ink);
 }
 
+/* #200: the branch the run lands on, named before Start. A PR merged anywhere else never
+   closes its issue, so the run behind it would wait without a word. */
+.lf-epic-base {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  font-size: var(--fs-small);
+  line-height: 1.55;
+  color: var(--text-soft);
+}
+.lf-epic-base > span:last-child {
+  flex: 1 1 18em;
+}
+.lf-epic-branch {
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--live);
+  color: var(--live);
+  font-size: var(--fs-label);
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
 .lf-epic-terms {
   margin: 0;
   font-size: var(--fs-small);

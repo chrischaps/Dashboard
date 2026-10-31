@@ -13,6 +13,12 @@ export interface Project {
   aliases: string[];
   hidden: boolean;
   links: string[];
+  /**
+   * The repo's default branch as GitHub names it (`defaultBranchRef`, #200): the only base a
+   * merge into closes an issue, and so the only one an epic run's dependants start from. The
+   * GitHub collector sets it; absent until it has read the repo, and for repos it doesn't read.
+   */
+  defaultBranch?: string | null;
 }
 
 export interface Worktree {
@@ -218,10 +224,14 @@ export const pullKey = issueKey;
 
 /**
  * The issue a branch is named for: `issue-582` (Soba, the Capitol), `claude/issue-77-6d7c41`
- * (a desktop-app worktree). Null for any other name.
+ * (a desktop-app worktree), or `worktree-signal-6-300e`, the worktree Signal launched for one
+ * issue (`worktreeName`, #200). Null for any other name, and for Signal's worktree of several
+ * issues (`signal-6-7-ab12`), which names no one of them.
  */
 export function branchIssue(branch: string): number | null {
-  const m = /(?:^|[/_-])issue-(\d+)(?=$|[/_-])/.exec(branch);
+  const m =
+    /(?:^|[/_-])issue-(\d+)(?=$|[/_-])/.exec(branch) ??
+    /(?:^|[/_-])signal-(\d+)-[0-9a-f]{4}$/.exec(branch);
   return m ? Number(m[1]) : null;
 }
 
