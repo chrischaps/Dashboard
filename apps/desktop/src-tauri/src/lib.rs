@@ -93,8 +93,22 @@ fn show(app: &AppHandle) {
     if let Some(w) = app.get_webview_window(WINDOW) {
         let _ = w.unminimize();
         let _ = w.show();
+        seen(&w, true);
         let _ = w.set_focus();
     }
+}
+
+/// Tells WebView2 whether anyone can see the page (#232). Hiding or minimising the window
+/// doesn't: the page stays `visible` and its animations keep the GPU busy in the tray. With
+/// this, the page goes `hidden`, Chromium stops drawing it, and `ui/visibility.ts` pauses
+/// every animation until it comes back.
+fn seen(window: &WebviewWindow, visible: bool) {
+    #[cfg(windows)]
+    let _ = window.with_webview(move |webview| unsafe {
+        let _ = webview.controller().SetIsVisible(visible);
+    });
+    #[cfg(not(windows))]
+    let _ = (window, visible);
 }
 
 /// Tells the splash what's happening; `error` turns it into the failure card.
@@ -218,6 +232,10 @@ pub fn run() {
                         }
                     })
                     .build()?;
+            // A launch at login waits in the tray, unseen, until the tray opens it.
+            if hidden {
+                seen(&window, false);
+            }
 
             // Find or start signald off the main thread, then send the window to it.
             std::thread::spawn(move || {
@@ -238,10 +256,23 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            // Closing the window keeps Signal in the tray; Quit is in the tray menu.
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                let _ = window.hide();
-                api.prevent_close();
+            let Some(webview) = window.app_handle().get_webview_window(window.label()) else {
+                return;
+            };
+            match event {
+                // Closing the window keeps Signal in the tray; Quit is in the tray menu.
+                tauri::WindowEvent::CloseRequested { api, .. } => {
+                    let _ = window.hide();
+                    seen(&webview, false);
+                    api.prevent_close();
+                }
+                // Minimising and restoring both arrive as a resize.
+                tauri::WindowEvent::Resized(_) => {
+                    let minimised = window.is_minimized().unwrap_or(false);
+                    let shown = window.is_visible().unwrap_or(true);
+                    seen(&webview, shown && !minimised);
+                }
+                _ => {}
             }
         })
         .build(tauri::generate_context!())
