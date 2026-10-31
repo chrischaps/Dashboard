@@ -1,7 +1,13 @@
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { CLAIMS_KIT_FILES, type ClaimsKitGap, type ClaimsKitStatus } from '@signal/shared';
+import {
+  CLAIMS_KIT_FILES,
+  type ClaimsKitCommand,
+  type ClaimsKitGap,
+  type ClaimsKitStatus,
+} from '@signal/shared';
+import { findGitBash } from '../git-bash.js';
 import { run, type RunResult } from '../run.js';
 import type { RouteModule } from './index.js';
 
@@ -33,13 +39,17 @@ export const claimsKitRoutes: RouteModule = (api, { store, requireToken, carried
   });
 };
 
-/** The repo at `repo` against the kit at `kit`; `install` is install.sh's path, for the command. */
+/**
+ * The repo at `repo` against the kit at `kit`; `install` is install.sh's path, for the commands,
+ * and `host` the machine they run on (signald's: the paths in them are its paths).
+ */
 export async function claimsKitStatus(
   projectId: string,
   repo: string,
   kit: string,
   install: string,
   git: Git = (args) => run('git', args),
+  host: Host = thisHost(),
 ): Promise<ClaimsKitStatus> {
   const none = (kitState: ClaimsKitStatus['kit'], from: string | null = null): ClaimsKitStatus => ({
     projectId,
@@ -47,6 +57,8 @@ export async function claimsKitStatus(
     from,
     gaps: [],
     command: null,
+    commands: [],
+    commandNote: null,
   });
   const source = await kitSource(repo, git);
   if (!source) return none('none');
@@ -61,14 +73,66 @@ export async function claimsKitStatus(
 
   if (!gaps.length) return none('current', source.from);
   const onlyWorkflow = gaps.length === 1 && gaps[0]!.file === CLAIMS_KIT_FILES.workflow;
+  const { commands, note } = installCommands(install, repo, host);
   return {
     projectId,
     kit: onlyWorkflow ? 'missing-workflow' : 'behind',
     from: source.from,
     gaps,
-    command: `bash "${install}" "${slashes(repo)}"`,
+    command: commands.find((c) => c.runsIn === 'bash')!.command,
+    commands,
+    commandNote: note,
   };
 }
+
+/** The machine an install command is for: its platform, and Git Bash's `bash.exe` there. */
+export interface Host {
+  platform: NodeJS.Platform;
+  /** Null: none found, or not Windows. */
+  gitBash: string | null;
+}
+
+const thisHost = (): Host => ({ platform: process.platform, gitBash: findGitBash() });
+
+/**
+ * `install.sh <repo>`, written for each shell (#224). bash takes both paths with `/`, which
+ * Git Bash reads as well as any other. PowerShell and cmd can't run a `.sh`, and a bare `bash`
+ * there is WSL's or nothing, so on Windows they call Git Bash's `bash.exe` by its full path:
+ * PowerShell through `&` with literal single-quoted paths (no `$` or backtick expands in them),
+ * cmd with plain double quotes. Without a Git Bash there is only the bash line, and a note.
+ */
+export function installCommands(
+  install: string,
+  repo: string,
+  host: Host,
+): { commands: ClaimsKitCommand[]; note: string | null } {
+  const args = [slashes(install), slashes(repo)];
+  const bash: ClaimsKitCommand = {
+    runsIn: 'bash',
+    command: ['bash', ...args.map(dq)].join(' '),
+  };
+  if (host.platform !== 'win32') return { commands: [bash], note: null };
+  if (!host.gitBash)
+    return {
+      commands: [bash],
+      note:
+        "Signal can't find Git Bash here, so this runs only in a shell with bash on the PATH. " +
+        'Install Git for Windows (or set CLAUDE_CODE_GIT_BASH_PATH) for a PowerShell or cmd line.',
+    };
+  const exe = host.gitBash;
+  return {
+    commands: [
+      { runsIn: 'powershell', command: ['&', sq(exe), ...args.map(sq)].join(' ') },
+      { runsIn: 'cmd', command: [dq(exe), ...args.map(dq)].join(' ') },
+      bash,
+    ],
+    note: null,
+  };
+}
+
+/** PowerShell's literal string: nothing inside expands, and a `'` is written twice. */
+const sq = (s: string) => `'${s.replaceAll("'", "''")}'`;
+const dq = (s: string) => `"${s}"`;
 
 export type Git = (args: readonly string[]) => Promise<RunResult>;
 

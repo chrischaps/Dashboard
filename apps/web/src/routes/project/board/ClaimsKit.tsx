@@ -3,7 +3,10 @@ import {
   CLAIMS_KIT_FILES,
   claimsKitPath,
   gapText,
+  SHELL_LABELS,
+  type ClaimsKitCommand,
   type ClaimsKitGap,
+  type ClaimsKitShell,
   type ClaimsKitStatus,
 } from '@signal/shared';
 import { CopyCommand } from '../../../actions/skills/InstallSkill';
@@ -35,6 +38,7 @@ export function ClaimsKitView({
   onCheck?: () => void;
   checking?: boolean;
 }) {
+  const [shell, setShell] = useShell();
   if (status.kit !== 'behind' && status.kit !== 'missing-workflow') return null;
   return (
     <div className="act-install board-kit" data-compact="true" role="status">
@@ -53,20 +57,88 @@ export function ClaimsKitView({
           </li>
         ))}
       </ul>
-      {status.command && (
-        <>
-          <p>
-            On a branch off {status.from === 'working tree' ? 'the default' : status.from}, run the
-            install, then review what it changes and open a PR:
-          </p>
-          <CopyCommand command={status.command} />
-        </>
+      {status.commands.length > 0 && (
+        <InstallCommand
+          commands={status.commands}
+          note={status.commandNote}
+          picked={shell}
+          onShell={setShell}
+          base={status.from === 'working tree' ? 'the default' : (status.from ?? 'the default')}
+        />
       )}
       <Button variant="ghost" onClick={onCheck} disabled={checking}>
         {checking ? 'checking…' : 'check again'}
       </Button>
     </div>
   );
+}
+
+/**
+ * The install, in the shell Chris has open (#224). On Windows signald offers PowerShell, cmd and
+ * bash, and a switch picks one; the pick is remembered in this browser. Elsewhere, or on Windows
+ * with no Git Bash found, there is one bash line and no switch.
+ */
+export function InstallCommand({
+  commands,
+  note,
+  picked,
+  onShell,
+  base,
+}: {
+  commands: ClaimsKitCommand[];
+  note: string | null;
+  /** The shell last picked; null, or one signald doesn't offer here: its first. */
+  picked: ClaimsKitShell | null;
+  onShell: (shell: ClaimsKitShell) => void;
+  base: string;
+}) {
+  const shown = commands.find((c) => c.runsIn === picked) ?? commands[0]!;
+  return (
+    <>
+      <p>On a branch off {base}, run the install, then review what it changes and open a PR:</p>
+      {commands.length > 1 && (
+        <div className="board-kit-shells" role="radiogroup" aria-label="Shell">
+          {commands.map((c) => (
+            <label key={c.runsIn} className="board-kit-shell" data-on={c === shown}>
+              <input
+                type="radio"
+                name="claims-kit-shell"
+                value={c.runsIn}
+                checked={c === shown}
+                onChange={() => onShell(c.runsIn)}
+              />
+              {SHELL_LABELS[c.runsIn]}
+            </label>
+          ))}
+        </div>
+      )}
+      <CopyCommand command={shown.command} />
+      {note && <p className="board-kit-note">{note}</p>}
+    </>
+  );
+}
+
+const SHELL = 'signal.claimsKit.runsIn.v1';
+
+/** The shell last picked in this browser; null: none yet, so signald's first is shown. */
+function useShell(): [ClaimsKitShell | null, (shell: ClaimsKitShell) => void] {
+  const [shell, setShell] = useState<ClaimsKitShell | null>(() => {
+    try {
+      const saved = localStorage.getItem(SHELL);
+      return saved && saved in SHELL_LABELS ? (saved as ClaimsKitShell) : null;
+    } catch {
+      return null;
+    }
+  });
+  const pick = (next: ClaimsKitShell) => {
+    setShell(next);
+    try {
+      localStorage.setItem(SHELL, next);
+    } catch {
+      // Not saved: the pick holds until the page reloads.
+    }
+  };
+  return [shell, pick];
 }
 
 /** What each missing piece costs, in the words of the Board it shows on. */

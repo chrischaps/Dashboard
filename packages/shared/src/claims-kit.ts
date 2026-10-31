@@ -51,9 +51,36 @@ export interface ClaimsKitStatus {
   from: string | null;
   /** What's missing, in the order of `CLAIMS_KIT_FILES`. Empty unless behind. */
   gaps: ClaimsKitGap[];
-  /** The command that brings the repo up to the kit, run anywhere; null unless behind. */
+  /**
+   * The command that brings the repo up to the kit, as bash runs it (`bash "<install.sh>"
+   * "<repo>"`); null unless behind. `commands` has it for the shell Chris has open.
+   */
   command: string | null;
+  /**
+   * The same install, for each shell on signald's machine (#224), the one to offer first
+   * leading. On Windows: PowerShell and cmd, each calling Git Bash's `bash.exe` by its full path
+   * so neither needs bash on the PATH, then bash for a Git Bash window. Elsewhere: bash alone.
+   * Empty unless behind.
+   */
+  commands: ClaimsKitCommand[];
+  /** Said beside the commands when they may not run as given: Windows without Git Bash. */
+  commandNote: string | null;
 }
+
+/** A shell the install command is written for. */
+export type ClaimsKitShell = 'powershell' | 'cmd' | 'bash';
+
+export interface ClaimsKitCommand {
+  runsIn: ClaimsKitShell;
+  command: string;
+}
+
+/** What the switch calls each shell. */
+export const SHELL_LABELS: Record<ClaimsKitShell, string> = {
+  powershell: 'PowerShell',
+  cmd: 'cmd',
+  bash: 'bash',
+};
 
 /** "scripts/issue.sh lacks reap, merged" or "no .github/workflows/release-claim.yml". */
 export const gapText = (gap: ClaimsKitGap): string =>

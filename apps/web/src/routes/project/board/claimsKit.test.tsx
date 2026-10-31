@@ -1,16 +1,42 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { claimsKitPath, gapText, type ClaimsKitStatus } from '@signal/shared';
-import { ClaimsKitNote, ClaimsKitView } from './ClaimsKit';
+import {
+  claimsKitPath,
+  gapText,
+  type ClaimsKitCommand,
+  type ClaimsKitShell,
+  type ClaimsKitStatus,
+} from '@signal/shared';
+import { ClaimsKitNote, ClaimsKitView, InstallCommand } from './ClaimsKit';
 
 const COMMAND = 'bash "C:/dev/Dashboard/skills/setup-claims/install.sh" "C:/dev/Flint"';
+const BASH_EXE = 'C:\\Program Files\\Git\\bin\\bash.exe';
+const WINDOWS: ClaimsKitCommand[] = [
+  {
+    runsIn: 'powershell',
+    command: `& '${BASH_EXE}' 'C:/dev/Dashboard/skills/setup-claims/install.sh' 'C:/dev/Flint'`,
+  },
+  {
+    runsIn: 'cmd',
+    command: `"${BASH_EXE}" "C:/dev/Dashboard/skills/setup-claims/install.sh" "C:/dev/Flint"`,
+  },
+  { runsIn: 'bash', command: COMMAND },
+];
+const GAPS = [{ file: '.github/workflows/release-claim.yml', commands: [] }];
 
+/** As React writes text and attributes into markup. */
+const esc = (s: string) =>
+  s.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll("'", '&#x27;');
+
+/** A status; a `command` given alone is offered as the one bash line, as on macOS. */
 const kit = (over: Partial<ClaimsKitStatus>): ClaimsKitStatus => ({
   projectId: 'chris/flint',
   kit: 'current',
   from: 'origin/main',
   gaps: [],
   command: null,
+  commands: over.command ? [{ runsIn: 'bash', command: over.command }] : [],
+  commandNote: null,
   ...over,
 });
 
@@ -56,6 +82,50 @@ describe('the claims kit on the Board', () => {
 
   it('says nothing until signald answers', () => {
     expect(renderToStaticMarkup(<ClaimsKitNote projectId="chris/flint" />)).toBe('');
+  });
+
+  it('on Windows: a PowerShell / cmd / bash switch, PowerShell’s line first (#224)', () => {
+    const html = view(kit({ kit: 'behind', gaps: GAPS, command: COMMAND, commands: WINDOWS }));
+    expect(html).toContain('role="radiogroup"');
+    expect(html).toContain('aria-label="Shell"');
+    for (const label of ['PowerShell', 'cmd', 'bash']) expect(html).toContain(`>${label}</label>`);
+    expect(html).toContain(esc(WINDOWS[0]!.command));
+    expect(html).not.toContain(esc(WINDOWS[1]!.command));
+    expect(html).toContain(
+      'data-on="true"><input type="radio" name="claims-kit-shell" checked="" value="powershell"/>',
+    );
+  });
+
+  it('the switch shows the line for the shell picked', () => {
+    const at = (shell: ClaimsKitShell) =>
+      renderToStaticMarkup(
+        <InstallCommand
+          commands={WINDOWS}
+          note={null}
+          picked={shell}
+          onShell={() => {}}
+          base="origin/main"
+        />,
+      );
+    expect(at('cmd')).toContain(esc(WINDOWS[1]!.command));
+    expect(at('cmd')).toContain('checked="" value="cmd"');
+    expect(at('bash')).toContain(esc(COMMAND));
+    expect(at('bash')).not.toContain(esc(WINDOWS[0]!.command));
+  });
+
+  it('one shell (macOS, Linux, or Windows without Git Bash): no switch, and the note', () => {
+    const html = view(
+      kit({
+        kit: 'behind',
+        gaps: GAPS,
+        command: COMMAND,
+        commands: [{ runsIn: 'bash', command: COMMAND }],
+        commandNote: "Signal can't find Git Bash here",
+      }),
+    );
+    expect(html).not.toContain('radiogroup');
+    expect(html).toContain(esc(COMMAND));
+    expect(html).toContain('can&#x27;t find Git Bash');
   });
 
   it('asks by project, encoded', () => {
