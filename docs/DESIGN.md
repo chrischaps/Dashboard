@@ -54,7 +54,7 @@ Signal is holographic and techno: thin light on dark glass, with a little termin
 | Token | Value | Use |
 |---|---|---|
 | `--ground` | `#03060B` → radial `#0B1A26` | Page background |
-| `--glass` | `linear-gradient(160deg, rgba(92,225,255,.10), rgba(92,225,255,.03))` + `backdrop-filter: blur(6px)` | Pane fill |
+| `--glass` | `linear-gradient(160deg, rgba(92,225,255,.10), rgba(92,225,255,.03))` + `backdrop-filter: blur(6px)` | Pane fill. Panes at depth 2–3 keep the fill but drop the live blur, which costs GPU on every frame and barely shows through their faded frame (#233) |
 | `--edge` | `rgba(92,225,255,.32)`; `#5CE1FF` on hover or focus | Pane border, corner brackets |
 | `--signal` | `#5CE1FF` (cyan) | Primary accent, claims, focus |
 | `--ice` | `#CFF6FF` | Pane titles |
@@ -86,6 +86,7 @@ A pane has corner brackets at top-left and bottom-right, a tracked-caps title, a
 - Trace dots run at a constant 2.4 s per crossing. They stop when the session goes idle.
 - When something changes, the pane edge pulses once in the color of what changed. Nothing animates continuously apart from live traces.
 - `prefers-reduced-motion`: there are no traces in motion, no tilt, and drill-down is a crossfade.
+- Anything that loops or beats animates only `transform` and `opacity`, so it runs on the compositor and no frame lays out or repaints (#233). A color, glow or shadow that has to change is painted once on its own layer and faded by opacity, never animated itself. Every frame something moves, the panes it crosses re-blur their backdrop, so the live blur stays on the panes where it shows.
 
 ### Accessibility and layout
 

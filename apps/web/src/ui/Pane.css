@@ -6,7 +6,9 @@
 .pane {
   --z: var(--depth-0-z);
   --frame: var(--depth-0-frame);
-  --frame-blur: var(--depth-0-blur);
+  /* A front pane has no filter at all: even blur(0px) costs an offscreen pass (#233). */
+  --frame-filter: none;
+  --frame-backdrop: blur(var(--glass-blur));
   --edge-color: var(--edge);
   --bracket: var(--edge-lit);
   --count-size: 40px;
@@ -38,17 +40,22 @@ button.pane {
 .pane[data-depth='1'] {
   --z: var(--depth-1-z);
   --frame: var(--depth-1-frame);
-  --frame-blur: var(--depth-1-blur);
+  --frame-filter: blur(var(--depth-1-blur));
 }
+/* The back two rows keep the glass fill but not the live blur behind it: their frame is already
+   faded and softened, and only the ground shows through it, so the blur cost GPU every frame
+   for a difference the eye can't find (#233). Hover brings it back with the pane. */
 .pane[data-depth='2'] {
   --z: var(--depth-2-z);
   --frame: var(--depth-2-frame);
-  --frame-blur: var(--depth-2-blur);
+  --frame-filter: blur(var(--depth-2-blur));
+  --frame-backdrop: none;
 }
 .pane[data-depth='3'] {
   --z: var(--depth-3-z);
   --frame: var(--depth-3-frame);
-  --frame-blur: var(--depth-3-blur);
+  --frame-filter: blur(var(--depth-3-blur));
+  --frame-backdrop: none;
 }
 
 .pane[data-tone='attention'] {
@@ -91,9 +98,9 @@ button.pane {
   inset: 0;
   background: var(--glass);
   border: 1px solid var(--edge-color);
-  backdrop-filter: blur(var(--glass-blur));
+  backdrop-filter: var(--frame-backdrop);
   opacity: var(--frame);
-  filter: blur(var(--frame-blur));
+  filter: var(--frame-filter);
   pointer-events: none;
   transition:
     opacity var(--t-hover) var(--ease),
@@ -126,7 +133,8 @@ a.pane:hover .pane-frame,
 button.pane:hover .pane-frame,
 .pane:focus-visible .pane-frame {
   --frame: 1;
-  --frame-blur: 0px;
+  --frame-filter: none;
+  --frame-backdrop: blur(var(--glass-blur));
   border-color: var(--bracket);
   box-shadow: var(--glow);
 }
@@ -246,6 +254,7 @@ button.pane:hover .pane-frame,
   }
   .pane-frame {
     --frame: 1;
-    --frame-blur: 0px;
+    --frame-filter: none;
+    --frame-backdrop: blur(var(--glass-blur));
   }
 }

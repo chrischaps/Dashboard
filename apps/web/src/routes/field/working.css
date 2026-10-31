@@ -37,14 +37,32 @@
   line-height: 1;
 }
 
-/* Working breathes, quietly: the glyph's glow rises and falls on the trace's beat. */
+/*
+ * Working breathes, quietly: the glyph's glow rises and falls on the trace's beat. The glow is
+ * a copy of the dot carrying only its text-shadow, painted once; the breath animates opacity
+ * alone, the glyph's and the glow's, so it runs on the compositor and no frame paints (#233).
+ */
 .working-row[data-status='working'] .working-glyph {
+  position: relative;
   animation: working-breathe var(--t-trace) ease-in-out infinite;
+}
+.working-row[data-status='working']:not([data-pausing]) .working-glyph::after {
+  content: '●';
+  position: absolute;
+  inset: 0;
+  color: transparent;
+  text-shadow: 0 0 8px var(--live);
+  opacity: 0;
+  animation: working-glow var(--t-trace) ease-in-out infinite;
 }
 @keyframes working-breathe {
   50% {
-    text-shadow: 0 0 8px var(--live);
     opacity: 0.55;
+  }
+}
+@keyframes working-glow {
+  50% {
+    opacity: 1;
   }
 }
 
@@ -146,22 +164,36 @@ button.working-main:focus-visible,
 }
 
 /* A session that starts or moves pulses once, the panes' pulse (pulse.ts) in miniature. */
-.working-row[data-pulse='0'] {
+/* The row's beat is a wash painted once behind it and faded by opacity, so it runs on the
+   compositor (#233); two names so that a second beat (0↔1) restarts it. */
+.working-row[data-pulse] {
+  isolation: isolate;
+}
+.working-row[data-pulse]::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--tone) 16%, transparent);
+  box-shadow: inset 2px 0 0 var(--tone);
+  opacity: 0;
+  pointer-events: none;
+}
+.working-row[data-pulse='0']::before {
   animation: working-pulse-0 1100ms var(--ease) 1;
 }
-.working-row[data-pulse='1'] {
+.working-row[data-pulse='1']::before {
   animation: working-pulse-1 1100ms var(--ease) 1;
 }
 @keyframes working-pulse-0 {
   from {
-    background: color-mix(in srgb, var(--tone) 16%, transparent);
-    box-shadow: inset 2px 0 0 var(--tone);
+    opacity: 1;
   }
 }
 @keyframes working-pulse-1 {
   from {
-    background: color-mix(in srgb, var(--tone) 16%, transparent);
-    box-shadow: inset 2px 0 0 var(--tone);
+    opacity: 1;
   }
 }
 
@@ -176,7 +208,8 @@ button.working-main:focus-visible,
 /* Reduced motion: no breathing and no beat; a pulsing row only holds its edge. */
 @media (prefers-reduced-motion: reduce) {
   .working-row .working-glyph,
-  .working-row[data-pulse] {
+  .working-row .working-glyph::after,
+  .working-row[data-pulse]::before {
     animation: none;
   }
   .working-row[data-pulse] {
@@ -184,7 +217,8 @@ button.working-main:focus-visible,
   }
 }
 [data-motion='reduce'] .working-row .working-glyph,
-[data-motion='reduce'] .working-row[data-pulse] {
+[data-motion='reduce'] .working-row .working-glyph::after,
+[data-motion='reduce'] .working-row[data-pulse]::before {
   animation: none;
 }
 [data-motion='reduce'] .working-row[data-pulse] {
