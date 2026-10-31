@@ -325,3 +325,41 @@ a.board-card-body:focus-visible {
   letter-spacing: 0;
   white-space: nowrap;
 }
+/* Which shell the install line is written for (#224): a small segmented switch, since the lane
+   is narrow. The pick lights in the signal colour, as the launch form's segments do. */
+.board-kit-shells {
+  display: inline-flex;
+  flex-wrap: wrap;
+  border: 1px solid var(--edge-faint);
+  max-width: 100%;
+}
+.board-kit-shell {
+  position: relative;
+  padding: 4px 10px;
+  font-size: var(--fs-small);
+  letter-spacing: 0.04em;
+  color: var(--text-soft);
+  cursor: pointer;
+  transition:
+    color var(--t-hover) var(--ease),
+    background var(--t-hover) var(--ease);
+}
+.board-kit-shell + .board-kit-shell {
+  border-left: 1px solid var(--edge-faint);
+}
+.board-kit-shell:hover {
+  color: var(--text);
+}
+.board-kit-shell[data-on='true'] {
+  color: var(--on-accent);
+  background: var(--signal);
+}
+.board-kit-shell input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+.board-kit-shell:has(input:focus-visible) {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}

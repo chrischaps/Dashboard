@@ -8,7 +8,8 @@ import { createApp } from '../app.js';
 import { loadConfig } from '../config.js';
 import { Store } from '../store/store.js';
 import { run } from '../run.js';
-import { claimsKitStatus, dispatched } from './claims-kit.js';
+import { findGitBash } from '../git-bash.js';
+import { claimsKitStatus, dispatched, installCommands } from './claims-kit.js';
 
 /** This checkout's skills/, so the tests compare against the kit as it really is. */
 const SKILLS = fileURLToPath(new URL('../../../../skills', import.meta.url));
@@ -73,6 +74,112 @@ describe('dispatched', () => {
   });
 });
 
+describe('the install command, per shell (#224)', () => {
+  const INSTALL = 'C:/Users/chris/dev/Dashboard/skills/setup-claims/install.sh';
+  const REPO = 'C:\\Users\\chris\\dev\\Flint';
+  const GIT_BASH = 'C:\\Program Files\\Git\\bin\\bash.exe';
+
+  it('on Windows: PowerShell and cmd call Git Bash by its full path, then bash', () => {
+    const { commands, note } = installCommands(INSTALL, REPO, {
+      platform: 'win32',
+      gitBash: GIT_BASH,
+    });
+    expect(commands).toEqual([
+      {
+        runsIn: 'powershell',
+        command:
+          "& 'C:\\Program Files\\Git\\bin\\bash.exe' " +
+          "'C:/Users/chris/dev/Dashboard/skills/setup-claims/install.sh' 'C:/Users/chris/dev/Flint'",
+      },
+      {
+        runsIn: 'cmd',
+        command:
+          '"C:\\Program Files\\Git\\bin\\bash.exe" ' +
+          '"C:/Users/chris/dev/Dashboard/skills/setup-claims/install.sh" "C:/Users/chris/dev/Flint"',
+      },
+      {
+        runsIn: 'bash',
+        command:
+          'bash "C:/Users/chris/dev/Dashboard/skills/setup-claims/install.sh" "C:/Users/chris/dev/Flint"',
+      },
+    ]);
+    expect(note).toBeNull();
+  });
+
+  it('keeps PowerShell’s paths literal: a quote is doubled, a $ left alone', () => {
+    const { commands } = installCommands('C:/kit/install.sh', "C:/dev/O'Brien $HOME", {
+      platform: 'win32',
+      gitBash: 'D:\\Git\\bin\\bash.exe',
+    });
+    expect(commands[0]!.command).toBe(
+      "& 'D:\\Git\\bin\\bash.exe' 'C:/kit/install.sh' 'C:/dev/O''Brien $HOME'",
+    );
+  });
+
+  it('on Windows with no Git Bash: the bash line alone, and says why', () => {
+    const { commands, note } = installCommands(INSTALL, REPO, {
+      platform: 'win32',
+      gitBash: null,
+    });
+    expect(commands.map((c) => c.runsIn)).toEqual(['bash']);
+    expect(note).toMatch(/can't find Git Bash/);
+  });
+
+  it('on macOS and Linux: bash, as before', () => {
+    for (const platform of ['darwin', 'linux'] as const)
+      expect(
+        installCommands('/home/c/Dashboard/skills/setup-claims/install.sh', '/home/c/flint', {
+          platform,
+          gitBash: null,
+        }),
+      ).toEqual({
+        commands: [
+          {
+            runsIn: 'bash',
+            command: 'bash "/home/c/Dashboard/skills/setup-claims/install.sh" "/home/c/flint"',
+          },
+        ],
+        note: null,
+      });
+  });
+
+  it('a behind repo’s status carries every shell’s line for the host it was asked on', async () => {
+    const repo = mkdtempSync(join(tmpdir(), 'signal-kit-host-'));
+    vendor(repo, { drop: ['workflow'], edit: beforeReap });
+    const noOrigin = () => Promise.resolve({ stdout: '', stderr: '', exitCode: 1 });
+    const status = await claimsKitStatus('chris/flint', repo, KIT, 'C:/kit/install.sh', noOrigin, {
+      platform: 'win32',
+      gitBash: GIT_BASH,
+    });
+    expect(status.commands.map((c) => c.runsIn)).toEqual(['powershell', 'cmd', 'bash']);
+    expect(status.command).toBe(status.commands[2]!.command);
+    expect(status.commandNote).toBeNull();
+  });
+
+  it('finds Git Bash beside the git.exe on the PATH, wherever Git is installed', () => {
+    const files = new Set(['D:\\Tools\\Git\\cmd\\git.exe', 'D:\\Tools\\Git\\bin\\bash.exe']);
+    const has = (p: string) => files.has(p);
+    expect(findGitBash({ PATH: 'C:\\Windows;D:\\Tools\\Git\\cmd' }, 'win32', has)).toBe(
+      'D:\\Tools\\Git\\bin\\bash.exe',
+    );
+    // scoop puts mingw64\bin\git.exe on the PATH: two levels under the install.
+    const scoop = new Set([
+      'C:\\scoop\\apps\\git\\current\\mingw64\\bin\\git.exe',
+      'C:\\scoop\\apps\\git\\current\\bin\\bash.exe',
+    ]);
+    expect(
+      findGitBash({ PATH: 'C:\\scoop\\apps\\git\\current\\mingw64\\bin' }, 'win32', (p) =>
+        scoop.has(p),
+      ),
+    ).toBe('C:\\scoop\\apps\\git\\current\\bin\\bash.exe');
+    expect(
+      findGitBash({ CLAUDE_CODE_GIT_BASH_PATH: 'E:\\b.exe' }, 'win32', (p) => p === 'E:\\b.exe'),
+    ).toBe('E:\\b.exe');
+    expect(findGitBash({ PATH: 'C:\\nothing' }, 'win32', () => false)).toBeNull();
+    expect(findGitBash({}, 'linux', () => true)).toBeNull();
+  });
+});
+
 describe('GET /api/claims-kit (#216)', () => {
   it('reports a repo at an old kit as behind, naming each missing piece and the command', async () => {
     const t = setup({
@@ -86,6 +193,8 @@ describe('GET /api/claims-kit (#216)', () => {
     ]);
     expect(status.command).toMatch(/^bash ".*skills\/setup-claims\/install\.sh" ".*chris-flint"$/);
     expect(status.command).not.toContain('\\');
+    // The bash line is among the shells offered, whatever machine signald is on (#224).
+    expect(status.commands).toContainEqual({ runsIn: 'bash', command: status.command });
   });
 
   it('reports a repo at the current kit as current, with nothing to say', async () => {
@@ -96,6 +205,8 @@ describe('GET /api/claims-kit (#216)', () => {
       from: 'working tree',
       gaps: [],
       command: null,
+      commands: [],
+      commandNote: null,
     });
   });
 
@@ -153,6 +264,8 @@ describe('GET /api/claims-kit (#216)', () => {
       from: 'working tree',
       gaps: [],
       command: null,
+      commands: [],
+      commandNote: null,
     });
   });
 

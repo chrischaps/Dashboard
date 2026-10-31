@@ -8,8 +8,9 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { delimiter, dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { findGitBash } from '../git-bash.js';
 import type { StatusLineOverride, StatusLineResult, StatusLineStatus } from '@signal/shared';
 
 /**
@@ -428,25 +429,16 @@ function managedSettings(platform: NodeJS.Platform = process.platform): string[]
 
 /**
  * On Windows Claude Code runs a status line through Git Bash, found as it finds it:
- * `$CLAUDE_CODE_GIT_BASH_PATH`, then beside `git.exe` on the PATH, then Git's usual folders.
- * Without one it would hand the line to PowerShell, where `bash` may be WSL's or missing.
+ * `$CLAUDE_CODE_GIT_BASH_PATH`, then beside `git.exe` on the PATH, then Git's usual folders
+ * (`findGitBash`). Without one it would hand the line to PowerShell, where `bash` may be WSL's
+ * or missing.
  */
 export function noGitBash(
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
   exists: (path: string) => boolean = existsSync,
 ): string | null {
-  if (platform !== 'win32') return null;
-  const candidates: string[] = [];
-  if (env.CLAUDE_CODE_GIT_BASH_PATH) candidates.push(env.CLAUDE_CODE_GIT_BASH_PATH);
-  for (const dir of (env.PATH ?? env.Path ?? '').split(delimiter).filter(Boolean))
-    if (exists(join(dir, 'git.exe')))
-      candidates.push(join(dir, '..', 'bin', 'bash.exe'), join(dir, '..', '..', 'bin', 'bash.exe'));
-  candidates.push(
-    'C:\\Program Files\\Git\\bin\\bash.exe',
-    'C:\\Program Files (x86)\\Git\\bin\\bash.exe',
-  );
-  if (candidates.some((c) => exists(c))) return null;
+  if (platform !== 'win32' || findGitBash(env, platform, exists)) return null;
   return (
     "Claude Code runs status lines through Git Bash on Windows, and Signal can't find it here. " +
     'Install Git for Windows (or set CLAUDE_CODE_GIT_BASH_PATH), then wire it.'
