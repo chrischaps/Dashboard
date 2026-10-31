@@ -196,6 +196,12 @@ a.board-card-body:focus-visible {
   color: var(--ice);
 }
 
+/* #200: an epic run's sub-issue PR on another base. Its merge won't close the issue, so the
+   run behind it would wait without a word; the card says so before anyone merges. */
+.board-off-base {
+  color: var(--attention);
+}
+
 .board-card-facts {
   display: flex;
   flex-wrap: wrap;

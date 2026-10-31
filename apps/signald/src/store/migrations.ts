@@ -286,6 +286,13 @@ export const MIGRATIONS: readonly string[] = [
   /* 12 */ `
   ALTER TABLE issue ADD COLUMN sub_issue_links TEXT;
   `,
+
+  // Migration 13 (#200, an epic run's base): the repo's default branch as GitHub names it, so
+  // Run this epic… can say where the work lands and a PR on another base can be flagged. NULL
+  // until the GitHub collector reads the repo.
+  /* 13 */ `
+  ALTER TABLE project ADD COLUMN default_branch TEXT;
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

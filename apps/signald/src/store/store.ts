@@ -270,9 +270,19 @@ export class Store {
       case 'project.upserted': {
         const p = e.project;
         this.stmt(
-          `INSERT OR REPLACE INTO project (id, name, path, remote, aliases, hidden, links)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        ).run(p.id, p.name, p.path, p.remote, json(p.aliases), +p.hidden, json(p.links));
+          `INSERT OR REPLACE INTO project (id, name, path, remote, aliases, hidden, links,
+             default_branch)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).run(
+          p.id,
+          p.name,
+          p.path,
+          p.remote,
+          json(p.aliases),
+          +p.hidden,
+          json(p.links),
+          p.defaultBranch ?? null,
+        );
         return;
       }
       case 'project.removed':
@@ -578,6 +588,8 @@ const toProject = (r: Row): Project => ({
   aliases: JSON.parse(str(r.aliases)) as string[],
   hidden: r.hidden === 1,
   links: JSON.parse(str(r.links)) as string[],
+  // Only when it's known, so a project read before #200 compares equal to a fresh scan's.
+  ...(r.default_branch != null ? { defaultBranch: str(r.default_branch) } : {}),
 });
 
 const toWorktree = (r: Row): Worktree => ({

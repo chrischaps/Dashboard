@@ -516,7 +516,20 @@ export function diffGithub(
   const runs = toCiRuns(projectId, repo);
   if (!sameRuns(state.ci[projectId] ?? [], runs)) events.push({ kind: 'ci.runs', projectId, runs });
   events.push(...diffPulls(state, projectId, repo, midnight));
+  const project = defaultBranchMoved(state.projects[projectId], repo);
+  if (project) events.push({ kind: 'project.upserted', project });
   return events;
+}
+
+/**
+ * The project with the default branch GitHub names now (#200), when that's news; else null. The
+ * collector owns `defaultBranch`, and the registry's scans keep it (`diffRegistry`). A repo with
+ * no commits has no default branch to name, and changes nothing.
+ */
+export function defaultBranchMoved(project: Project | undefined, repo: RepoData): Project | null {
+  const name = repo.defaultBranchRef?.name;
+  if (!project || !name || project.defaultBranch === name) return null;
+  return { ...project, defaultBranch: name };
 }
 
 /**

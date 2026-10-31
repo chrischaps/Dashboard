@@ -1,6 +1,13 @@
 import type { Issue, PullRequest, Session, SessionStatus, Snapshot } from '@signal/shared';
 import { epicStage, heldAfterMerge, issueKey, pullSession } from '@signal/shared';
-import { blockedRuns, stalls, type BlockedRun, type Stall } from '../../field/epicRuns';
+import {
+  blockedRuns,
+  offBase,
+  stalls,
+  type BlockedRun,
+  type OffBase,
+  type Stall,
+} from '../../field/epicRuns';
 import { needsYou, type Decision } from '../../field/needs';
 import { pullStatus, STATUS_ORDER as PULL_ORDER, type PullStatus } from '../../field/pulls';
 
@@ -66,6 +73,8 @@ export interface ReviewCard {
   issue: Issue | null;
   /** The session working it, if one is live (`pullSession`). */
   session: Session | null;
+  /** An epic run's sub-issue PR on a base other than the default, whose merge won't close it (#200). */
+  offBase: OffBase | null;
 }
 
 /** An issue closed today, a PR merged today, or both when the PR closed the issue. */
@@ -155,6 +164,7 @@ export function board(state: Snapshot, projectId: string, now = Date.now()): Boa
         status: pullStatus(pr),
         issue: issueOf(pr.issueN),
         session: session && isLive(session) ? session : null,
+        offBase: offBase(state, pr),
       };
     })
     .sort(
