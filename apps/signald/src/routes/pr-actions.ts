@@ -47,7 +47,8 @@ import type { RouteDeps, RouteModule } from './index.js';
  *
  * Every one needs the token, acts only on a project Signal polls, and is recorded as a run of
  * kind `action`, so it shows in the Stream. After any of them the PR's cached detail is
- * dropped, so the pane's reload asks GitHub.
+ * dropped, so the pane's reload asks GitHub. After a merge or close the repo is read again at
+ * once (#228), so the Board's card leaves Review in a second or two, not at the next poll.
  *
  * Merging never releases `claim/issue-<n>`: only the claiming session may (CLAUDE.md). The
  * answer says who still holds it, and which session, so PR focus can say so.
@@ -139,6 +140,10 @@ async function act(c: Context, verb: PrVerb, deps: RouteDeps) {
   deps.pulls.forget(projectId, n);
 
   const ok = out.exitCode === 0;
+  // #228: the Board reads the store, which has the PR open until the repo is read again. A PR
+  // merged or closed here asks for that read now (and once more a moment later, as GitHub can
+  // still say open just after), rather than leave the card in Review until the next poll.
+  if (ok && (verb === 'merge' || verb === 'close')) deps.github?.refresh(projectId, n);
   const headMoved = verb === 'merge' && !ok && headMovedIn(out.stderr + out.stdout);
   const claim = verb === 'merge' && ok ? heldClaim(deps, projectId, n) : null;
   const result: PrActionResult = {

@@ -70,6 +70,8 @@ export interface Services {
   ready?: Promise<void>;
   /** #154: the registry collector, re-read after a route writes the config; main.ts passes it. */
   registry?: RouteDeps['registry'];
+  /** #228: the GitHub collector, asked to read a repo now after a merge; main.ts passes it. */
+  github?: RouteDeps['github'];
   /** #158: the settings file, the hook and the checks the wiring uses. Tests pass temp ones. */
   statusline?: Partial<StatusLineDeps>;
   /** #209: how a claim release runs git and gh, and its clock. Tests pass a fake runner. */
@@ -130,6 +132,7 @@ export function createApp(config: Config, services: Services = {}): Hono {
     filing: services.filing,
     ready: services.ready,
     registry: services.registry,
+    github: services.github,
     statusline: {
       ...statusLineDefaults(config.home),
       projects: () =>

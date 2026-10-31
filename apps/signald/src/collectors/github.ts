@@ -59,6 +59,11 @@ export interface GithubOptions {
   wakeMs?: number;
   /** How often the budget is read with `gh api rate_limit` (#181), which costs nothing. */
   quotaMs?: number;
+  /**
+   * How long after a refresh (#228) its one follow-up read comes, for a GitHub that still says
+   * open just after `gh pr merge` returns (#148).
+   */
+  followUpMs?: number;
   log?: (message: string) => void;
 }
 
@@ -69,7 +74,14 @@ interface RepoState {
   failing: boolean;
   /** The points its last poll cost (#179), for pacing; a guess until it has polled. */
   cost: number;
+  /** #228: reads asked for out of turn (a merge in PR focus), soonest first. */
+  soon: number[];
+  /** #228: the PRs those reads are for; once none of them is open, the rest are dropped. */
+  awaiting: Set<number>;
 }
+
+/** When a repo is next read: its schedule, or a refresh asked for sooner (#228). */
+const dueAt = (s: RepoState): number => Math.min(s.nextAt, s.soon[0] ?? Infinity);
 
 /** What a repo's poll is taken to cost before it has said: 3–4 points, more with epics. */
 const POLL_COST_GUESS = 4;
@@ -86,39 +98,65 @@ const TREND_MINUTES = 3;
  * that it stretches every interval so the points above the reserve last until the reset.
  * It only reads: nothing here creates, edits, labels or closes anything.
  */
-export function githubCollector(options: GithubOptions = {}): Collector {
+export function githubCollector(options: GithubOptions = {}): GithubCollector {
   const log = options.log ?? ((message) => console.log(`github: ${message}`));
+  // Until it starts there's no poller, and a refresh has nothing to bring forward.
+  let refresh: GithubCollector['refresh'] = () => {};
   return {
     name: 'github',
+    refresh: (projectId, pr) => refresh(projectId, pr),
     start(ctx) {
       const poller = githubPoller(ctx, { ...options, log });
       let timer: NodeJS.Timeout | undefined;
       let running: Promise<void> | undefined;
+      let ticking = false;
       let stopped = false;
       const loop = () => {
         running = (async () => {
           let delay: number;
+          ticking = true;
           try {
             delay = await poller.tick();
           } catch (err) {
             log(`poll failed: ${(err as Error).message}`);
             delay = options.activeMs ?? 60_000;
+          } finally {
+            ticking = false;
           }
           if (!stopped) timer = setTimeout(loop, delay);
         })();
       };
       loop();
+      // #228: a refresh wakes the loop rather than wait out its sleep (up to wakeMs). A tick
+      // under way sees the refresh when it picks its next sleep, and a pause is left to run out.
+      refresh = (projectId, pr) => {
+        if (!poller.refresh(projectId, pr) || stopped || ticking) return;
+        if ((options.now ?? (() => new Date()))().getTime() < poller.pausedUntil()) return;
+        clearTimeout(timer);
+        loop();
+      };
       // #181: the budget is read on its own clock, so the meter stays current while polling waits.
       void poller.readQuota();
       const quota = setInterval(() => void poller.readQuota(), options.quotaMs ?? 60_000);
       return async () => {
         stopped = true;
+        refresh = () => {};
         clearTimeout(timer);
         clearInterval(quota);
         await running;
       };
     },
   };
+}
+
+/** The GitHub collector, and a way for a route to say "read this repo now" (#228). */
+export interface GithubCollector extends Collector {
+  /**
+   * Reads `projectId` at once and once more `followUpMs` later, as Approve & merge does so the
+   * card leaves Review. With `pr`, the second read is skipped when the first already sees it
+   * merged or closed. A pause for GitHub's limit or the reserve (#179) still runs its course.
+   */
+  refresh(projectId: string, pr?: number): void;
 }
 
 export interface GithubPoller {
@@ -133,6 +171,11 @@ export interface GithubPoller {
    * Infinity below the reserve.
    */
   pace(): number;
+  /**
+   * #228: makes a repo due now and once more `followUpMs` later, without touching its
+   * schedule. False for a repo the poller doesn't read. `tick()` still honours a pause.
+   */
+  refresh(projectId: string, pr?: number): boolean;
   /** Each repo's schedule, for tests and the manual script. */
   schedule(): ReadonlyMap<string, Readonly<RepoState>>;
 }
@@ -147,6 +190,7 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
   const reserve = options.reserve ?? BUILT_IN_CONFIG.githubReserve;
   const concurrency = options.concurrency ?? 4;
   const wakeMs = options.wakeMs ?? 10_000;
+  const followUpMs = options.followUpMs ?? 5_000;
   const log = options.log ?? (() => {});
 
   const repos = new Map<string, RepoState>();
@@ -315,8 +359,28 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
   /** How one repo's poll went: read, told to wait, or failed and why. */
   type Outcome = 'ok' | 'limited' | SourceProblem;
 
-  const pollRepo = async (id: string, state: RepoState): Promise<Outcome> => {
+  /**
+   * One repo's read, and its refreshes (#228) settled: those asked for before the read began
+   * are answered by it, and once every PR they wait on reads merged or closed the follow-up
+   * isn't needed. One asked for during the read stays, as the read may predate the merge.
+   */
+  const pollRepo = async (id: string, state: RepoState, at: number): Promise<Outcome> => {
+    const outcome = await readRepo(id, state, state.nextAt > at);
+    state.soon = state.soon.filter((t) => t > at);
+    if (outcome === 'ok' && state.awaiting.size > 0) {
+      const pulls = ctx.snapshot().pulls;
+      for (const n of state.awaiting)
+        if (pulls[pullKey(id, n)]?.state !== 'open') state.awaiting.delete(n);
+      if (state.awaiting.size === 0) state.soon = [];
+    }
+    if (state.soon.length === 0) state.awaiting.clear();
+    return outcome;
+  };
+
+  const readRepo = async (id: string, state: RepoState, outOfTurn: boolean): Promise<Outcome> => {
     const [owner, name] = id.split('/') as [string, string];
+    // #228: a refresh reads out of turn; with nothing new, the repo keeps the schedule it had.
+    const scheduled = { nextAt: state.nextAt, intervalMs: state.intervalMs };
     const since = new Date(now().getTime() - closedWindowMs).toISOString();
     const vars = ['-f', `owner=${owner}`, '-f', `name=${name}`];
     const tally = { points: 0 };
@@ -371,6 +435,10 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
     const events = diffGithub(ctx.snapshot(), id, repo, open, complete, startOfDay(now()), links);
     if (events.length > 0) ctx.publish(...events);
 
+    if (outOfTurn && events.length === 0) {
+      Object.assign(state, scheduled);
+      return 'ok';
+    }
     const at = now().getTime();
     const active =
       events.length > 0 || recentlyActive(id, repo, open, at - activeWindowMs, startOfDay(now()));
@@ -395,16 +463,25 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
       for (const id of repos.keys()) if (!ids.includes(id)) repos.delete(id);
       for (const id of ids)
         if (!repos.has(id))
-          repos.set(id, { nextAt: 0, intervalMs: activeMs, failing: false, cost: POLL_COST_GUESS });
+          repos.set(id, {
+            nextAt: 0,
+            intervalMs: activeMs,
+            failing: false,
+            cost: POLL_COST_GUESS,
+            soon: [],
+            awaiting: new Set(),
+          });
 
       const due = [...repos]
-        .filter(([, s]) => s.nextAt <= at)
-        .sort((a, b) => a[1].nextAt - b[1].nextAt);
+        .filter(([, s]) => dueAt(s) <= at)
+        .sort((a, b) => dueAt(a[1]) - dueAt(b[1]));
       const outcomes: Outcome[] = [];
       for (let i = 0; i < due.length; i += concurrency) {
         if (now().getTime() < pausedUntil) break;
         outcomes.push(
-          ...(await Promise.all(due.slice(i, i + concurrency).map(([id, s]) => pollRepo(id, s)))),
+          ...(await Promise.all(
+            due.slice(i, i + concurrency).map(([id, s]) => pollRepo(id, s, at)),
+          )),
         );
       }
       // A read that came back is fresh even when it also started a pause: record it, then say
@@ -432,7 +509,7 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
       shareQuota();
       const later = now().getTime();
       if (later < pausedUntil) return pausedUntil - later;
-      const soonest = Math.min(...[...repos.values()].map((s) => s.nextAt), later + wakeMs);
+      const soonest = Math.min(...[...repos.values()].map(dueAt), later + wakeMs);
       return Math.max(1_000, Math.min(soonest - later, wakeMs));
     },
     pausedUntil: () => pausedUntil,
@@ -451,6 +528,14 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
       shareQuota();
     },
     pace: () => pace(now().getTime()),
+    refresh(projectId, pr) {
+      const state = repos.get(projectId);
+      if (!state) return false;
+      const at = now().getTime();
+      state.soon = [...state.soon, at, at + followUpMs].sort((a, b) => a - b);
+      if (pr !== undefined) state.awaiting.add(pr);
+      return true;
+    },
     schedule: () => repos,
   };
 }
