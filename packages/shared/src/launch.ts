@@ -1,5 +1,5 @@
 import { isRunLive, type Run, type RunTarget, type Skill } from './actions.ts';
-import type { Session, SessionStatus } from './model.ts';
+import { branchIssue, type PullRequest, type Session, type SessionStatus } from './model.ts';
 
 // --- Launch (#22): the form's request and the daemon's answer ------------------------------
 //
@@ -352,6 +352,12 @@ export const LAUNCH_EPIC_PATH = '/api/launch/epic';
 /** `POST` (token required): `{ projectId, epic }` → `{ runs }`, every waiting run it stopped. */
 export const CANCEL_EPIC_PATH = '/api/launch/epic/cancel';
 
+/**
+ * `{ projectId, n }` → `{ run }` (#199): closes sub-issue `n`, whose PR merged off the default
+ * branch and so never closed it, with a comment linking the PR. Only for an `n` a stall names.
+ */
+export const CLOSE_MERGED_PATH = '/api/launch/epic/close-merged';
+
 /** What a launch takes, for an epic: its sub-issues are the issues, one session each. */
 export type EpicRunBody = Omit<LaunchBody, 'issues' | 'perIssue'> & { epic: number };
 
@@ -377,10 +383,11 @@ export interface EpicHold {
   /** The close-out: blocked by every open sub-issue, it runs `/close-epic <epic>`. */
   closeOut?: boolean;
   /**
-   * Every run it depends on that failed or was stopped, one entry per sub-issue, so this branch
-   * of the graph waits on Chris (#202). It stays blocked, and still starts by itself if its
-   * blockers close after all. Runs stored before #202 hold one object here; `epicHold` reads
-   * that as a list of one, so the next write stores the list.
+   * Everything it depends on that holds it back, one entry per sub-issue, so this branch of the
+   * graph waits on Chris: a run that failed or was stopped, or a PR merged off the default branch
+   * (#199). Every one is kept (#202), not only the first. It stays blocked, and still starts by
+   * itself if its blockers close after all. Runs stored before #202 hold one object here;
+   * `epicHold` reads that as a list of one, so the next write stores the list.
    */
   paused?: EpicPause[];
   name: string;
@@ -388,11 +395,54 @@ export interface EpicHold {
   worktree: string | null;
 }
 
-/** A sub-issue's run that ended without merging, and the runs behind it it holds (#165). */
-export interface EpicPause {
-  by: number;
-  status: 'failed' | 'stopped';
-  at: string;
+/**
+ * What holds a branch of an epic run back until Chris answers it. `by`'s run failed or was
+ * stopped (#165); or `by`'s PR `pr` merged into `base`, not the default branch, so GitHub never
+ * closed `by` and the runs behind it would start from a default that hasn't got the work (#199).
+ */
+export type EpicPause =
+  | { by: number; status: 'failed' | 'stopped'; at: string }
+  | { by: number; status: 'merged'; at: string; pr: number; base: string; defaultRef: string };
+
+export type MergedPause = Extract<EpicPause, { status: 'merged' }>;
+
+/** "#15 merged into feature/glow-up, not master": why a merged sub-issue still holds its branch. */
+export const mergedText = (p: Pick<MergedPause, 'pr' | 'base' | 'defaultRef'>): string =>
+  `#${p.pr} merged into ${p.base}, not ${p.defaultRef}`;
+
+/** What Signal says on the issue when Chris closes it from the stall. */
+export const closeMergedComment = (p: Pick<MergedPause, 'pr' | 'base' | 'defaultRef'>): string =>
+  `Closed from Signal's epic run. Its work merged in #${p.pr} into \`${p.base}\`, not ` +
+  `\`${p.defaultRef}\`, so GitHub didn't close it. The work isn't on \`${p.defaultRef}\` until ` +
+  `\`${p.base}\` merges into it; the epic's next sub-issues start now, from \`${p.defaultRef}\`.`;
+
+/** A merged PR whose base isn't its repo's default branch: GitHub closed nothing for it (#199). */
+export const mergedOffDefault = (pr: Pick<PullRequest, 'state' | 'baseRef' | 'defaultRef'>) =>
+  pr.state === 'merged' && !!pr.defaultRef && pr.baseRef !== pr.defaultRef;
+
+/**
+ * The sub-issue of `subs` a PR did the work of (#199), or null. GitHub ties a PR to the issue it
+ * closes only on the default branch, so off it the epic run's own tie comes first: the run whose
+ * `--worktree w` made the PR's branch, `worktree-w`. Then what GitHub says it closes, an
+ * `issue-<n>` branch, and last a title that ends in `(#n)`, as `scripts/issue.sh land` titles them.
+ */
+export function pullSubIssue(
+  pr: Pick<PullRequest, 'projectId' | 'headRef' | 'title' | 'closes'>,
+  runs: Iterable<Run>,
+  subs: ReadonlySet<number>,
+): number | null {
+  for (const run of runs) {
+    if (run.projectId !== pr.projectId || run.issueN === null || !subs.has(run.issueN)) continue;
+    const at = run.args.indexOf('--worktree');
+    const w = at >= 0 ? run.args[at + 1] : undefined;
+    if (w && (pr.headRef === `worktree-${w}` || pr.headRef === w)) return run.issueN;
+  }
+  const closes = pr.closes.find((n) => subs.has(n));
+  if (closes !== undefined) return closes;
+  const branch = branchIssue(pr.headRef);
+  if (branch !== null && subs.has(branch)) return branch;
+  const titled = /\(#(\d+)\)\s*$/.exec(pr.title);
+  return titled && subs.has(Number(titled[1])) ? Number(titled[1]) : null;
 }
 
 /** The run's hold on an epic's graph, or null when it isn't blocked. */

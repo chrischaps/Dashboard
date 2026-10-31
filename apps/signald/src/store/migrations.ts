@@ -286,6 +286,13 @@ export const MIGRATIONS: readonly string[] = [
   /* 12 */ `
   ALTER TABLE issue ADD COLUMN sub_issue_links TEXT;
   `,
+
+  // Migration 13 (#199): the repo's default branch as the poll that read a PR saw it, so a merge
+  // into any other base (which GitHub never closes an issue for) can be told apart. NULL for PRs
+  // stored before it, until the next poll reads them again.
+  /* 13 */ `
+  ALTER TABLE pull_request ADD COLUMN default_ref TEXT;
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

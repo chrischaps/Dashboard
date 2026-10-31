@@ -10,6 +10,7 @@ import {
   type EpicEdge,
   type EpicGraph,
   type EpicHold,
+  type EpicPause,
   type EpicRunAnswer,
   type EpicRunBody,
   type Issue,
@@ -34,9 +35,12 @@ import {
   epicGraph,
   epicHold,
   epicOf,
+  isRunLive,
   issueKey,
   joinedAt,
+  mergedOffDefault,
   pausedOf,
+  pullSubIssue,
   pausingOf,
   queueOf,
   queuedPlace,
@@ -65,7 +69,8 @@ import type { Runs } from './runs.js';
  *
  * Everything is an argument array; nothing goes through a local shell. A refusal (exit 1,
  * "Workspace not trusted…") is reported exactly as claude said it, and nothing tries to get
- * round it.
+ * round it. The one exception is a background service that couldn't be reached for a moment,
+ * which is asked twice more before the run fails (#201).
  */
 
 // --- What claude prints (none of it is a documented contract, so it's read here only) -------
@@ -107,6 +112,42 @@ export function findAgent(
         cwd: typeof r.cwd === 'string' ? r.cwd : null,
         pid: typeof r.pid === 'number' ? r.pid : null,
       };
+  }
+  return null;
+}
+
+/**
+ * A refusal that means claude's background service didn't answer for a moment, not that it said
+ * no (#201): `Couldn't reach the background service (couldn't write dispatch file)`. FlintKart's
+ * #9 and #12 both hit it within a second on 2026-10-30, and the service was fine moments later.
+ */
+export const serviceUnreachable = (refusal: string): boolean =>
+  /couldn['’]t reach the background service/i.test(refusal);
+
+/** The waits before each retry of such a refusal: three tries in all, over about ten seconds. */
+export const BG_RETRY_MS: readonly number[] = [2_000, 8_000];
+
+/**
+ * A session named `name` that `claude agents --json --all` says started at or after `since`
+ * (epoch ms, less a second for the clocks): one a refused try started anyway. A retry would
+ * make it twice, so the launch takes this one instead.
+ */
+export function findStarted(
+  stdout: string,
+  name: string,
+  since: number,
+): { shortId: string } | null {
+  let rows: unknown;
+  try {
+    rows = JSON.parse(stdout);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(rows)) return null;
+  for (const r of rows as Record<string, unknown>[]) {
+    if (!r || typeof r !== 'object' || r.name !== name) continue;
+    if (typeof r.id !== 'string' || !/^[0-9a-f]{8}$/.test(r.id)) continue;
+    if (typeof r.startedAt === 'number' && r.startedAt >= since - 1_000) return { shortId: r.id };
   }
   return null;
 }
@@ -531,10 +572,16 @@ export interface Launcher {
   /**
    * Re-reads every blocked run against its epic's graph, the issues in `closed` counted closed
    * (a `pr.merged`'s, ahead of the issue's own update). A run with no open blocker left joins the
-   * queue, where `drain` starts it; one whose own sub-issue closed ends `stopped`. Synchronous,
-   * as `drain` and `cancel` are, so a release, a drain and a cancel can't interleave.
+   * queue, where `drain` starts it; one whose own sub-issue closed ends `stopped`. A sub-issue
+   * whose PR merged off the default branch is still open, and pauses the runs behind it (#199,
+   * `paused`). Synchronous, as `drain` and `cancel` are, so a release, a drain and a cancel
+   * can't interleave.
    */
-  release(closed?: readonly { projectId: string; n: number }[]): { released: Run[]; ended: Run[] };
+  release(closed?: readonly { projectId: string; n: number }[]): {
+    released: Run[];
+    ended: Run[];
+    paused: Run[];
+  };
   /**
    * A sub-issue's run failed or was stopped: the blocked runs behind it are marked paused, each
    * adding it to the failures it already waits on (#202).
@@ -689,21 +736,57 @@ export function launcher(deps: LauncherDeps): Launcher {
     run: Run,
     host: string | null,
   ): Promise<LaunchOutcome> => {
-    let r: RunResult;
+    let bgOnce: () => Promise<RunResult>;
     let list: () => Promise<RunResult>;
     if (!host && p.worktree && epicOf(run) !== null) await fetchFirst(project);
     if (host) {
       const dir = laptopDir(project.path);
       if (!dir) return failed(run, p, `${project.path} isn't under the home folder`);
-      r = await spawn('ssh', sshArgs(host, dir, [...args]));
+      bgOnce = () => spawn('ssh', sshArgs(host, dir, [...args]));
       list = () => spawn('ssh', [host, 'claude agents --json --all']);
     } else {
-      r = await claude([...args], { cwd: p.cwd ?? project.path, handsOff: true });
+      bgOnce = () => claude([...args], { cwd: p.cwd ?? project.path, handsOff: true });
       list = () => claude(['agents', '--json', '--all'], { cwd: project.path });
     }
-    const bg = r.exitCode === 0 ? parseBackgrounded(r.stdout) : null;
-    if (!bg)
-      return failed(run, p, r.exitCode === 0 ? `no session id in: ${plain(r.stdout)}` : refusal(r));
+    // A service that couldn't be reached is asked again (#201); any other refusal fails at once.
+    // Between tries the run keeps its status, and so its slot, with a `retrying` note on it.
+    let r: RunResult;
+    let bg: { shortId: string } | null;
+    let tries = 0;
+    let refused = 0; // tries turned away before the session started (#201)
+    const firstAt = Date.now();
+    for (;;) {
+      const since = Date.now();
+      r = await bgOnce();
+      tries++;
+      bg = r.exitCode === 0 ? parseBackgrounded(r.stdout) : null;
+      const wait = BG_RETRY_MS[tries - 1];
+      if (bg || r.exitCode === 0 || wait === undefined || !serviceUnreachable(refusal(r))) break;
+      refused++;
+      runs.update(run.id, {
+        result: {
+          ...(run.result && typeof run.result === 'object' ? run.result : {}),
+          retrying: {
+            tries,
+            of: BG_RETRY_MS.length + 1,
+            error: refusal(r),
+            next: new Date(Date.now() + wait).toISOString(),
+          },
+        },
+      });
+      await sleep(wait);
+      const now = runs.get(run.id);
+      if (now && !isRunLive(now)) return { run: now, name: p.name, ok: false, error: refusal(r) };
+      // The refused try may have started a session after all: take it rather than make two.
+      const listed = await list().catch(() => null);
+      bg = listed && listed.exitCode === 0 ? findStarted(listed.stdout, p.name, since) : null;
+      if (bg) break;
+    }
+    if (!bg) {
+      const said = r.exitCode === 0 ? `no session id in: ${plain(r.stdout)}` : refusal(r);
+      const over = Math.round((Date.now() - firstAt) / 1000);
+      return failed(run, p, tries > 1 ? `${said} (tried ${tries} times over ${over} s)` : said);
+    }
     const worktree = p.worktree
       ? join(project.path, '.claude', 'worktrees', p.worktree)
       : (p.cwd ?? null);
@@ -715,6 +798,7 @@ export function launcher(deps: LauncherDeps): Launcher {
         shortId: bg.shortId,
         ...(worktree ? { worktree } : {}),
         ...(queuedAt ? { queuedAt } : {}),
+        ...(refused > 0 ? { refused } : {}),
         ...epicField(run),
       },
     });
@@ -1177,6 +1261,38 @@ export function launcher(deps: LauncherDeps): Launcher {
       const graphs = new Map<string, EpicGraph | null>();
       const released: Run[] = [];
       const ended: Run[] = [];
+      const paused: Run[] = [];
+      // #199: PRs merged into a branch that isn't the default. GitHub closed nothing for them, so
+      // their sub-issues stay open, and what's behind them would start from a default that hasn't
+      // got the work. Each holds its branch of the graph, as a failure does, until it's closed.
+      const offDefault = Object.values(state.pulls).filter(mergedOffDefault);
+      const allRuns = Object.values(state.runs);
+      // Every such merge behind a run is kept, beside its failures (#202). One already recorded
+      // as merged is left as it is; a failure of the same sub-issue gives way to its merge, since
+      // the merge is the later word on it.
+      const mergedPauses = (run: Run, hold: EpicHold, graph: EpicGraph): EpicPause[] => {
+        const open = new Set(graph.nodes.filter((n) => n.state !== 'done').map((n) => n.n));
+        const known = new Set(
+          (hold.paused ?? []).filter((p) => p.status === 'merged').map((p) => p.by),
+        );
+        const found: EpicPause[] = [];
+        for (const pr of offDefault) {
+          if (pr.projectId !== run.projectId) continue;
+          const by = pullSubIssue(pr, allRuns, open);
+          if (by === null || by === run.issueN || known.has(by)) continue;
+          if (!hold.closeOut && !behind(graph.edges, by).has(run.issueN!)) continue;
+          known.add(by);
+          found.push({
+            by,
+            status: 'merged',
+            at: new Date().toISOString(),
+            pr: pr.n,
+            base: pr.baseRef,
+            defaultRef: pr.defaultRef!,
+          });
+        }
+        return found;
+      };
       for (const run of occupancy().runs) {
         const hold = epicHold(run);
         if (!hold || !run.projectId) continue;
@@ -1210,12 +1326,18 @@ export function launcher(deps: LauncherDeps): Launcher {
           continue;
         }
         const now = splitBlockers(waitingOn);
-        if (sameBlockers(now, hold)) continue;
+        const merged = mergedPauses(run, hold, graph);
+        if (sameBlockers(now, hold) && merged.length === 0) continue;
         const next: EpicHold = { ...hold, ...now };
+        if (merged.length) {
+          const mergedBy = new Set(merged.map((p) => p.by));
+          next.paused = [...(hold.paused ?? []).filter((p) => !mergedBy.has(p.by)), ...merged];
+        }
         if (!now.elsewhere) delete next.elsewhere;
-        runs.update(run.id, { result: next });
+        const updated = runs.update(run.id, { result: next });
+        if (merged.length) paused.push(updated);
       }
-      return { released, ended };
+      return { released, ended, paused };
     },
 
     pauseBehind(ended) {

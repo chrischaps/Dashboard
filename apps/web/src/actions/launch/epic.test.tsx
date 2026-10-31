@@ -246,6 +246,7 @@ describe('after Start (#166)', () => {
       waitingOn: [`#${A}`],
       closeOut: false,
       paused: [],
+      merged: [],
     });
     expect(
       at(run({ issueN: EPIC, result: { ...hold, blockedBy: [A, B, C], closeOut: true } })),
