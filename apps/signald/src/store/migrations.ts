@@ -287,10 +287,17 @@ export const MIGRATIONS: readonly string[] = [
   ALTER TABLE issue ADD COLUMN sub_issue_links TEXT;
   `,
 
-  // Migration 13 (#200, an epic run's base): the repo's default branch as GitHub names it, so
-  // Run this epic… can say where the work lands and a PR on another base can be flagged. NULL
-  // until the GitHub collector reads the repo.
+  // Migration 13 (#199): the repo's default branch as the poll that read a PR saw it, so a merge
+  // into any other base (which GitHub never closes an issue for) can be told apart. NULL for PRs
+  // stored before it, until the next poll reads them again.
   /* 13 */ `
+  ALTER TABLE pull_request ADD COLUMN default_ref TEXT;
+  `,
+
+  // Migration 14 (#200, an epic run's base): the repo's default branch on the project too, so
+  // Run this epic… can say where the work lands before any PR exists, and a PR on another base
+  // can be flagged before it merges. NULL until the GitHub collector reads the repo.
+  /* 14 */ `
   ALTER TABLE project ADD COLUMN default_branch TEXT;
   `,
 ];

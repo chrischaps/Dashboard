@@ -630,6 +630,19 @@ function SentRow({ outcome, stage }: { outcome: LaunchOutcome; stage: Stage }) {
   );
 }
 
+/**
+ * "#9 and #12 didn’t finish", "#6 merged into feature/glow-up", or both: every sub-issue that
+ * holds a blocked launch (#199, #202).
+ */
+function pausedText(stage: Extract<Stage, { stage: 'blocked' }>): string {
+  const merged = new Set(stage.merged.map((m) => m.n));
+  const failed = stage.paused.filter((n) => !merged.has(n)).map((n) => `#${n}`);
+  return [
+    ...(failed.length ? [`${failed.join(' and ')} didn’t finish`] : []),
+    ...stage.merged.map((m) => `#${m.n} merged into ${m.into}`),
+  ].join(', ');
+}
+
 function stageText(stage: Stage) {
   switch (stage.stage) {
     case 'refused':
@@ -637,8 +650,8 @@ function stageText(stage: Stage) {
     case 'queued':
       return `⧗ ${queuedText(stage.position, stage.of)}`;
     case 'blocked':
-      return stage.paused !== null
-        ? `◌ paused · #${stage.paused} didn’t finish`
+      return stage.paused.length > 0
+        ? `◌ paused · ${pausedText(stage)}`
         : stage.closeOut
           ? `◌ blocked · runs when all ${stage.waitingOn.length} close`
           : `◌ blocked · waits on ${stage.waitingOn.join(', ')}`;

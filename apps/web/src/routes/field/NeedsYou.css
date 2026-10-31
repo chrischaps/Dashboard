@@ -139,3 +139,11 @@
   color: var(--muted);
   font-size: var(--fs-small);
 }
+/* #199: work that merged, onto the wrong line. Not a failure, so amber rather than red. */
+.needs-pulls[data-kind='stall'] li[data-reason='merged'] .needs-n {
+  color: var(--attention-ink);
+}
+.needs-stall-act {
+  margin: -6px 0 6px;
+  padding-left: calc(4px + 4ch + 10px);
+}

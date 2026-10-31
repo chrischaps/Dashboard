@@ -482,7 +482,8 @@ export class Store {
           `INSERT OR REPLACE INTO pull_request (project_id, n, title, url, state, is_draft,
              head_ref, head_sha, base_ref, mergeable, merge_state, checks, additions, deletions,
              changed_files, comments, closes, issue_n, presentation, created_at, updated_at,
-             merged_at, review) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             merged_at, review, default_ref)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         ).run(
           p.projectId,
           p.n,
@@ -507,6 +508,7 @@ export class Store {
           p.updatedAt,
           p.mergedAt,
           p.review ? json(p.review) : null,
+          p.defaultRef ?? null,
         );
         return;
       }
@@ -667,6 +669,7 @@ const toPullRequest = (r: Row): PullRequest => ({
   mergedAt: strOrNull(r.merged_at),
   // Only when there is one, like the collector's, so the two never disagree.
   ...(r.review ? { review: JSON.parse(str(r.review)) as PullReview } : {}),
+  ...(r.default_ref ? { defaultRef: str(r.default_ref) } : {}),
 });
 
 const toSession = (r: Row): Session => ({

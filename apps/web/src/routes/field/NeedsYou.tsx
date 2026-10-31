@@ -7,7 +7,8 @@ import { needsYou, waited, type Decision } from './needs';
 import { useNavigate } from 'react-router';
 import { prFocusPath } from '../project/pr/open';
 import { projectPath } from '../project/route';
-import { heldText, stalls, type Stall } from './epicRuns';
+import { heldText, stallHint, stallText, stalls, type Stall } from './epicRuns';
+import { CloseMerged } from '../../actions/launch/CloseMerged';
 import { checksLabel, reviewQueue, sizeLabel, type ReviewPull } from './pulls';
 import { FreshnessTag, useFreshness } from '../../ui/Freshness';
 import './NeedsYou.css';
@@ -117,11 +118,11 @@ export function NeedsYou() {
 }
 
 /**
- * Epic runs a failure has paused (#167): the sub-issue that failed or was stopped, and the runs
- * behind it that wait on it. Each opens the epic's Issue focus, where the whole run stands.
+ * Epic runs a failure has paused (#167): the sub-issues that failed or were stopped, and the runs
+ * behind them that wait on them. One row per epic run, naming every failure in it (#202). Each
+ * opens the epic's Issue focus, where the whole run stands.
  */
 function StallList({ stalls }: { stalls: Stall[] }) {
-  const navigate = useNavigate();
   if (stalls.length === 0) return null;
   return (
     <section className="needs-pulls" data-kind="stall" aria-label="stalled epic runs">
@@ -130,27 +131,56 @@ function StallList({ stalls }: { stalls: Stall[] }) {
       </h3>
       <ol className="needs-list">
         {stalls.map((s) => (
-          <li key={s.key}>
-            <button
-              type="button"
-              className="needs-row"
-              onClick={() => void navigate(projectPath(s.projectId, 'issues', { issue: s.epic.n }))}
-              aria-label={`${s.projectName} #${s.by.n} ${s.by.status}: it ${heldText(s.held)} in epic #${s.epic.n}`}
-              title={`Epic #${s.epic.n}${s.epic.title ? ` ${s.epic.title}` : ''}: relaunch #${s.by.n}, merge a fix by hand, or cancel the run`}
-            >
-              <span className="needs-n">#{s.by.n}</span>
-              <span className="needs-row-title">{s.by.title ?? `#${s.by.n}`}</span>
-              <span className="needs-age">
-                {s.by.status} · {waited(s.days)}
-              </span>
-              <span className="needs-held">
-                {heldText(s.held)} · epic #{s.epic.n}
-              </span>
-            </button>
-          </li>
+          <StallRow key={s.key} stall={s} />
         ))}
       </ol>
     </section>
+  );
+}
+
+/**
+ * One stalled epic run. With one sub-issue holding it, the row is that sub-issue, as it always
+ * was. With several, it names them all and takes the epic's title, so answering the first can't
+ * leave a second one unseen (#202). Each merge off the default branch gets its Close #n (#199).
+ */
+function StallRow({ stall: s }: { stall: Stall }) {
+  const navigate = useNavigate();
+  const [one] = s.by;
+  const several = s.by.length > 1;
+  const epic = `epic #${s.epic.n}`;
+  const statuses = [
+    ...new Set(s.by.map((c) => (c.status === 'merged' ? 'merged off default' : c.status))),
+  ].join(' · ');
+  const allMerged = s.merged.length === s.by.length;
+  return (
+    <li data-reason={allMerged ? 'merged' : several ? 'several' : one!.status}>
+      <button
+        type="button"
+        className="needs-row"
+        data-several={several || undefined}
+        onClick={() => void navigate(projectPath(s.projectId, 'issues', { issue: s.epic.n }))}
+        aria-label={`${s.projectName} ${several ? '' : `#${one!.n} `}${stallText(s)}: ${several ? 'they' : 'it'} ${heldText(s.held)} in ${epic}`}
+        title={stallHint(s)}
+      >
+        <span className="needs-n">{s.by.map((c) => `#${c.n}`).join(' ')}</span>
+        <span className="needs-row-title">
+          {several ? (s.epic.title ?? epic) : (one!.title ?? `#${one!.n}`)}
+        </span>
+        <span className="needs-age">
+          {statuses} · {waited(s.days)}
+        </span>
+        <span className="needs-held">
+          {several
+            ? `${stallText(s)} · ${heldText(s.held)}`
+            : `${s.merged.length ? `${stallText(s)}: ` : ''}${heldText(s.held)} · ${epic}`}
+        </span>
+      </button>
+      {s.merged.map((m) => (
+        <div key={m.by} className="needs-stall-act">
+          <CloseMerged projectId={s.projectId} n={m.by} merged={m} />
+        </div>
+      ))}
+    </li>
   );
 }
 

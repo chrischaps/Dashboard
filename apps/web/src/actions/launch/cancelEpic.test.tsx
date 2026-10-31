@@ -57,7 +57,7 @@ const paused = (blockedBy: number[], closeOut = false): EpicHold => ({
   cwd: null,
   worktree: null,
   closeOut,
-  paused: { by: A, status: 'failed', at: '2026-10-30T11:05:00Z' },
+  paused: [{ by: A, status: 'failed', at: '2026-10-30T11:05:00Z' }],
 });
 
 function stalled(): Snapshot {

@@ -175,6 +175,11 @@ export interface PullRequest {
   /** The head commit; what a merge must be pinned to. */
   headSha: string;
   baseRef: string;
+  /**
+   * The repo's default branch, as the poll that read this PR saw it (#199). A merge into any
+   * other base never closes its issue on GitHub. Absent from PRs stored before #199.
+   */
+  defaultRef?: string;
   mergeable: Mergeable;
   /** `mergeStateStatus` lower-cased: clean, blocked, behind, dirty, draft, has_hooks, unstable, unknown. */
   mergeState: string;

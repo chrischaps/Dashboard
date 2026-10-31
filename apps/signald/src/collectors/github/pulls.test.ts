@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { emptySnapshot, pullKey, reduce, type Snapshot } from '@signal/shared';
+import { emptySnapshot, mergedOffDefault, pullKey, reduce, type Snapshot } from '@signal/shared';
 import { Store } from '../../store/store.js';
 import { diffPulls, startOfDay } from '../github.js';
 import { REPO_QUERY, toPullRequest, type PullNode, type RepoData } from './query.js';
@@ -273,5 +273,33 @@ describe('diffPulls', () => {
     expect(client().pulls['a/b#102']!.review).toEqual(want);
     // Polled again unchanged, it publishes nothing.
     expect(poll(repo([pull(102, { reviews: { nodes: [review] } })]))).toEqual([]);
+  });
+
+  it("stores the repo's default branch on each PR, so a merge off it can be told (#199)", () => {
+    const { poll, store, client } = harness();
+    const withDefault = (r: RepoData): RepoData => ({
+      ...r,
+      defaultBranchRef: { name: 'master', target: null },
+    });
+    // FlintKart #15: from a Signal worktree into feature/glow-up; GitHub links it to no issue.
+    const off = pull(115, {
+      headRefName: 'worktree-signal-6-300e',
+      baseRefName: 'feature/glow-up',
+      mergedAt: at(3),
+    });
+    expect(poll(withDefault(repo([], [off])))).toEqual(['pr.merged 115']);
+    const stored = store.snapshot().pulls['a/b#115']!;
+    // GitHub closes nothing for it; its issue comes from Signal's own branch name (#200).
+    expect(stored).toMatchObject({
+      baseRef: 'feature/glow-up',
+      defaultRef: 'master',
+      closes: [],
+      issueN: 6,
+    });
+    expect(mergedOffDefault(stored)).toBe(true);
+    expect(client().pulls['a/b#115']).toEqual(stored);
+    // Polled again unchanged, it publishes nothing.
+    expect(poll(withDefault(repo([], [off])))).toEqual([]);
+    expect(REPO_QUERY).toMatch(/defaultBranchRef \{\s+name/);
   });
 });
