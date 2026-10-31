@@ -5,6 +5,7 @@ import {
   isRunLive,
   type Run,
   type Skill,
+  type SkillInputValue,
   type SkillRunRequest,
   type SkillRunStarted,
 } from '@signal/shared';
@@ -47,6 +48,9 @@ interface SkillRunStore {
   close(): void;
   start(request: SkillRunRequest): Promise<void>;
   markSeen(runId: string): void;
+  /** The inputs typed for each skill, kept while the page is open (#195). */
+  drafts: Record<string, Record<string, SkillInputValue>>;
+  keepDraft(skillId: string, values: Record<string, SkillInputValue>): void;
 }
 
 export const useSkillRunStore = create<SkillRunStore>()((set, get) => ({
@@ -54,6 +58,8 @@ export const useSkillRunStore = create<SkillRunStore>()((set, get) => ({
   error: null,
   busy: false,
   seen: loadSeen(),
+  drafts: {},
+  keepDraft: (skillId, values) => set((s) => ({ drafts: { ...s.drafts, [skillId]: values } })),
   show: (open) => {
     const runId =
       open.runId ?? resumeRun(useSignal.getState().state.runs, open.skillId, get().seen)?.id;

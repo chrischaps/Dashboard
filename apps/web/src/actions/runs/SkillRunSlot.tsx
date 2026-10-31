@@ -11,6 +11,7 @@ import {
   type Skill,
   type SkillInput,
   type SkillInputValue,
+  type SkillRunDenied,
 } from '@signal/shared';
 import { ImagesField, TextField } from './InputFields';
 import { useSignal } from '../../store/signal';
@@ -104,13 +105,20 @@ function RunTray() {
 }
 
 function SkillRunDialog({ skill }: { skill: Skill | null }) {
-  const { open, error, busy, close, start } = useSkillRunStore();
+  const { open, error, busy, close, start, keepDraft } = useSkillRunStore();
   const allRuns = useSignal((s) => s.state.runs);
   const runs = open ? runsOf(allRuns, open.skillId) : [];
   const run = open?.runId ? (runs.find((r) => r.id === open.runId) ?? null) : null;
   // A hidden input is a panel's to send (#108), never asked for here.
   const inputs = (skill?.dashboard?.inputs ?? []).filter((i) => !i.hidden);
-  const [values, setValues] = useState<Values>(() => defaults(inputs));
+  // What you typed outlives the dialog (#195): a failed run says it's kept, so it is.
+  const [values, setValues] = useState<Values>(
+    () => (open && useSkillRunStore.getState().drafts[open.skillId]) || defaults(inputs),
+  );
+  const skillId = open?.skillId;
+  useEffect(() => {
+    if (skillId) keepDraft(skillId, values);
+  }, [skillId, values, keepDraft]);
   const [model, setModel] = useState('');
   // Images still uploading, by input (#104): the run waits for them.
   const [uploading, setUploading] = useState<Record<string, boolean>>({});
@@ -158,6 +166,7 @@ function SkillRunDialog({ skill }: { skill: Skill | null }) {
 
   const title = skill ? skillLabel(skill) : (open?.skillId ?? 'Skill');
   const showForm = !run && inputs.length > 0;
+  const againLabel = inputs.length > 0 ? 'change inputs…' : 'run again';
 
   return (
     <div
@@ -218,7 +227,7 @@ function SkillRunDialog({ skill }: { skill: Skill | null }) {
         {error && <p className="act-problem run-error">Not started: {error}</p>}
         {!run && !showForm && !error && <p className="run-status label">starting…</p>}
 
-        {run && <RunView run={run} skill={skill} />}
+        {run && <RunView run={run} skill={skill} again={againLabel} />}
 
         {skill && run && !isRunLive(run) && (
           <div className="run-again">
@@ -228,7 +237,7 @@ function SkillRunDialog({ skill }: { skill: Skill | null }) {
               onClick={() => (inputs.length > 0 ? show(null) : go())}
               disabled={busy}
             >
-              {inputs.length > 0 ? 'change inputs…' : 'run again'}
+              {againLabel}
             </Button>
           </div>
         )}
@@ -257,7 +266,7 @@ function SkillRunDialog({ skill }: { skill: Skill | null }) {
 }
 
 /** One run: live, done (the skill's panel), or failed (invalid with why, or the error). */
-function RunView({ run, skill }: { run: Run; skill: Skill | null }) {
+function RunView({ run, skill, again }: { run: Run; skill: Skill | null; again: string }) {
   const live = isRunLive(run);
   const markSeen = useSkillRunStore((s) => s.markSeen);
   // Shown finished is read: it won't wait in the tray or reopen on the next click (#98).
@@ -298,24 +307,33 @@ function RunView({ run, skill }: { run: Run; skill: Skill | null }) {
   return (
     <div className="run-view">
       {head}
-      <RunFailure run={run} skill={skill} />
+      <RunFailure run={run} skill={skill} again={again} />
     </div>
   );
 }
 
 /**
  * Why a run failed: the tool calls claude denied (#90), the schema problems with what came
- * back, or the error alone.
+ * back, or the error alone. `again` names the button beside it that tries again, so a denial
+ * can say which one to press (#195).
  */
-export function RunFailure({ run, skill }: { run: Run; skill: Skill | null }) {
+export function RunFailure({
+  run,
+  skill,
+  again,
+}: {
+  run: Run;
+  skill: Skill | null;
+  again?: string;
+}) {
   const invalid = isSkillRunInvalid(run.result) ? run.result : null;
   const denied = isSkillRunDenied(run.result) ? run.result : null;
+  if (denied) return <RunDenied denied={denied} skill={skill} again={again} />;
   return (
     <>
       <div className="run-invalid" role="alert">
         <p className="run-invalid-title">
-          {denied ? 'Tools denied' : invalid ? 'Invalid result' : 'Failed'} ·{' '}
-          <span>{runError(run)}</span>
+          {invalid ? 'Invalid result' : 'Failed'} · <span>{runError(run)}</span>
         </p>
         {invalid && (
           <ul className="run-problems">
@@ -327,19 +345,71 @@ export function RunFailure({ run, skill }: { run: Run; skill: Skill | null }) {
             ))}
           </ul>
         )}
-        {denied && (
-          <ul className="run-problems run-denials">
-            {denied.denials.map((d, i) => (
-              <li key={i}>
-                <code>{d.tool}</code> <code className="run-denied-input">{d.input}</code>
-              </li>
-            ))}
-          </ul>
-        )}
-        {denied?.said && <p className="run-said">{denied.said}</p>}
       </div>
       {invalid && <JsonPanel run={run} skill={skill} result={invalid.value} />}
     </>
+  );
+}
+
+/**
+ * A run stopped because the agent tried something its skill doesn't allow (#195): said for the
+ * person who ran it (what was refused, that nothing they wrote is lost, what to do), with the
+ * `allowed-tools` detail folded away for the skill's author. Written here from the denials, not
+ * from the stored error, so runs from before #195 read the same way.
+ */
+function RunDenied({
+  denied,
+  skill,
+  again,
+}: {
+  denied: SkillRunDenied;
+  skill: Skill | null;
+  again?: string;
+}) {
+  const one = denied.denials.length === 1;
+  const name = skill ? skillCommand(skill) : 'the skill';
+  const wrote = (skill?.dashboard?.inputs ?? []).length > 0;
+  return (
+    <div className="run-invalid run-denied" role="alert">
+      <p className="run-invalid-title">
+        Stopped · <span>the agent tried to do something this skill isn’t allowed to</span>
+      </p>
+      <p className="run-denied-lead">{one ? 'What it tried:' : 'What it tried, in order:'}</p>
+      <ul className="run-problems run-denials">
+        {denied.denials.map((d, i) => (
+          <li key={i}>
+            <code>{d.tool}</code> <code className="run-denied-input">{d.input}</code>
+          </li>
+        ))}
+      </ul>
+      {denied.said && (
+        <p className="run-said">
+          <span className="run-said-who">It said: </span>
+          {denied.said}
+        </p>
+      )}
+      <p className="run-denied-next">
+        {wrote && 'Nothing you wrote is lost. '}
+        {again ? (
+          <>
+            Press <b>{again}</b> to run it again
+          </>
+        ) : (
+          'Run it again'
+        )}
+        : the agent may find a way it’s allowed to take. If it stops here again, the skill needs a
+        fix, not you: report {name}, with the {one ? 'command' : 'commands'} above.
+      </p>
+      <details className="run-denied-author">
+        <summary>for the skill’s author</summary>
+        <p>
+          A skill run has nobody to approve a permission prompt, so{' '}
+          {one ? 'this call was' : 'these calls were'} denied. To let {name} make{' '}
+          {one ? 'it' : 'them'}, add {one ? 'the tool' : 'the tools'} to <code>allowed-tools</code>{' '}
+          in <code>{skill?.path ?? 'its SKILL.md'}</code>.
+        </p>
+      </details>
+    </div>
   );
 }
 

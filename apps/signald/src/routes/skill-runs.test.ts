@@ -412,7 +412,9 @@ describe('POST /api/skills/run', () => {
     expect(end.status).toBe('failed');
     expect(isSkillRunDenied(end.result)).toBe(true);
     const denied = end.result as SkillRunDenied;
-    expect(denied.error).toMatch(/^claude denied 2 tool calls: .*allowed-tools must grant them$/);
+    expect(denied.error).toBe(
+      "the agent tried 2 things this skill isn't allowed to do, so the run stopped",
+    );
     expect(denied.denials).toEqual([
       {
         tool: 'Bash',
@@ -430,7 +432,7 @@ describe('POST /api/skills/run', () => {
     const { run } = (await (await post({ skillId: haiku.id })).json()) as { run: Run };
     const end = await ended(run.id);
     expect(end).toMatchObject({ status: 'failed', result: { said } });
-    expect((end.result as SkillRunDenied).error).toMatch(/^claude denied 2 tool calls/);
+    expect((end.result as SkillRunDenied).error).toMatch(/^the agent tried 2 things/);
   });
 
   it('passes a run whose denials list is empty', async () => {
