@@ -5,7 +5,7 @@
 //   node skills/request-work/eval/run.mjs [--only id,id] [--model sonnet] [--out dir] [--cwd repo]
 //                                         [--cases file]
 //
-// Each case is `claude -p "/request-work request=… images=[…]" --output-format json
+// Each case is `claude -p "/eval-request-work request=… images=[…]" --output-format json
 // --json-schema <schema>` in the target repo (default: the repo this folder is in), with this
 // copy of the skill (not ~/.claude/skills') loaded through --add-dir, and its images copied in
 // as uploads, named by sha256 as signald names them. No --allowedTools: the skill's own
@@ -46,12 +46,22 @@ const forClaude = { ...schema };
 delete forClaude.$schema;
 delete forClaude.$id;
 
-// This copy of the skill, where claude finds skills: <dir>/.claude/skills/<name>.
+// This copy of the skill, where claude finds skills: <dir>/.claude/skills/<name>. Under its own
+// name (#194): an installed ~/.claude/skills/request-work wins over an --add-dir copy of the
+// same name, so `/request-work` would test the installed skill, not this one. The folder still
+// ends in `request-work`, so allowed-tools' `*request-work/scripts/…` patterns match it.
+const skillName = 'eval-request-work';
 const work = mkdtempSync(join(tmpdir(), 'request-work-skill-'));
-cpSync(skillDir, join(work, '.claude', 'skills', 'request-work'), {
+const copy = join(work, '.claude', 'skills', skillName);
+cpSync(skillDir, copy, {
   recursive: true,
   filter: (src) => !resolve(src).startsWith(join(skillDir, 'eval')),
 });
+const skillMd = join(copy, 'SKILL.md');
+writeFileSync(
+  skillMd,
+  readFileSync(skillMd, 'utf8').replace(/^name: request-work$/m, `name: ${skillName}`),
+);
 const uploads = join(work, 'uploads');
 mkdirSync(uploads);
 
@@ -88,7 +98,7 @@ function prompt(c) {
   if (c.note) parts.push(`note=${textInput(c.note)}`);
   if (c.previous)
     parts.push(`previous=${textUpload(readFileSync(join(casesDir, c.previous), 'utf8'))}`);
-  return `/request-work ${parts.join(' ')}`;
+  return `/${skillName} ${parts.join(' ')}`;
 }
 
 function run(c) {
@@ -145,11 +155,14 @@ function expectations(p, e) {
     );
   if (e.minDependencies !== undefined)
     check(`at least ${e.minDependencies} dependency, got ${deps}`, deps >= e.minDependencies);
-  if (e.duplicateOf)
+  // One `#n`, or a list when either will do (a PR and the issue it closed, #194).
+  if (e.duplicateOf) {
+    const any = [e.duplicateOf].flat();
     check(
-      `a ticket marked duplicateOf ${e.duplicateOf}, got ${t.map((x) => x.duplicateOf).join(', ')}`,
-      t.some((x) => x.duplicateOf === e.duplicateOf),
+      `a ticket marked duplicateOf ${any.join(' or ')}, got ${t.map((x) => x.duplicateOf).join(', ')}`,
+      t.some((x) => any.includes(x.duplicateOf)),
     );
+  }
   if (e.imagesUsed)
     check(
       'the request carries its image and a ticket uses it',
