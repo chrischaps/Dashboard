@@ -52,6 +52,11 @@ export interface PrActionRequest {
   headSha?: string;
   /** merge: an approval note, posted as a PR comment before the merge. comment: the comment. */
   body?: string;
+  /**
+   * merge (#204): how this one PR merges, over the project's policy. PR focus sends it when
+   * Chris picks another method, or when the PR carries a git subtree sync (`mergeHint`).
+   */
+  method?: MergeMethod;
   /** close: a comment saying why, posted with it. */
   comment?: string;
   /** review: what the line comments add up to, after "Changes requested:". */
@@ -120,12 +125,92 @@ export const prActionPath = (projectId: string, n: number, verb: PrVerb): string
 export const isCommitSha = (s: unknown): s is string =>
   typeof s === 'string' && /^[0-9a-f]{40}$/.test(s);
 
+export const isMergeMethod = (v: unknown): v is MergeMethod =>
+  typeof v === 'string' && (MERGE_METHODS as readonly string[]).includes(v);
+
 /** Button and confirmation words for a method. */
 export const METHOD_LABEL: Record<MergeMethod, string> = {
   squash: 'Squash & merge',
   merge: 'Merge commit',
   rebase: 'Rebase & merge',
 };
+
+// --- How this one should merge (#204) -----------------------------------------------------
+
+/**
+ * Why a PR should land with a merge commit whatever the project's policy says.
+ *
+ *   subtree  a commit on it carries `git-subtree-dir:`, as `git subtree add/pull` writes. The
+ *            next `git subtree pull` finds its base by that marker and the split commit beside
+ *            it; squashed, the newest marker sits on a commit of the whole repo, and the pull
+ *            reverts the project's own changes under the subtree (FlintKart #18).
+ *   body     the PR's description asks for one ("Use a merge commit, not a squash").
+ */
+export interface MergeHint {
+  method: 'merge';
+  source: 'subtree' | 'body';
+  /** The subtree directories its commits name, for `subtree`. */
+  dirs: string[];
+  /** One line for PR focus: why a merge commit, and what a squash would break. */
+  why: string;
+}
+
+/** The directories named by `git-subtree-dir:` lines in these commit messages, each once. */
+export function subtreeDirs(messages: readonly string[]): string[] {
+  const dirs = new Set<string>();
+  for (const m of messages)
+    for (const hit of m.matchAll(/^[ \t]*git-subtree-dir:[ \t]*(\S[^\r\n]*?)[ \t]*$/gim))
+      dirs.add(hit[1]!.replace(/\/+$/, ''));
+  return [...dirs];
+}
+
+/**
+ * Whether a PR's description asks to land as a merge commit: "use a merge commit", "needs a
+ * merge commit", "don't squash". "Don't use a merge commit" doesn't count.
+ */
+export function asksForMergeCommit(body: string): boolean {
+  // Code and HTML comments say what other things do, not what this PR wants.
+  const prose = body
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`[^`\n]*`/g, ' ');
+  if (/\b(?:do not|don'?t|never)\s+squash\b/i.test(prose)) return true;
+  const ask =
+    /\b(?:use|uses|using|needs?|wants?|requires?|with|as)\s+(?:a\s+)?(?:real\s+|true\s+|proper\s+)?merge[- ]commit\b/gi;
+  for (const hit of prose.matchAll(ask)) {
+    const before = prose.slice(Math.max(0, hit.index - 24), hit.index);
+    if (!/\b(?:not|never|no|don'?t|do not|without)\s*(?:\w+\s+)?$/i.test(before)) return true;
+  }
+  return false;
+}
+
+/** What says this PR should merge with a merge commit, the subtree first; null when nothing. */
+export function mergeHint(pr: { body: string; subtreeDirs: readonly string[] }): MergeHint | null {
+  if (pr.subtreeDirs.length > 0) {
+    const where = pr.subtreeDirs.map((d) => `${d}/`).join(', ');
+    return {
+      method: 'merge',
+      source: 'subtree',
+      dirs: [...pr.subtreeDirs],
+      why: `Carries a git subtree sync (${where}): squashing breaks the next subtree pull.`,
+    };
+  }
+  if (asksForMergeCommit(pr.body))
+    return {
+      method: 'merge',
+      source: 'body',
+      dirs: [],
+      why: 'Its description asks for a merge commit, not a squash.',
+    };
+  return null;
+}
+
+/**
+ * Whether merging this way goes against what the PR asks for, so the press that would merge
+ * asks once more first: a squash (or rebase) of a subtree sync.
+ */
+export const againstHint = (hint: MergeHint | null, method: MergeMethod): boolean =>
+  hint !== null && method !== hint.method;
 
 // --- Whether it can merge ------------------------------------------------------------------
 

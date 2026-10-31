@@ -1,10 +1,14 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import {
+  MERGE_METHODS,
   METHOD_LABEL,
+  againstHint,
   heldAfterMerge,
   mergeBlock,
   mergeFacts,
   type HeldClaim,
+  type MergeHint,
+  type MergeMethod,
   type PrActionRequest,
   type PrVerb,
   type PullDetail,
@@ -32,6 +36,10 @@ type Outcome = {
  * the seams still waiting (`PR_ACTIONS`). Approve & merge is off, with the reason under it, until
  * the PR can merge; it opens a confirmation that says exactly what will happen, and the merge is
  * pinned to `detail.headSha`, the commit whose diff is on screen.
+ *
+ * The confirmation picks how this one PR merges (#204): the project's method, unless the PR
+ * carries a git subtree sync or asks for a merge commit (`detail.mergeHint`), which picks a
+ * merge commit and says why. Merging a hinted PR another way takes a second press.
  */
 export function PrActions({
   projectId,
@@ -58,6 +66,10 @@ export function PrActions({
   // The head the confirmation opened on. PR focus follows pushes, so the diff can change under an
   // open confirmation; the merge stays pinned to this, and a newer head closes the step.
   const [pinned, setPinned] = useState<string | null>(null);
+  // How this merge goes, chosen when the confirmation opens, and whether a merge against the
+  // PR's hint has had its first press.
+  const [method, setMethod] = useState<MergeMethod | null>(null);
+  const [armed, setArmed] = useState(false);
   const box = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -68,6 +80,11 @@ export function PrActions({
   const open = (detail?.state ?? known?.state) === 'open';
   const draft = detail?.isDraft ?? known?.isDraft ?? false;
   const policy = detail?.policy;
+  const hint = detail?.mergeHint ?? null;
+  const preferred: MergeMethod | null = hint?.method ?? policy?.method ?? null;
+  const chosen = method ?? preferred;
+  // Squashing (or rebasing) a subtree sync: the press that would merge asks once more first.
+  const against = chosen !== null && againstHint(hint, chosen);
   // A merge Signal didn't do (GitHub, `land`) leaves the claim held just the same.
   const held = known ? heldAfterMerge(known, issues) : null;
 
@@ -117,16 +134,19 @@ export function PrActions({
               if (mergeOff) return;
               setOutcome(null);
               setPinned(detail.headSha);
+              setMethod(preferred);
+              setArmed(false);
               setStep(step === 'merge' && !moved ? null : 'merge');
             }}
           >
             <span>{busy === 'merge' ? 'merging…' : asksFirst('Approve & merge')}</span>
-            {detail && !block && policy && (
+            {detail && !block && preferred && (
               <span className="ifocus-soon prmerge-how">
-                {METHOD_LABEL[policy.method].toLowerCase()} · pinned to {detail.headSha.slice(0, 7)}
+                {METHOD_LABEL[preferred].toLowerCase()} · pinned to {detail.headSha.slice(0, 7)}
               </span>
             )}
           </Button>
+          {hint && <HintLine hint={hint} project={policy?.method ?? null} />}
           {block && (
             <p className="prmerge-why" role="note">
               <span className="prmerge-mark" aria-hidden="true">
@@ -175,9 +195,10 @@ export function PrActions({
         </Button>
       )}
 
-      {step === 'merge' && !moved && pinned && detail && policy && (
+      {step === 'merge' && !moved && pinned && detail && policy && chosen && (
         <div
           className="prconfirm"
+          data-tone={against ? 'attention' : undefined}
           role="alertdialog"
           aria-label={`Approve and merge #${pr}?`}
           ref={box}
@@ -188,7 +209,14 @@ export function PrActions({
           </p>
           <dl className="prconfirm-plan">
             <dt>method</dt>
-            <dd>{METHOD_LABEL[policy.method]}</dd>
+            <dd>
+              <MethodChoice
+                value={chosen}
+                project={policy.method}
+                hint={hint}
+                onChange={(m) => (setMethod(m), setArmed(false))}
+              />
+            </dd>
             <dt>into</dt>
             <dd className="prfocus-mono">{detail.baseRef}</dd>
             <dt>commit</dt>
@@ -224,13 +252,30 @@ export function PrActions({
               onChange={(e) => setNote(e.target.value)}
             />
           </label>
+          {against && hint && (
+            <p className="prconfirm-warn" role="note" data-armed={armed || undefined}>
+              <span className="prmerge-mark" aria-hidden="true">
+                ◆
+              </span>
+              <span>
+                {hint.why}{' '}
+                {armed
+                  ? `Press ${METHOD_LABEL[chosen].toLowerCase()} anyway to merge it like this.`
+                  : `${METHOD_LABEL[chosen]} asks once more before it merges.`}
+              </span>
+            </p>
+          )}
           <div className="prconfirm-do">
             <Button
               data-go
-              variant="primary"
-              onClick={() => void go('merge', { headSha: pinned, body: note })}
+              variant={against ? 'attention' : 'primary'}
+              onClick={() =>
+                against && !armed
+                  ? setArmed(true)
+                  : void go('merge', { headSha: pinned, body: note, method: chosen })
+              }
             >
-              {METHOD_LABEL[policy.method]}
+              {against && armed ? `${METHOD_LABEL[chosen]} anyway` : METHOD_LABEL[chosen]}
             </Button>
             <Button variant="ghost" onClick={() => setStep(null)}>
               cancel · esc
@@ -309,6 +354,81 @@ export function PrActions({
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+const DOES: Record<MergeMethod, string> = {
+  squash: 'squashes',
+  merge: 'merge-commits',
+  rebase: 'rebases',
+};
+
+/** Why this PR wants a merge commit, under Approve & merge: a subtree sync, or its own words. */
+function HintLine({ hint, project }: { hint: MergeHint; project: MergeMethod | null }) {
+  return (
+    <p className="prmerge-hint" role="note" data-source={hint.source}>
+      <span className="prmerge-hint-mark" aria-hidden="true">
+        ⑂
+      </span>
+      <span>
+        {hint.why}
+        {project && project !== hint.method && (
+          <span className="prmerge-hint-over">
+            {' '}
+            {METHOD_LABEL[hint.method]} for this one; the project {DOES[project]} the rest.
+          </span>
+        )}
+      </span>
+    </p>
+  );
+}
+
+/**
+ * The three ways to merge, as one radio group. The project's own method and the one the PR asks
+ * for are marked, so a choice away from either is plain to see.
+ */
+function MethodChoice({
+  value,
+  project,
+  hint,
+  onChange,
+}: {
+  value: MergeMethod;
+  project: MergeMethod;
+  hint: MergeHint | null;
+  onChange: (m: MergeMethod) => void;
+}) {
+  return (
+    <div className="prmethod" role="radiogroup" aria-label="merge method">
+      {MERGE_METHODS.map((m) => {
+        const tag =
+          hint?.method === m
+            ? hint.source === 'subtree'
+              ? 'subtree sync'
+              : 'asked for'
+            : m === project
+              ? 'project'
+              : null;
+        return (
+          <label
+            key={m}
+            className="prmethod-opt"
+            data-on={m === value}
+            data-hinted={hint?.method === m || undefined}
+          >
+            <input
+              type="radio"
+              name="merge-method"
+              value={m}
+              checked={m === value}
+              onChange={() => onChange(m)}
+            />
+            <span>{METHOD_LABEL[m]}</span>
+            {tag && <span className="prmethod-tag">{tag}</span>}
+          </label>
+        );
+      })}
     </div>
   );
 }

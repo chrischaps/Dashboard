@@ -584,6 +584,85 @@
   line-height: 1.9;
 }
 
+/*
+ * #204 · How this one merges. A PR carrying a git subtree sync gets a fork-glyph line under the
+ * button, in the signal colour (it's guidance, not a block), and its confirmation preselects a
+ * merge commit. Choosing against it turns the go button amber and asks for a second press.
+ */
+.prmerge-hint {
+  display: flex;
+  gap: 7px;
+  margin: 0 0 2px;
+  font-size: var(--fs-small);
+  line-height: 1.45;
+  color: var(--text-soft);
+}
+.prmerge-hint-mark {
+  color: var(--signal);
+  font-size: 13px;
+  line-height: 1.3;
+}
+.prmerge-hint-over {
+  color: var(--muted);
+}
+.prmethod {
+  display: grid;
+  border: 1px solid var(--edge-faint);
+}
+.prmethod-opt {
+  position: relative;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 5px 10px;
+  color: var(--text-soft);
+  cursor: pointer;
+  transition:
+    color var(--t-hover) var(--ease),
+    background var(--t-hover) var(--ease);
+}
+.prmethod-opt + .prmethod-opt {
+  border-top: 1px solid var(--edge-faint);
+}
+.prmethod-opt:hover {
+  color: var(--text);
+}
+.prmethod-opt[data-on='true'] {
+  color: var(--on-accent);
+  background: var(--signal);
+}
+.prconfirm[data-tone='attention'] .prmethod-opt[data-on='true'] {
+  background: var(--attention);
+}
+.prmethod-opt input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+.prmethod-opt:has(input:focus-visible) {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+.prmethod-tag {
+  margin-left: auto;
+  font-size: var(--fs-label);
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
+  opacity: 0.7;
+}
+.prconfirm-warn {
+  display: flex;
+  gap: 7px;
+  margin: 0;
+  font-size: var(--fs-small);
+  line-height: 1.45;
+  color: var(--attention-ink);
+}
+.prconfirm-warn[data-armed] {
+  padding: 6px 8px;
+  border: 1px solid var(--attention);
+}
+
 .prconfirm {
   display: flex;
   flex-direction: column;

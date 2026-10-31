@@ -310,6 +310,40 @@ describe('POST /api/pull/:owner/:repo/:n/:verb', () => {
     ]);
   });
 
+  it('merges one PR another way than the project when asked (#204)', async () => {
+    const { post, calls } = setup(() => ok(), DEFAULT_MERGE_POLICY);
+    const res = await post('merge', { headSha: SHA, method: 'merge' });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as PrActionResponse;
+    expect(calls.map((c) => c.args)).toEqual([
+      ['pr', 'merge', '90', '--repo', ID, '--merge', '--match-head-commit', SHA],
+    ]);
+    expect(body.message).toBe('Merged (merge).');
+    // The run records the method it merged with, not the project's.
+    expect(body.run.args).toContain('--merge');
+    expect(body.run.args).not.toContain('--squash');
+  });
+
+  it('keeps the project policy for everything but the method', async () => {
+    const { post, calls } = setup(() => ok(), { method: 'squash', deleteBranch: true });
+    await post('merge', { headSha: SHA, method: 'rebase' });
+    expect(calls[0]!.args.slice(5)).toEqual([
+      '--rebase',
+      '--match-head-commit',
+      SHA,
+      '--delete-branch',
+    ]);
+  });
+
+  it('refuses a method that is not one of the three', async () => {
+    const { post, calls } = setup();
+    for (const method of ['fast-forward', '--admin', 7, null]) {
+      const res = await post('merge', { headSha: SHA, method });
+      expect(res.status).toBe(400);
+    }
+    expect(calls).toEqual([]);
+  });
+
   it('updates, marks ready, closes with a comment, and comments', async () => {
     const { post, calls } = setup();
     expect((await post('update')).status).toBe(200);
