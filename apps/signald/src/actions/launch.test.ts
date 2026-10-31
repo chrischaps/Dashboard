@@ -37,6 +37,7 @@ import {
   checkBody,
   cloudTerminalArgs,
   findAgent,
+  findStarted,
   launchPrompt,
   launcher,
   laptopDir,
@@ -44,6 +45,7 @@ import {
   parseCloudSession,
   plan,
   queueOf,
+  serviceUnreachable,
   sshArgs,
 } from './launch.js';
 import { runsOf } from './runs.js';
@@ -336,6 +338,139 @@ describe('launcher', () => {
     expect(outcomes[0]!.run.status).toBe('failed');
     expect(outcomes[0]!.run.result).toEqual({ error: outcomes[0]!.error });
     store.close();
+  });
+
+  describe('a background service that refused for a moment (#201)', () => {
+    /** As claude said it to signald for FlintKart #9 and #12 on 2026-10-30. */
+    const UNREACHABLE = "Couldn't reach the background service (couldn't write dispatch file)";
+    const unreachable: RunResult = {
+      stdout: '',
+      stderr: `Starting background service…\n${UNREACHABLE}`,
+      exitCode: 1,
+    };
+
+    /**
+     * A claude whose first `refusals` launches are refused as `refusal` and the rest work. A
+     * refused launch that `startsAnyway` still makes a session, which `agents` lists.
+     */
+    function flakyClaude(refusals: number, refusal = unreachable, startsAnyway = false) {
+      const { claude: works, calls } = fakeClaude();
+      const listed: object[] = [];
+      let tries = 0;
+      const claude: Claude = (args, opts) => {
+        if (args[0] === 'agents')
+          return works(args, opts).then((r) =>
+            ok(JSON.stringify([...(JSON.parse(r.stdout) as object[]), ...listed])),
+          );
+        if (tries++ >= refusals) return works(args, opts);
+        calls.push({ args, cwd: opts?.cwd });
+        if (startsAnyway)
+          listed.push({
+            id: 'a1b2c3d4',
+            sessionId: 'a1b2c3d4-0000-0000-0000-000000000000',
+            cwd: 'C:/Users/chris/dev/TheCapitol',
+            kind: 'background',
+            name: args[args.indexOf('-n') + 1],
+            startedAt: Date.now(),
+            state: 'working',
+          });
+        return Promise.resolve(refusal);
+      };
+      return { claude, calls };
+    }
+
+    /**
+     * A launcher for one issue's launch, whose sleeps are recorded, each with that one run as it
+     * stood while it waited.
+     */
+    function flakyLauncher(store: Store, claude: Claude) {
+      const waits: { ms: number; run: Run }[] = [];
+      const l = launcher({
+        claude,
+        runs: runsOf(store),
+        snapshot: () => store.snapshot(),
+        laptop: () => null,
+        sleep: (ms) => {
+          if (ms >= 1_000) waits.push({ ms, run: Object.values(store.snapshot().runs)[0]! });
+          return Promise.resolve();
+        },
+        linkTimeoutMs: 0,
+      });
+      return { l, waits };
+    }
+    const bgCalls = (calls: { args: readonly string[] }[]) =>
+      calls.filter((c) => c.args[0] === '--bg').length;
+
+    it('asks again 2 s later, and a launch that then works ends running', async () => {
+      const store = seeded();
+      const { claude, calls } = flakyClaude(1);
+      const { l, waits } = flakyLauncher(store, claude);
+      const { outcomes } = await l.launch(body({ issues: [557] }));
+      expect(outcomes[0]).toMatchObject({ ok: true, error: null });
+      expect(outcomes[0]!.run.status).toBe('running');
+      expect(outcomes[0]!.run.result).toMatchObject({ shortId: '84ee74f4', refused: 1 });
+      expect(outcomes[0]!.run.result).not.toHaveProperty('retrying');
+      expect(bgCalls(calls)).toBe(2);
+      // Between the tries the run kept its status, and so its slot, with a note saying why.
+      expect(waits.map((w) => w.ms)).toEqual([2_000]);
+      expect(waits[0]!.run.status).toBe('queued');
+      expect(waits[0]!.run.result).toMatchObject({
+        retrying: { tries: 1, of: 3, error: UNREACHABLE, next: expect.any(String) },
+      });
+      store.close();
+    });
+
+    it("gives up after three tries, 2 s and then 8 s apart, in claude's words", async () => {
+      const store = seeded();
+      const { claude, calls } = flakyClaude(3);
+      const { l, waits } = flakyLauncher(store, claude);
+      const { outcomes } = await l.launch(body({ issues: [557] }));
+      expect(outcomes[0]).toMatchObject({ ok: false });
+      expect(outcomes[0]!.error).toMatch(
+        /^Couldn't reach the background service \(couldn't write dispatch file\) \(tried 3 times over \d+ s\)$/,
+      );
+      expect(outcomes[0]!.run.status).toBe('failed');
+      expect(bgCalls(calls)).toBe(3);
+      expect(waits.map((w) => w.ms)).toEqual([2_000, 8_000]);
+      store.close();
+    });
+
+    it('fails any other refusal at once, untried', async () => {
+      const store = seeded();
+      const refusal = { stdout: '', stderr: 'Workspace not trusted.', exitCode: 1 };
+      const { claude, calls } = flakyClaude(1, refusal);
+      const { l, waits } = flakyLauncher(store, claude);
+      const { outcomes } = await l.launch(body({ issues: [557] }));
+      expect(outcomes[0]).toMatchObject({ ok: false, error: 'Workspace not trusted.' });
+      expect(bgCalls(calls)).toBe(1);
+      expect(waits).toEqual([]);
+      store.close();
+    });
+
+    it('takes the session a refused try started anyway, rather than make a second', async () => {
+      const store = seeded();
+      const { claude, calls } = flakyClaude(1, unreachable, true);
+      const { l } = flakyLauncher(store, claude);
+      const { outcomes } = await l.launch(body({ issues: [557] }));
+      expect(outcomes[0]).toMatchObject({ ok: true });
+      expect(outcomes[0]!.run.result).toMatchObject({ shortId: 'a1b2c3d4', refused: 1 });
+      expect(bgCalls(calls)).toBe(1);
+      store.close();
+    });
+
+    it('reads only a session of that name started since the try as one it made', () => {
+      const rows = JSON.stringify([
+        { id: '11111111', name: '#9 Lean', startedAt: 1_000 },
+        { id: '22222222', name: '#12 Face', startedAt: 50_000 },
+        { id: '33333333', name: '#9 Lean', startedAt: 50_000 },
+      ]);
+      expect(findStarted(rows, '#9 Lean', 50_000)).toEqual({ shortId: '33333333' });
+      expect(findStarted(rows, '#9 Lean', 60_000)).toBeNull(); // an older #9: not this try's
+      expect(findStarted('not json', '#9 Lean', 0)).toBeNull();
+      expect(serviceUnreachable(UNREACHABLE)).toBe(true);
+      expect(serviceUnreachable('Couldn\u2019t reach the background service')).toBe(true);
+      expect(serviceUnreachable('Workspace not trusted.')).toBe(false);
+    });
   });
 
   it('launches in the cloud through a terminal tab and reads the id from the debug log', async () => {
@@ -1369,6 +1504,37 @@ describe('the agent budget and the launch queue (#132)', () => {
         expect(launches.map((x) => whatFor(x.args))).toEqual(['#604']);
         // D's ending pauses nothing: it's done, and nothing was behind it.
         expect(l.pauseBehind(runsOf(store).finish(ids[D], 'done'))).toEqual([]);
+        store.close();
+      });
+
+      it('an A the background service refused for a moment runs, and pauses nothing (#201)', async () => {
+        const store = seeded();
+        store.publishAll(epicOf());
+        const { claude: works, launches } = manyClaude();
+        // FlintKart #9 on 2026-10-30: the first try is refused in under a second; the next works.
+        let refused = 0;
+        const claude: Claude = (args, opts) =>
+          args[0] === '--bg' && refused++ === 0
+            ? Promise.resolve({
+                stdout: '',
+                stderr: "Couldn't reach the background service (couldn't write dispatch file)",
+                exitCode: 1,
+              })
+            : works(args, opts);
+        const { l } = epicLauncher(store, claude, null);
+        const answer = await l.launchEpic(epicBody());
+        if (!answer.ok) throw new Error(answer.error);
+        const ids = idsOf(answer.outcomes);
+        expect(statusOf(store, ids)).toEqual({
+          [A]: 'running',
+          [B]: 'blocked',
+          [C]: 'blocked',
+          close: 'blocked',
+        });
+        expect(store.run(ids[A])!.result).toMatchObject({ epic: EPIC, refused: 1 });
+        expect(launches.map((x) => whatFor(x.args))).toEqual(['#601']);
+        for (const k of [B, C, 'close'] as const)
+          expect(store.run(ids[k])!.result).not.toHaveProperty('paused');
         store.close();
       });
 
