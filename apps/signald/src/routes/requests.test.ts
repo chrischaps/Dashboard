@@ -126,7 +126,7 @@ describe('POST /api/requests/file', () => {
     expect(epic!.body).toContain('| A | #2 Store a pin per project |');
     expect(c!.body).toMatch(/<!-- signal-request [0-9a-f]{16} c -->\n$/);
 
-    // Request Work's labels made, the repo's own area labels used, nothing invented.
+    // Request Work's labels made, and the repo's own area labels used as they are.
     expect(result.createdLabels.sort()).toEqual(
       [
         'complexity:low',
@@ -175,15 +175,40 @@ describe('POST /api/requests/file', () => {
     expect(github.calls).toEqual([]);
   });
 
-  it('refuses an area label the repo lacks before filing anything', async () => {
+  it('makes an area label the repo lacks, and files with it', async () => {
     const { file, github } = setup();
     const p = chain();
     p.tickets[1]!.labels = ['ui', 'mobile'];
     const { run, result } = await file(p);
-    expect(run.status).toBe('failed');
-    expect(result.error).toMatch(/has no label mobile; filing doesn't invent/);
-    expect(github.issues.size).toBe(0);
-    expect(github.labels.has('impact:high')).toBe(false);
+    expect(run.status).toBe('done');
+    expect(result.createdLabels).toContain('mobile');
+    expect(result.createdLabels).not.toContain('ui');
+    expect(github.labels.has('mobile')).toBe(true);
+    const made = github.calls.find(
+      (c) =>
+        c.method === 'POST' &&
+        c.path.endsWith('/labels') &&
+        (c.body as { name: string }).name === 'mobile',
+    );
+    expect(made?.body).toMatchObject({
+      color: expect.stringMatching(/^[0-9a-f]{6}$/),
+      description: 'Area, made by Request Work',
+    });
+    expect(github.issues.get(3)!.labels).toContain('mobile');
+  });
+
+  it('makes a milestone label the repo lacks when the tickets join it', async () => {
+    const { file, github } = setup();
+    const p = chain();
+    p.bodyOfWork = { existing: 'm9-karts' };
+    const { run, result } = await file(p);
+    expect(run.status).toBe('done');
+    expect(result.createdLabels).toContain('m9-karts');
+    const made = github.calls.find(
+      (c) => c.method === 'POST' && (c.body as { name?: string })?.name === 'm9-karts',
+    );
+    expect(made?.body).toMatchObject({ description: 'Milestone, made by Request Work' });
+    expect(github.issues.get(1)!.labels).toContain('m9-karts');
   });
 
   it('after signald dies at the second ticket, a retry files only the third, naming the second', async () => {

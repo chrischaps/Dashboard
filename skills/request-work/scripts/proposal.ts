@@ -79,7 +79,7 @@ export interface LabelDef {
 
 /**
  * The labels Request Work stores its judgements in, as made on this repo while filing #101.
- * Filing creates any a repo lacks before it files. Area and milestone labels are the repo's own.
+ * Filing creates any a repo lacks before it files, and an area or milestone label new to it too.
  */
 export const REQUEST_LABELS: readonly LabelDef[] = [
   {
