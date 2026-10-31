@@ -269,6 +269,10 @@ function SkillRunDialog({ skill }: { skill: Skill | null }) {
 function RunView({ run, skill, again }: { run: Run; skill: Skill | null; again: string }) {
   const live = isRunLive(run);
   const markSeen = useSkillRunStore((s) => s.markSeen);
+  // The last name the registry gave: updating a skill moves its folder aside for a moment
+  // (#205), and a panel that fell back to JSON then would lose what it was showing.
+  const [name, setName] = useState(skill?.name ?? null);
+  if (skill && skill.name !== name) setName(skill.name);
   // Shown finished is read: it won't wait in the tray or reopen on the next click (#98).
   useEffect(() => {
     if (!live) markSeen(run.id);
@@ -299,7 +303,7 @@ function RunView({ run, skill, again }: { run: Run; skill: Skill | null; again: 
       <div className="run-view">
         {head}
         {/* The registry hands back a component; it's a lookup, not one made here. */}
-        {createElement(skillPanelFor(skill?.name ?? null), { run, skill, result: run.result })}
+        {createElement(skillPanelFor(name), { run, skill, result: run.result })}
       </div>
     );
   }
