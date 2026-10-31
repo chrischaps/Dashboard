@@ -25,6 +25,7 @@ import { age, webUrl } from '../../field/model';
 import { NEEDS_DECISION } from '../../field/needs';
 import { PR_PARAM } from '../route';
 import { ISSUE_ACTIONS } from './actions';
+import { IssueSessions } from './IssueSessions';
 import { Markdown } from './Markdown';
 import { Presentations } from './Presentations';
 import { noteHref, useIssueThreads, type ThreadsState } from './threads';
@@ -38,7 +39,8 @@ const DAY = 86_400_000;
  * in one place. The title, state and labels come from the snapshot and paint at once; the body
  * and comment count are fetched from signald as it opens. Above the body, its decision memo
  * when one has been drafted (#68). Beside it: the presentations that show the issue's change,
- * the Vault's threads on it (#19) and the actions. An epic says how far its sub-issues are, and
+ * the session at work on it with its controls (#217), the Vault's threads on it (#19) and the
+ * actions. An epic says how far its sub-issues are, and
  * once they're all closed, that it's ready to close out (#134). While Signal runs it, where each
  * sub-issue of the run stands (#167).
  */
@@ -160,6 +162,7 @@ export function IssueFocus({
           <aside className="ifocus-side">
             <Presentations projectId={projectId} issue={issue} detail={loaded} threads={threads} />
             <Pulls projectId={projectId} issue={issue} />
+            <IssueSessions projectId={projectId} issue={issue} />
             <Threads state={threads} issue={issue} projectId={projectId} />
             <section className="ifocus-actions" aria-labelledby="ifocus-actions">
               <h3 id="ifocus-actions" className="label">

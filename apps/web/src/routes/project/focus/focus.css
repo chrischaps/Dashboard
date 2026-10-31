@@ -267,6 +267,72 @@
   gap: 2px;
 }
 
+/*
+ * The session at work on the issue (#217): ruled in lime, the colour of work under way, with
+ * the Sessions tab's own glass keys. The column is 280px, so the keys wrap from the left and
+ * the confirmation opens in the flow beneath them rather than floating out of the column,
+ * whose scroll would clip it.
+ */
+.ifocus-sessions h3 {
+  color: var(--muted);
+}
+.ifocus-sessions[data-live] {
+  padding: 10px 0 10px 14px;
+  border-left: 2px solid var(--live);
+  background: linear-gradient(90deg, rgb(182 255 92 / 0.05), transparent 80%);
+}
+.ifocus-sessions[data-live] h3 {
+  color: var(--live);
+}
+.ifocus-sessions ul {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ifocus-sessions li {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ifocus-sessions ul + .ifocus-quiet {
+  margin-top: 10px;
+}
+.ifocus-session-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ifocus-session-name {
+  overflow-wrap: anywhere;
+  color: var(--text);
+}
+.ifocus-sessions li[data-status='working'] .ifocus-session-head .pstate {
+  animation: ifocus-breathe 1.6s var(--ease) infinite alternate;
+}
+.ifocus-sessions .ses-act {
+  justify-items: stretch;
+  margin-top: 4px;
+}
+.ifocus-sessions .ses-verbs {
+  justify-content: flex-start;
+}
+.ifocus-sessions .ses-confirm {
+  position: static;
+  width: 100%;
+}
+.ifocus-sessions .ses-outcome {
+  justify-content: flex-start;
+  max-width: none;
+  text-align: left;
+}
+.ifocus-sessions .ses-note {
+  white-space: normal;
+}
+
 /* Vault threads (#19): the dashed amber box of the mock-up. */
 .ifocus-threads {
   padding: 12px 14px;
@@ -388,7 +454,8 @@
 @media (prefers-reduced-motion: reduce) {
   .ifocus-backdrop,
   .pshell-focus > .pane.ifocus,
-  .ifocus-loading {
+  .ifocus-loading,
+  .ifocus-sessions .pstate {
     animation: none;
   }
 }
