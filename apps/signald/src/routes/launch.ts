@@ -1,5 +1,11 @@
 import {
+  CLOSE_MERGED_PATH,
+  closeMergedComment,
+  epicHold,
   isRunLive,
+  issueKey,
+  mergedOffDefault,
+  type MergedPause,
   type AgentBudget,
   type ResumeWhen,
   type EpicRunAnswer,
@@ -16,6 +22,7 @@ import {
   runsHere,
   type LauncherDeps,
 } from '../actions/launch.js';
+import { githubProjects } from '../collectors/github.js';
 import { parseAgents, toSession } from '../collectors/sessions.js';
 import { loadRegistryConfig, writeAgentBudget } from '../registry/config.js';
 import type { RouteDeps, RouteModule } from './index.js';
@@ -48,6 +55,10 @@ import type { RouteDeps, RouteModule } from './index.js';
  *                              n, whose run failed or was stopped, starts again as a run of the
  *                              epic, and the pause it put on the runs behind it is lifted. 409
  *                              while #n has a live run, once it's closed, or if it didn't fail.
+ *   POST /api/launch/epic/close-merged  `{ projectId, n }` → `{ run }` (#199): `gh issue close`
+ *                              on a sub-issue whose PR merged off the default branch, with a
+ *                              comment linking the PR. Only an `n` a stall names (409 for any
+ *                              other); the runs behind it are released in the next tick.
  *   POST /api/sessions/:sessionId/pause  `{ now? }` → `{ run, pausing }` (#153): beside the
  *                              session verbs, but here, since a pause frees a slot the drain
  *                              fills. Idle or waiting: paused at once. Busy: `pausing` until its
@@ -123,7 +134,10 @@ export const launchRoutesWith =
       if (event.kind === 'session.ended')
         finishEndedRuns(store.snapshot(), event.sessionId, actions.runs);
       if (event.kind === 'pr.merged') {
-        closed.push(...event.pr.closes.map((n) => ({ projectId: event.pr.projectId, n })));
+        // A merge off the default branch closes nothing on GitHub (#199), whatever it links:
+        // release() reads it as a stall instead.
+        if (!mergedOffDefault(event.pr))
+          closed.push(...event.pr.closes.map((n) => ({ projectId: event.pr.projectId, n })));
         epicsDue = true;
         drainSoon();
       }
@@ -260,6 +274,70 @@ export const launchRoutesWith =
       // A refusal ends the new run `failed`, and the tick that follows pauses the branch again.
       drainSoon();
       return c.json<RelaunchAnswer>({ outcome: done.outcome, lifted: done.lifted });
+    });
+
+    // #199: the stall's Close #n. Only an issue a merged-off-default pause names, so this can't
+    // close anything else; gh with an argument array, recorded as an action run like PR actions.
+    const closeMergedPath = CLOSE_MERGED_PATH.replace(/^\/api/, '');
+    api.post(closeMergedPath, async (c) => {
+      const input = (await c.req.json().catch(() => null)) as {
+        projectId?: unknown;
+        n?: unknown;
+      } | null;
+      const { projectId, n } = input ?? {};
+      if (typeof projectId !== 'string' || !Number.isInteger(n))
+        return c.json({ error: 'projectId and n, the sub-issue to close' }, 400);
+      const state = store.snapshot();
+      if (!githubProjects(state).includes(projectId))
+        return c.json({ error: `${projectId} isn't a GitHub project Signal polls` }, 404);
+      const pause = store
+        .liveRuns()
+        .flatMap((r) => (r.projectId === projectId ? (epicHold(r)?.paused ?? []) : []))
+        .find((p): p is MergedPause => p?.status === 'merged' && p.by === n);
+      if (!pause)
+        return c.json(
+          { error: `no epic run waits on #${n as number} for a merge off the default branch` },
+          409,
+        );
+      const args = [
+        'issue',
+        'close',
+        String(n),
+        '--repo',
+        projectId,
+        '--reason',
+        'completed',
+        `--comment=${closeMergedComment(pause)}`,
+      ];
+      const record = actions.runs.create({
+        kind: 'action',
+        args,
+        status: 'running',
+        projectId,
+        issueN: n as number,
+      });
+      let out;
+      try {
+        out = await deps.gh(args);
+      } catch (err) {
+        out = { stdout: '', stderr: (err as Error).message, exitCode: -1 };
+      }
+      if (out.exitCode !== 0) {
+        const error = (out.stderr.trim() || out.stdout.trim() || `gh exited ${out.exitCode}`).slice(
+          0,
+          4000,
+        );
+        return c.json({ run: actions.runs.finish(record.id, 'failed', { error }), error }, 502);
+      }
+      // Closed on GitHub: say so now rather than at the next poll, so the release is this tick's.
+      const issue = store.snapshot().issues[issueKey(projectId, n as number)];
+      const at = new Date().toISOString();
+      if (issue && issue.state !== 'closed')
+        store.publish({
+          kind: 'issue.updated',
+          issue: { ...issue, state: 'closed', closedAt: at, updatedAt: at },
+        });
+      return c.json({ run: actions.runs.finish(record.id, 'done', { closed: n, pr: pause.pr }) });
     });
 
     api.post('/launch', async (c) => {

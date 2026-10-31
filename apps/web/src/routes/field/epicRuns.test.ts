@@ -19,6 +19,7 @@ import {
   liveEpicRun,
   liveEpicText,
   progressText,
+  stallHint,
   stallText,
   stalls,
   waitingText,
@@ -211,7 +212,8 @@ describe('a failed sub-issue in Needs you (#167)', () => {
     expect(list).toHaveLength(1);
     const [s] = list;
     expect(s!.by).toEqual([{ n: A, title: `sub-issue ${A}`, status: 'failed' }]);
-    expect(stallText(s!)).toBe(`#${A} failed`);
+    // One sub-issue: the row already names it, so the text says only what happened (#199).
+    expect(stallText(s!)).toBe('failed');
     expect(s!.epic).toEqual({ n: EPIC, title: 'Run an epic' });
     expect(s!.held.map((b) => b.n)).toEqual([B, C, EPIC]);
     expect(heldText(s!.held)).toBe(`holds #${B}, #${C} and the close-out`);
@@ -330,7 +332,8 @@ describe('two sub-issues failing behind one close-out (#202)', () => {
     s.runs.a2 = { ...run('a2', A, 'running', null), startedAt: at(-1) };
     const [left, ...rest] = stalls(s, NOW);
     expect(rest).toEqual([]);
-    expect(stallText(left!)).toBe(`#${D} failed`);
+    expect(left!.by.map((c) => c.n)).toEqual([D]);
+    expect(stallText(left!)).toBe('failed');
     expect(heldText(left!.held)).toBe('holds the close-out');
     expect(blockedRows(s, NOW).find((r) => r.issue.n === B)!.note).toBe(`waiting on #${A}`);
 
@@ -348,6 +351,93 @@ describe('two sub-issues failing behind one close-out (#202)', () => {
       ]),
     ).toBe('#3, #9 and #12 failed, #14 stopped');
     expect(failedText([{ by: 9, status: 'stopped' }])).toBe('#9 stopped');
+  });
+});
+
+/**
+ * A's PR merged into feature/glow-up, not main (#199): GitHub left A open, and signald paused
+ * what's behind it. A's session is still alive, as FlintKart #6's was after its merge.
+ */
+function mergedOff(): Snapshot {
+  const s = chain();
+  const paused = {
+    by: A,
+    status: 'merged' as const,
+    at: at(-5),
+    pr: 700,
+    base: 'feature/glow-up',
+    defaultRef: 'main',
+  };
+  for (const id of ['b', 'c', 'z']) {
+    const r = s.runs[id]!;
+    s.runs[id] = { ...r, result: { ...(r.result as EpicHold), paused } };
+  }
+  return s;
+}
+
+describe('a sub-issue merged off the default branch (#199)', () => {
+  it('is a stall naming the base and the runs it holds, though its session lives on', () => {
+    const s = mergedOff();
+    const [stall, ...rest] = stalls(s, NOW);
+    expect(rest).toEqual([]);
+    expect(stall!.by).toEqual([{ n: A, title: `sub-issue ${A}`, status: 'merged' }]);
+    expect(stall!.merged).toMatchObject([{ pr: 700, base: 'feature/glow-up', defaultRef: 'main' }]);
+    expect(stallText(stall!)).toBe('#700 merged into feature/glow-up, not main');
+    expect(heldText(stall!.held)).toBe(`holds #${B}, #${C} and the close-out`);
+    expect(stallHint(stall!)).toMatch(
+      /#601 is still open.*Close #601 once feature\/glow-up will reach main.*doesn't have this work yet/,
+    );
+    // On the Board in Decide, in Needs you's count, and on the cards it holds.
+    expect(board(s, P, NOW).stalls.map((x) => x.by.map((c) => c.n))).toEqual([[A]]);
+    expect(fieldCounts(s).needs).toBe(1);
+    const b = blockedRuns(s).find((x) => x.n === B)!;
+    expect(waitingText(b)).toBe(`paused · #${A} merged into feature/glow-up, not main`);
+    expect(epicProgress(s, P, EPIC)!.items.find((i) => i.n === B)!.step).toBe('paused');
+  });
+
+  it('goes once A is closed, and only then', () => {
+    const s = mergedOff();
+    s.runs.a2 = { ...run('a2', A, 'running', null), startedAt: at(-1) };
+    expect(stalls(s, NOW)).toHaveLength(1);
+    s.issues[`${P}#${A}`]!.state = 'closed';
+    expect(stalls(s, NOW)).toEqual([]);
+  });
+
+  it('keeps a failure worded as one', () => {
+    const [stall] = stalls(failed(), NOW);
+    expect(stall!.merged).toEqual([]);
+    expect(stallText(stall!)).toBe('failed');
+    expect(stallHint(stall!)).toMatch(/relaunch #601/);
+  });
+
+  it('shares one stall with a failure behind the same close-out, naming both (#202)', () => {
+    const D = 604;
+    const s = mergedOff();
+    s.issues[`${P}#${D}`] = issue(D);
+    s.runs.d = { ...run('d', D, 'failed', { epic: EPIC }), endedAt: at(-4) };
+    const z = s.runs.z!;
+    const merge = (z.result as { paused: object }).paused;
+    s.runs.z = {
+      ...z,
+      result: {
+        ...hold([A, B, C, D], { closeOut: true }),
+        paused: [merge, { by: D, status: 'failed', at: at(-4) }],
+      },
+    };
+    const [stall, ...rest] = stalls(s, NOW);
+    expect(rest).toEqual([]);
+    expect(stall!.by.map((c) => [c.n, c.status])).toEqual([
+      [A, 'merged'],
+      [D, 'failed'],
+    ]);
+    expect(stall!.merged.map((m) => m.by)).toEqual([A]);
+    expect(stallText(stall!)).toBe(`#${D} failed, #${A} merged into feature/glow-up, not main`);
+    expect(stallHint(stall!)).toBe(
+      `Epic #${EPIC}: relaunch #${D}, or merge a fix by hand; close #${A} once feature/glow-up will reach main; or cancel the epic run`,
+    );
+    expect(blockedRows(s, NOW).find((r) => r.issue.n === EPIC)!.note).toBe(
+      `paused · #${D} failed, #${A} merged into feature/glow-up, not main`,
+    );
   });
 });
 

@@ -3,17 +3,20 @@ import {
   epicOf,
   isRunLive,
   issueKey,
+  mergedText,
   queuedPlace,
   type EpicHold,
   type EpicPause,
+  type MergedPause,
   type Run,
   type Snapshot,
 } from '@signal/shared';
 
 // Epic runs on screen (#167). signald holds a sub-issue of an epic run `blocked` until what it
 // depends on has merged, and marks it `paused` by each run it depends on that failed or was
-// stopped (#165, #202). These say where each one stands, for the Board, the Working pane, Needs
-// you and the epic's Issue focus, all from the same runs, so the views can never disagree.
+// stopped (#165), and each that merged into a branch that isn't the default (#199), every one
+// kept (#202). These say where each one stands, for the Board, the Working pane, Needs you and
+// the epic's Issue focus, all from the same runs, so the views can never disagree.
 
 type Runs = Pick<Snapshot, 'runs'>;
 type Issues = Pick<Snapshot, 'issues'>;
@@ -30,8 +33,8 @@ export interface BlockedRun {
   /** What it waits on now: `#12`, and `owner/repo#3` for blockers in another repo. */
   waitingOn: string[];
   /**
-   * The failures that hold its branch and still stand, by issue number (#202); null when none
-   * does. Answering one leaves the others standing.
+   * The failures, and merges off default (#199), that hold its branch and still stand, by issue
+   * number (#202); null when none does. Answering one leaves the others standing.
    */
   paused: EpicPause[] | null;
   /** When it was created, which is when the epic run started. */
@@ -41,37 +44,49 @@ export interface BlockedRun {
 /**
  * A pause still stands while the run that failed is the last word on its issue: the issue is
  * open and nothing live works on it. Chris relaunching it, or closing it, answers the pause, and
- * signald's release carries the branch on from there by itself.
+ * signald's release carries the branch on from there by itself. A merge off the default branch
+ * (#199) stands while its issue is open, whatever runs: the session that merged it is often
+ * still alive, and its work is done.
  */
-function pauseStands(by: number, projectId: string, state: Runs & Issues): boolean {
-  if (state.issues[issueKey(projectId, by)]?.state === 'closed') return false;
+function pauseStands(p: EpicPause, projectId: string, state: Runs & Issues): boolean {
+  if (state.issues[issueKey(projectId, p.by)]?.state === 'closed') return false;
+  if (p.status === 'merged') return true;
   return !Object.values(state.runs).some(
-    (r) => r.projectId === projectId && r.issueN === by && isRunLive(r),
+    (r) => r.projectId === projectId && r.issueN === p.by && isRunLive(r),
   );
 }
 
 function standing(hold: EpicHold, projectId: string, state: Runs & Issues): EpicPause[] | null {
   const stand = (hold.paused ?? [])
-    .filter((p) => pauseStands(p.by, projectId, state))
+    .filter((p) => pauseStands(p, projectId, state))
     .sort((a, b) => a.by - b.by);
   return stand.length ? stand : null;
 }
 
+/** What `failedText` needs of a pause. */
+export type PauseLike =
+  | { by: number; status: 'failed' | 'stopped' }
+  | Pick<MergedPause, 'by' | 'status' | 'base' | 'defaultRef'>;
+
 /**
- * "#9 failed", "#9 and #12 failed", "#9 and #12 failed, #14 stopped": every failure a stall
- * names, in issue order within each status (#202).
+ * "#9 failed", "#9 and #12 failed", "#9 and #12 failed, #14 stopped", and a merge off default as
+ * "#6 merged into feature/glow-up, not master": every pause, in issue order within each kind
+ * (#202).
  */
-export function failedText(by: readonly Pick<EpicPause, 'by' | 'status'>[]): string {
-  return (['failed', 'stopped'] as const)
-    .flatMap((status) => {
-      const ns = by
-        .filter((p) => p.status === status)
-        .map((p) => p.by)
-        .sort((a, b) => a - b)
-        .map((n) => `#${n}`);
-      return ns.length ? [`${listText(ns)} ${status}`] : [];
-    })
-    .join(', ');
+export function failedText(by: readonly PauseLike[]): string {
+  const ended = (['failed', 'stopped'] as const).flatMap((status) => {
+    const ns = by
+      .filter((p) => p.status === status)
+      .map((p) => p.by)
+      .sort((a, b) => a - b)
+      .map((n) => `#${n}`);
+    return ns.length ? [`${listText(ns)} ${status}`] : [];
+  });
+  const merged = by
+    .flatMap((p) => (p.status === 'merged' ? [p] : []))
+    .sort((a, b) => a.by - b.by)
+    .map((p) => `#${p.by} merged into ${p.base}, not ${p.defaultRef}`);
+  return [...ended, ...merged].join(', ');
 }
 
 /** "a", "a and b", "a, b and c". */
@@ -113,26 +128,30 @@ export function waitingText(b: Pick<BlockedRun, 'waitingOn' | 'paused'>): string
   return b.waitingOn.length ? `waiting on ${b.waitingOn.join(', ')}` : 'waiting to be released';
 }
 
-/** A sub-issue whose run ended without merging, as a stall names it. */
+/** A sub-issue that holds a stalled epic run, as a stall names it. */
 export interface StallCause {
   n: number;
   title: string | null;
-  status: 'failed' | 'stopped';
+  status: EpicPause['status'];
 }
 
 /**
- * An epic run stalled behind the sub-issues that failed or were stopped, with the runs they hold:
- * a decision waiting (#167). Chris relaunches each, fixes and merges it by hand (the branch then
- * carries on by itself), or cancels the epic run. Every failure behind the one close-out is in
- * the one stall (#202), so relaunching the first never leaves a second one unseen.
+ * An epic run stalled behind the sub-issues that hold it, with the runs they hold: a decision
+ * waiting (#167). A sub-issue whose run failed or was stopped, Chris relaunches, or fixes and
+ * merges by hand (the branch then carries on by itself). One whose PR merged off the default
+ * branch (#199, `merged`) stays open, and Chris closes it once he's sure the work reaches the
+ * default branch some other way. Or he cancels the epic run. Every one behind the one close-out
+ * is in the one stall (#202), so answering the first never leaves a second one unseen.
  */
 export interface Stall {
   key: string;
   projectId: string;
   projectName: string;
   epic: { n: number; title: string | null };
-  /** The sub-issues whose runs ended without merging, by number. Never empty. */
+  /** The sub-issues that hold it, by number. Never empty. */
   by: StallCause[];
+  /** Those of `by` merged off the default branch: each PR, its base, and the default. */
+  merged: MergedPause[];
   /** The blocked runs they hold, sub-issues first, the close-out last. */
   held: BlockedRun[];
   /** When the first of them paused anything. */
@@ -148,7 +167,10 @@ const DAY = 86_400_000;
  * close-out waits on every sub-issue, so each failure of one epic run holds it.
  */
 export function stalls(state: Snapshot, now = Date.now()): Stall[] {
-  const out = new Map<string, Stall & { causes: Map<number, StallCause> }>();
+  const out = new Map<
+    string,
+    Stall & { causes: Map<number, StallCause>; merges: Map<number, MergedPause> }
+  >();
   for (const b of blockedRuns(state)) {
     if (!b.paused) continue;
     const project = state.projects[b.projectId];
@@ -166,6 +188,8 @@ export function stalls(state: Snapshot, now = Date.now()): Stall[] {
         },
         by: [],
         causes: new Map(),
+        merged: [],
+        merges: new Map(),
         held: [],
         since: b.paused[0]!.at,
         days: 0,
@@ -180,12 +204,14 @@ export function stalls(state: Snapshot, now = Date.now()): Stall[] {
           title: state.issues[issueKey(b.projectId, p.by)]?.title ?? null,
           status: p.status,
         });
+      if (p.status === 'merged' && !stall.merges.has(p.by)) stall.merges.set(p.by, p);
       if (p.at < stall.since) stall.since = p.at;
     }
   }
-  const list: Stall[] = [...out.values()].map(({ causes, ...s }) => ({
+  const list: Stall[] = [...out.values()].map(({ causes, merges, ...s }) => ({
     ...s,
     by: [...causes.values()].sort((a, b) => a.n - b.n),
+    merged: [...merges.values()].sort((a, b) => a.by - b.by),
     held: s.held.sort((a, b) => Number(!!a.hold.closeOut) - Number(!!b.hold.closeOut) || a.n - b.n),
     days: Math.max(0, (now - Date.parse(s.since)) / DAY),
   }));
@@ -197,9 +223,37 @@ export function stalls(state: Snapshot, now = Date.now()): Stall[] {
   );
 }
 
-/** "#9 failed", "#9 and #12 failed": what failed, as a stall's row and card say it. */
-export const stallText = (s: Pick<Stall, 'by'>): string =>
-  failedText(s.by.map((c) => ({ by: c.n, status: c.status })));
+/**
+ * What happened, on the row. One sub-issue: "failed", or "#15 merged into feature/glow-up, not
+ * master" (#199), since the row already names it. Several (#202): each by number, "#9 and #12
+ * failed, #6 merged into feature/glow-up, not master".
+ */
+export function stallText(s: Pick<Stall, 'by' | 'merged'>): string {
+  const [one] = s.by;
+  if (s.by.length === 1 && one) return s.merged[0] ? mergedText(s.merged[0]) : one.status;
+  const merged = new Map(s.merged.map((m) => [m.by, m]));
+  return failedText(
+    s.by.map((c): PauseLike => {
+      const m = merged.get(c.n);
+      return m ?? { by: c.n, status: c.status as 'failed' | 'stopped' };
+    }),
+  );
+}
+
+/** What the row's hint says can be done about it. */
+export function stallHint(s: Pick<Stall, 'by' | 'merged' | 'epic'>): string {
+  const [one] = s.by;
+  const [merge] = s.merged;
+  if (s.by.length === 1 && one && merge)
+    return `Epic #${s.epic.n}: #${one.n} is still open, since GitHub closes an issue only on a merge into ${merge.defaultRef}. Close #${one.n} once ${merge.base} will reach ${merge.defaultRef}: the runs behind it then start from ${merge.defaultRef}, which doesn't have this work yet`;
+  const merged = new Set(s.merged.map((m) => m.by));
+  const ended = s.by.filter((c) => !merged.has(c.n)).map((c) => `#${c.n}`);
+  const ways = [
+    ...(ended.length ? [`relaunch ${listText(ended)}, or merge a fix by hand`] : []),
+    ...s.merged.map((m) => `close #${m.by} once ${m.base} will reach ${m.defaultRef}`),
+  ];
+  return `Epic #${s.epic.n}: ${ways.join('; ')}; or cancel the epic run`;
+}
 
 /**
  * How a sub-issue's run in an epic run ended, read from its newest run of that epic (#203): what

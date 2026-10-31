@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
 import { Link } from 'react-router';
-import { issueKey, pausedOf, pausedRuns, queuedText } from '@signal/shared';
+import { issueKey, pausedOf, pausedRuns, queuedText, type EpicPause } from '@signal/shared';
 import { useSlots } from '../../../actions/launch/budget';
+import { CloseMerged } from '../../../actions/launch/CloseMerged';
 import { PausedActions } from '../../../actions/launch/PausedActions';
 import { QueueMoves } from '../../../actions/launch/QueueMoves';
 import { StallActions } from '../../../actions/launch/StallActions';
-import { failedText, heldText, stallText, waitingText } from '../../field/epicRuns';
+import { failedText, heldText, stallHint, stallText, waitingText } from '../../field/epicRuns';
 import { useSignal } from '../../../store/signal';
 import { Pane } from '../../../ui/Pane';
 import { waited, type Decision } from '../../field/needs';
@@ -171,11 +172,7 @@ export function Board({ projectId }: { projectId: string }) {
                 {b.hold.closeOut ? ' · ◈ close-out' : ` · epic #${b.hold.epic}`}
               </>
             }
-            hint={
-              b.paused
-                ? `${failedText(b.paused)}: relaunch ${b.paused.length > 1 ? 'them' : 'it'}, or merge a fix by hand, and this branch carries on`
-                : 'Takes no slot until a merge releases it'
-            }
+            hint={b.paused ? pausedHint(b.paused) : 'Takes no slot until a merge releases it'}
           />
         ))}
       </Lane>
@@ -341,7 +338,7 @@ export function Board({ projectId }: { projectId: string }) {
           <DecideCard key={d.key} decision={d} projectId={projectId} to={focus(d.issue.n)} />
         ))}
         {lanes.stalls.map((s) => {
-          // One failure: the card is that sub-issue. Several (#202): the epic, naming them all.
+          // One sub-issue: the card is that sub-issue. Several (#202): the epic, naming them all.
           const one = s.by.length === 1 ? s.by[0]! : null;
           return (
             <Card
@@ -352,11 +349,18 @@ export function Board({ projectId }: { projectId: string }) {
               title={one ? (one.title ?? `#${one.n}`) : (s.epic.title ?? `epic #${s.epic.n}`)}
               note={
                 <>
-                  ✗ {one ? one.status : stallText(s)} · {heldText(s.held)}
+                  {s.merged.length === s.by.length ? '⤳' : '✗'} {stallText(s)} · {heldText(s.held)}
                 </>
               }
-              hint={`Open epic #${s.epic.n}, where the whole run stands. A fix merged by hand carries the branch on too.`}
-              actions={<StallActions projectId={s.projectId} epic={s.epic.n} causes={s.by} />}
+              hint={stallHint(s)}
+              actions={
+                <>
+                  <StallActions projectId={s.projectId} epic={s.epic.n} causes={s.by} />
+                  {s.merged.map((m) => (
+                    <CloseMerged key={m.by} projectId={s.projectId} n={m.by} merged={m} />
+                  ))}
+                </>
+              }
             />
           );
         })}
@@ -397,6 +401,30 @@ function DecideCard({
       hint={memo ? 'Open Issue focus: the decision memo is at the top' : undefined}
     />
   );
+}
+
+/**
+ * A paused blocked card's hint: what holds it, and how each is answered. Failures are relaunched
+ * or fixed by hand (#167); a merge off default is closed once its base will reach the default
+ * (#199). Every one is said (#202).
+ */
+function pausedHint(paused: readonly EpicPause[]): string {
+  const ended = paused.filter((p) => p.status !== 'merged');
+  const ways = [
+    ...(ended.length
+      ? [
+          `${failedText(ended)}: relaunch ${ended.length > 1 ? 'them' : 'it'}, or merge a fix by hand`,
+        ]
+      : []),
+    ...paused.flatMap((p) =>
+      p.status === 'merged'
+        ? [
+            `#${p.by} merged into ${p.base}, so GitHub left it open: close it once ${p.base} will reach ${p.defaultRef}`,
+          ]
+        : [],
+    ),
+  ];
+  return `${ways.join('; ')}, and this branch carries on`;
 }
 
 /**

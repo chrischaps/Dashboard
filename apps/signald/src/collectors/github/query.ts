@@ -56,6 +56,7 @@ query ($owner: String!, $name: String!, $since: DateTime!) {
       nodes { ...Pull }
     }
     defaultBranchRef {
+      name
       target {
         ... on Commit {
           history(first: 60) {
@@ -257,6 +258,7 @@ export interface RepoData {
   openPulls?: { totalCount: number; nodes: PullNode[] };
   mergedPulls?: { nodes: PullNode[] };
   defaultBranchRef?: {
+    name?: string;
     target: {
       history?: { nodes: { oid: string; checkSuites: { nodes: SuiteNode[] } }[] };
     } | null;
@@ -304,8 +306,13 @@ export function subIssues(
  * A PR as GitHub reports it. Its issue is the first one it closes in its own repo, else the
  * `issue-<n>` its branch is named for. Its presentation is the first page its body links to,
  * read by the parser Issue focus uses, which skips a link on a line about another issue.
+ * `defaultRef` is the repo's default branch, from the same poll (#199).
  */
-export function toPullRequest(projectId: string, node: PullNode): PullRequest {
+export function toPullRequest(
+  projectId: string,
+  node: PullNode,
+  defaultRef?: string | null,
+): PullRequest {
   const closes = (node.closingIssuesReferences?.nodes ?? [])
     .filter((i) => i.repository.nameWithOwner.toLowerCase() === projectId.toLowerCase())
     .map((i) => i.number);
@@ -337,6 +344,7 @@ export function toPullRequest(projectId: string, node: PullNode): PullRequest {
     updatedAt: node.updatedAt,
     mergedAt: node.mergedAt,
     ...(review ? { review } : {}),
+    ...(defaultRef ? { defaultRef } : {}),
   };
 }
 

@@ -237,6 +237,43 @@ describe('Relaunch from the stall (#203)', () => {
     // One Cancel for the one epic run, however many failures it has.
     expect(html.match(/Cancel epic run<\/button>/g)).toHaveLength(1);
   });
+
+  it('beside a merge off the default branch (#199): Relaunch for the failure, Close for the merge', () => {
+    // #12's PR merged into feature/glow-up, not master, so GitHub left #12 open; #9 was refused.
+    const C = 12;
+    const s = stalled();
+    s.issues[`${P}#${C}`] = { ...issue(C), title: 'HUD that draws' };
+    s.issues[`${P}#${EPIC}`]!.subIssueLinks!.push({
+      n: C,
+      title: 'HUD that draws',
+      state: 'open',
+      blockedBy: [],
+      dependsOn: [],
+    } as unknown as NonNullable<Issue['subIssueLinks']>[number]);
+    s.runs.c = run('c', C, 'done', { epic: EPIC });
+    s.runs.z = run('z', EPIC, 'blocked', {
+      ...hold([A, B, C], true),
+      paused: [
+        { by: A, status: 'failed', at: '2026-10-30T23:51:01Z' },
+        {
+          by: C,
+          status: 'merged',
+          at: '2026-10-30T23:52:00Z',
+          pr: 15,
+          base: 'feature/glow-up',
+          defaultRef: 'master',
+        },
+      ],
+    });
+    set(s);
+    for (const html of [render(<NeedsYou />), render(<Board projectId={P} />)]) {
+      expect(html).toContain(escape(SENTENCE));
+      expect(html).toMatch(relaunchButton);
+      expect(html).not.toContain('Relaunch #12');
+      expect(html).not.toContain('The launch of #12');
+      expect(html).toContain('Close #12</button>');
+    }
+  });
 });
 
 /** As React escapes text: the apostrophe in "Couldn't". */

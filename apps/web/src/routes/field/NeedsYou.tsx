@@ -7,7 +7,8 @@ import { needsYou, waited, type Decision } from './needs';
 import { useNavigate } from 'react-router';
 import { prFocusPath } from '../project/pr/open';
 import { projectPath } from '../project/route';
-import { heldText, stallText, stalls, type Stall } from './epicRuns';
+import { heldText, stallHint, stallText, stalls, type Stall } from './epicRuns';
+import { CloseMerged } from '../../actions/launch/CloseMerged';
 import { checksLabel, reviewQueue, sizeLabel, type ReviewPull } from './pulls';
 import { FreshnessTag, useFreshness } from '../../ui/Freshness';
 import { StallActions } from '../../actions/launch/StallActions';
@@ -120,8 +121,8 @@ export function NeedsYou() {
 /**
  * Epic runs a failure has paused (#167): the sub-issues that failed or were stopped, and the runs
  * behind them that wait on them. One row per epic run, naming every failure in it (#202). Each
- * opens the epic's Issue focus, where the whole run stands; under it, what happened in words and
- * the buttons that answer it (#203).
+ * opens the epic's Issue focus, where the whole run stands; under it, what happened in words
+ * and the buttons that answer it: Relaunch #n (#203), Close #n (#199).
  */
 function StallList({ stalls }: { stalls: Stall[] }) {
   if (stalls.length === 0) return null;
@@ -140,25 +141,31 @@ function StallList({ stalls }: { stalls: Stall[] }) {
 }
 
 /**
- * One stalled epic run. With one failure, the row is that sub-issue, as it always was. With
- * several, it names them all and takes the epic's title, so relaunching the first can't leave a
- * second one unseen (#202).
+ * One stalled epic run. With one sub-issue holding it, the row is that sub-issue, as it always
+ * was. With several, it names them all and takes the epic's title, so answering the first can't
+ * leave a second one unseen (#202). Each merge off the default branch gets its Close #n (#199).
  */
 function StallRow({ stall: s }: { stall: Stall }) {
   const navigate = useNavigate();
   const [one] = s.by;
   const several = s.by.length > 1;
   const epic = `epic #${s.epic.n}`;
-  const statuses = [...new Set(s.by.map((c) => c.status))].join(' · ');
+  const statuses = [
+    ...new Set(s.by.map((c) => (c.status === 'merged' ? 'merged off default' : c.status))),
+  ].join(' · ');
+  const allMerged = s.merged.length === s.by.length;
   return (
-    <li className="needs-stall">
+    <li
+      className="needs-stall"
+      data-reason={allMerged ? 'merged' : several ? 'several' : one!.status}
+    >
       <button
         type="button"
         className="needs-row"
         data-several={several || undefined}
         onClick={() => void navigate(projectPath(s.projectId, 'issues', { issue: s.epic.n }))}
-        aria-label={`${s.projectName} ${stallText(s)}: ${several ? 'they' : 'it'} ${heldText(s.held)} in ${epic}. Open the epic`}
-        title={`Open epic #${s.epic.n}${s.epic.title ? ` ${s.epic.title}` : ''}, where the whole run stands. A fix merged by hand carries the branch on too.`}
+        aria-label={`${s.projectName} ${several ? '' : `#${one!.n} `}${stallText(s)}: ${several ? 'they' : 'it'} ${heldText(s.held)} in ${epic}`}
+        title={stallHint(s)}
       >
         <span className="needs-n">{s.by.map((c) => `#${c.n}`).join(' ')}</span>
         <span className="needs-row-title">
@@ -168,10 +175,17 @@ function StallRow({ stall: s }: { stall: Stall }) {
           {statuses} · {waited(s.days)}
         </span>
         <span className="needs-held">
-          {several ? `${stallText(s)} · ${heldText(s.held)}` : `${heldText(s.held)} · ${epic}`}
+          {several
+            ? `${stallText(s)} · ${heldText(s.held)}`
+            : `${s.merged.length ? `${stallText(s)}: ` : ''}${heldText(s.held)} · ${epic}`}
         </span>
       </button>
       <StallActions projectId={s.projectId} epic={s.epic.n} causes={s.by} />
+      {s.merged.map((m) => (
+        <div key={m.by} className="needs-stall-act">
+          <CloseMerged projectId={s.projectId} n={m.by} merged={m} />
+        </div>
+      ))}
     </li>
   );
 }

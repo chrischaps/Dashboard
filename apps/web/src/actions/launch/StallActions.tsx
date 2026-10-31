@@ -23,20 +23,26 @@ export function StallActions({
 }: {
   projectId: string;
   epic: number;
-  /** The sub-issues whose runs ended without merging. */
-  causes: readonly { n: number; status: 'failed' | 'stopped' }[];
+  /**
+   * The sub-issues that hold the stall. Only those whose runs failed or were stopped are this
+   * component's; one merged off the default branch (#199) is answered by its Close #n instead.
+   */
+  causes: readonly { n: number; status: 'failed' | 'stopped' | 'merged' }[];
 }) {
   const runs = useSignal((s) => s.state.runs);
   const failures = useMemo(
     () =>
-      causes.map(
-        (c): Failure =>
-          failureOf({ runs }, projectId, epic, c.n) ?? {
-            n: c.n,
-            status: c.status,
-            error: null,
-            started: false,
-          },
+      causes.flatMap((c): Failure[] =>
+        c.status === 'merged'
+          ? []
+          : [
+              failureOf({ runs }, projectId, epic, c.n) ?? {
+                n: c.n,
+                status: c.status,
+                error: null,
+                started: false,
+              },
+            ],
       ),
     [runs, causes, projectId, epic],
   );
@@ -53,6 +59,7 @@ export function StallActions({
     setBusy(null);
   };
 
+  if (failures.length === 0) return null;
   return (
     <div className="stall-act">
       {failures.map((f) => (
