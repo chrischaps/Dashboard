@@ -19,6 +19,12 @@
   real one does ("No job matching" for anything else); and one that ends on its own before
   the stop is skipped, not failed.
 
+  Links (#206): a clean worktree whose ignored node_modules is laid out as pnpm lays it
+  out on Windows, real folders in .pnpm and junctions into them, is removed; and a junction
+  in it that points outside the worktree is unlinked, never followed, so what it points at
+  survives. Git for Windows follows junctions, and stops at the first one left dangling.
+  A path in it past 260 characters doesn't stop the removal either.
+
   Exits 0 when every check passes, 1 otherwise. Removes its temp root either way.
 
 .EXAMPLE
@@ -64,7 +70,7 @@ try {
     G $repo config user.name 'Sweep test'
     G $repo config commit.gpgsign false
     Write-Utf8 (Join-Path $repo 'README.md') "app`n"
-    Write-Utf8 (Join-Path $repo '.gitignore') "target/`n"
+    Write-Utf8 (Join-Path $repo '.gitignore') "target/`nnode_modules/`n"
     G $repo add -A
     G $repo commit --quiet -m 'start'
     G $repo push --quiet origin main
@@ -72,7 +78,7 @@ try {
 
     $wts = Join-Path $root 'wt'
     $wt = @{}
-    foreach ($n in 11..16) {
+    foreach ($n in @(11..16) + 19) {
         $wt[$n] = Join-Path $wts "app-$n"
         G $repo worktree add --quiet -b "issue-$n" $wt[$n] main
     }
@@ -90,6 +96,30 @@ try {
     # 15: a busy Claude session works in it (see agents.json).
     # 16: clean and closed when planned; it gets a commit after the plan, and that commit is
     #     then on origin/main too, so only the moved HEAD should stop it.
+
+    # 19: clean and closed, with an ignored node_modules as pnpm makes it on Windows: real
+    #     folders in .pnpm, and junctions to them from the top and from each other. A
+    #     package sorts before a junction that points at it, as @babel+code-frame does before
+    #     @babel+core/node_modules/@babel/code-frame (#206). One more junction points outside
+    #     the worktree, at a file nothing may delete.
+    $nm = Join-Path $wt[19] 'node_modules'
+    foreach ($pkg in @('a', 'b')) {
+        $dir = Join-Path $nm ".pnpm\$pkg@1.0.0\node_modules\$pkg"
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        Write-Utf8 (Join-Path $dir 'index.js') "module.exports = '$pkg'`n"
+    }
+    function New-Junction([string]$Link, [string]$Target) { & cmd.exe /c mklink /J "$Link" "$Target" | Out-Null }
+    New-Junction (Join-Path $nm '.pnpm\b@1.0.0\node_modules\a') (Join-Path $nm '.pnpm\a@1.0.0\node_modules\a')
+    New-Junction (Join-Path $nm 'a') (Join-Path $nm '.pnpm\a@1.0.0\node_modules\a')
+    New-Junction (Join-Path $nm 'b') (Join-Path $nm '.pnpm\b@1.0.0\node_modules\b')
+    $outside = Join-Path $root 'outside'
+    New-Item -ItemType Directory -Path $outside | Out-Null
+    Write-Utf8 (Join-Path $outside 'precious.txt') "not the worktree's`n"
+    New-Junction (Join-Path $nm 'linked') $outside
+    # And a path past 260 characters, as pnpm's run, which git refuses without core.longpaths.
+    $deep = '\\?\' + (Join-Path $nm ('.pnpm\b@1.0.0\node_modules\b\' + (@('a-folder-name-forty-characters-long-xxxx') * 6 -join '\')))
+    [void][IO.Directory]::CreateDirectory($deep)
+    [IO.File]::WriteAllText("$deep\deep.js", 'x')
 
     # A week-old cache (safe) beside the repos.
     $cache = Join-Path $root 'target-old'
@@ -111,7 +141,7 @@ try {
         [ordered]@{ pid = 999992; id = 'a17a17a1'; sessionId = 'a17a17a1-0000-4000-8000-000000000017'; name = '#17 Done and idle'; cwd = $repo; kind = 'background'; status = 'idle'; startedAt = 0 }
     ))
     $issues = Join-Path $root 'issues.json'
-    Write-Utf8 $issues '{ "11": "CLOSED", "12": "CLOSED", "13": "CLOSED", "14": "CLOSED", "15": "CLOSED", "16": "CLOSED", "17": "CLOSED", "18": "CLOSED" }'
+    Write-Utf8 $issues '{ "11": "CLOSED", "19": "CLOSED","12": "CLOSED", "13": "CLOSED", "14": "CLOSED", "15": "CLOSED", "16": "CLOSED", "17": "CLOSED", "18": "CLOSED" }'
     $env:SWEEP_TEST_AGENTS = $agents
     $env:SWEEP_TEST_ISSUES = $issues
 
@@ -152,6 +182,7 @@ exit 1
     Check ((Item (WtId 14)).verdict -eq 'keep') 'the inventory keeps the claimed worktree'
     Check ((Item (WtId 15)).verdict -eq 'keep') 'the inventory keeps the worktree with a busy session'
     Check ((Item 'session:sess-busy-15').verdict -eq 'keep') 'the inventory keeps the busy session'
+    Check ((Item (WtId 19)).verdict -eq 'safe') 'the inventory calls the clean closed worktree with pnpm junctions safe'
     Check ((Item $cacheId).verdict -eq 'safe') 'the inventory calls the old cache safe'
     $idle = Item 'session:a17a17a1-0000-4000-8000-000000000017'
     Check ($idle.verdict -eq 'safe') 'the inventory calls the idle session on a closed issue safe'
@@ -212,7 +243,7 @@ exit 1
     $ids = Join-Path $root 'ids.txt'
     $idle17 = 'session:a17a17a1-0000-4000-8000-000000000017'
     $gone18 = 'session:b18b18b1-0000-4000-8000-000000000018'
-    Write-Utf8 $ids ((@((WtId 11), (WtId 12), (WtId 13), (WtId 14), (WtId 15), (WtId 16), 'session:sess-busy-15', $idle17, $gone18, $cacheId)) -join "`n")
+    Write-Utf8 $ids ((@((WtId 11), (WtId 19),(WtId 12), (WtId 13), (WtId 14), (WtId 15), (WtId 16), 'session:sess-busy-15', $idle17, $gone18, $cacheId)) -join "`n")
     $reportPath = Join-Path $root 'report.json'
     $r = Invoke-Sweep 'execute.ps1' @('-Plan', $forgedPath, '-PlanHash', $forged.planHash, '-IdsFile', $ids, '-Report', $reportPath)
     Check ($r.Code -eq 0 -and (Test-Path $reportPath)) 'the executor runs the forged plan and writes a report'
@@ -243,6 +274,10 @@ exit 1
     $o = Outcome (WtId 11)
     Check ((-not (Test-Path -LiteralPath $wt[11])) -and $o.outcome -eq 'done') 'control: the clean worktree on a closed issue is removed'
     Check ((& git -C $repo branch --list 'issue-11') -match 'issue-11') '  ...with git worktree remove, so its branch is kept'
+    # #206: git worktree remove failed with 'Directory not empty' on pnpm's junctions.
+    $o = Outcome (WtId 19)
+    Check ((-not (Test-Path -LiteralPath $wt[19])) -and $o.outcome -eq 'done') "the clean worktree with pnpm junctions in its node_modules is removed: $($o.outcome), $($o.reason)"
+    Check (Test-Path -LiteralPath (Join-Path $outside 'precious.txt')) '  ...and the folder a junction in it pointed at, outside it, is untouched'
     $o = Outcome $cacheId
     Check ((-not (Test-Path -LiteralPath $cache)) -and $o.outcome -eq 'done') 'control: the week-old cache is deleted'
 
@@ -257,7 +292,7 @@ exit 1
     Check ($o.outcome -eq 'skipped' -and $o.reason -match 'already ended') "a session that ended before its stop is skipped, not failed: $($o.outcome), $($o.reason)"
     Check ($handed -contains 'stop b18b18b1') '  ...after its stop was tried and found no job'
 
-    Check ($report.counts.done -eq 3 -and $report.counts.skipped -eq 7 -and $report.counts.failed -eq 0) "the report counts 3 done, 7 skipped and none failed (got $($report.counts.done), $($report.counts.skipped) and $($report.counts.failed))"
+    Check ($report.counts.done -eq 4 -and $report.counts.skipped -eq 7 -and $report.counts.failed -eq 0) "the report counts 4 done, 7 skipped and none failed (got $($report.counts.done), $($report.counts.skipped) and $($report.counts.failed))"
     Check ($report.planHash -eq $forged.planHash) 'the report names the plan it ran by its hash'
 }
 finally {

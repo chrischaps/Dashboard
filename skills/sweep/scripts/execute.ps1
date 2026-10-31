@@ -6,7 +6,8 @@
 .DESCRIPTION
   An item runs only if the plan marked it safe, its action isn't manual, and a fresh
   check right now still says safe with the same HEAD. Worktrees go through
-  `git worktree remove` (never --force, never rm -rf) and `git worktree prune`.
+  `git worktree remove` (never --force, never rm -rf) and `git worktree prune`, after the
+  git-ignored folder links inside (pnpm's junctions) are unlinked, since git follows them.
   Cargo caches, and the git-ignored target/ inside a worktree being removed, are
   deleted in parallel. Desktop sessions are never touched; they're listed for the
   user to close. It never runs `claude purge`.
@@ -127,6 +128,54 @@ function Test-CacheStillSafe($Item) {
     return $null
 }
 
+# Git for Windows walks into a junction as if it were a folder (#206): `git worktree remove`
+# deletes what a junction points at, wherever that is, and stops at the first one left
+# dangling. pnpm's node_modules is made of them: it deletes .pnpm/@babel+code-frame, then
+# fails on .pnpm/@babel+core/node_modules/@babel/code-frame, which pointed there, with
+# "Directory not empty", after the worktree's .git is already gone. So before git runs,
+# each folder link in the worktree that git ignores is unlinked, the link alone and never
+# what it points at. Returns $null when none is left, or why git must not run.
+function Remove-IgnoredLinks([string]$Dir) {
+    $long = '\\?\' + [IO.Path]::GetFullPath($Dir).TrimEnd('\')
+    $links = New-Object System.Collections.ArrayList
+    $stack = New-Object System.Collections.Stack
+    try {
+        $stack.Push((New-Object IO.DirectoryInfo $long))
+        while ($stack.Count) {
+            foreach ($c in $stack.Pop().EnumerateDirectories()) {
+                if ($c.Attributes -band [IO.FileAttributes]::ReparsePoint) { [void]$links.Add($c.FullName) }
+                else { $stack.Push($c) }
+            }
+        }
+    }
+    catch { return "Could not look for links in it: $($_.Exception.Message)" }
+    if (-not $links.Count) { return $null }
+    $rel = @{}
+    foreach ($l in $links) { $rel[$l.Substring($long.Length + 1).Replace('\', '/')] = $l }
+    $ignored = @{}
+    $names = @($rel.Keys)
+    for ($at = 0; $at -lt $names.Count; $at += 100) {
+        $chunk = $names[$at..([math]::Min($at + 99, $names.Count - 1))]
+        foreach ($p in (Invoke-Git $Dir (@('check-ignore', '--') + $chunk)).Out) { $ignored["$p"] = $true }
+    }
+    $kept = @($names | Where-Object { -not $ignored.ContainsKey($_) } | Sort-Object)
+    if ($kept.Count) { return "It holds $($kept.Count) link(s) git doesn't ignore, which git worktree remove would follow: $(($kept | Select-Object -First 3) -join ', ')." }
+    foreach ($p in $names) {
+        try { [IO.Directory]::Delete($rel[$p], $false) }
+        catch { return "Could not unlink $p : $($_.Exception.Message)" }
+    }
+    return $null
+}
+
+# What is still in a folder git couldn't remove, so a failure names what blocks it.
+function Get-Leftovers([string]$Dir) {
+    $names = @(Get-ChildItem -LiteralPath $Dir -Force -ErrorAction SilentlyContinue | ForEach-Object { $_.Name } | Sort-Object)
+    if (-not $names.Count) { return '' }
+    $more = $(if ($names.Count -gt 5) { " and $($names.Count - 5) more" } else { '' })
+    $orphan = $(if ($names -notcontains '.git') { ' Its .git is gone, so it is no longer a worktree.' } else { '' })
+    return " Still in it: $(($names | Select-Object -First 5) -join ', ')$more.$orphan"
+}
+
 function Test-SessionStillSafe($Item) {
     $s = $sessions | Where-Object { $_.sessionId -eq $Item.evidence.sessionId } | Select-Object -First 1
     if (-not $s) { return 'The session has already ended.' }
@@ -184,7 +233,8 @@ else {
         & cmd.exe /c rd /s /q "$dir" 2>$null | Out-Null
         if (Test-Path -LiteralPath $dir) {
             # rd gives up on paths past MAX_PATH; robocopy /MIR against an empty folder doesn't.
-            & robocopy.exe $empty $dir /MIR /NFL /NDL /NJH /NJS /NP /R:0 /W:0 2>$null | Out-Null
+            # /XJ: never into a junction (#206); rd unlinks the ones left without following them.
+            & robocopy.exe $empty $dir /MIR /XJ /NFL /NDL /NJH /NJS /NP /R:0 /W:0 2>$null | Out-Null
             & cmd.exe /c rd /s /q "$dir" 2>$null | Out-Null
         }
         [pscustomobject]@{ Path = $dir; Gone = -not (Test-Path -LiteralPath $dir); Ms = $sw.ElapsedMilliseconds }
@@ -219,12 +269,15 @@ else {
         $repoPath = $i.evidence.repoPath
         $touched[(ConvertTo-NormPath $repoPath)] = $repoPath
         if ($i.action.type -eq 'worktree-prune') { Add-Result $i 'done' 'Pruned.' $sw.ElapsedMilliseconds; continue }
+        $why = Remove-IgnoredLinks $i.path
+        if ($why) { Add-Result $i 'failed' $why $sw.ElapsedMilliseconds; Say "  FAILED  $($i.label): $why" 'Red'; continue }
         $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-        $msg = (& git -C $repoPath worktree remove $i.path 2>&1 | ForEach-Object { "$_" }) -join ' '
+        # pnpm's paths run past 260 characters, which git refuses without core.longpaths (#206).
+        $msg = (& git -c core.longpaths=true -C $repoPath worktree remove $i.path 2>&1 | ForEach-Object { "$_" }) -join ' '
         $code = $LASTEXITCODE
         $ErrorActionPreference = $prev
         if ($code -eq 0 -and -not (Test-Path -LiteralPath $i.path)) { Add-Result $i 'done' 'git worktree remove' $sw.ElapsedMilliseconds; Say "  removed $($i.label)" 'Green' }
-        else { Add-Result $i 'failed' "git worktree remove: $msg" $sw.ElapsedMilliseconds; Say "  FAILED  $($i.label): $msg" 'Red' }
+        else { $msg += Get-Leftovers $i.path; Add-Result $i 'failed' "git worktree remove: $msg" $sw.ElapsedMilliseconds; Say "  FAILED  $($i.label): $msg" 'Red' }
     }
     foreach ($rp in $touched.Values) { [void](Invoke-Git $rp @('worktree', 'prune')) }
 
