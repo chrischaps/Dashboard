@@ -11,7 +11,7 @@ import type { RunResult } from '../run.js';
 import type { Store } from '../store/store.js';
 import type { VaultQuery } from '../vault/query.js';
 import { claimRoutes } from './claims.js';
-import { claimsKitRoutes } from './claims-kit.js';
+import { claimsKitRoutes, type KitIO } from './claims-kit.js';
 import { hiddenRoutes } from './hidden.js';
 import { issueRoutes } from './issue.js';
 import { launchRoutes } from './launch.js';
@@ -93,6 +93,11 @@ export interface RouteDeps {
    * collector's `Runner`); tests pass a fake. `now` is the clock a claim's age is read against.
    */
   claims: { runner: Runner; now: () => number };
+  /**
+   * #225: the claims-kit install's git, bash and gh, each with an argument array, and its clock.
+   * Unset: the real ones (`bash` is Git Bash's `bash.exe` on Windows). Tests stub the push or PR.
+   */
+  claimsKit?: Partial<KitIO>;
 }
 
 export type RouteModule = (api: Hono, deps: RouteDeps) => void;
@@ -137,7 +142,10 @@ export const ROUTES: RouteModule[] = [
   hiddenRoutes,
   /** #158: GET /api/statusline, POST /api/statusline/{wire,unwire}, from the empty usage meter. */
   statusLineRoutes,
-  /** #216: GET /api/claims-kit?projectId=, a repo's vendored claims kit against Signal's. */
+  /**
+   * #216: GET /api/claims-kit?projectId=, a repo's vendored claims kit against Signal's.
+   * #225: POST /api/claims-kit/install, the install on a branch, and its PR.
+   */
   claimsKitRoutes,
   /** #209: GET /api/claims/check and POST /api/claims/release, one stale claim from the Board. */
   claimRoutes,
