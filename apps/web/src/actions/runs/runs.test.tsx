@@ -118,20 +118,42 @@ describe('skill runs (#26)', () => {
     expect(runTime(run({ endedAt: '2026-10-28T20:01:05.000Z' }))).toBe('1 m 05 s');
   });
 
-  it('lists the tool calls a failed run had denied, and what the skill said (#90)', () => {
+  it('says what a denied run tried and what to do, in plain words (#90, #195)', () => {
     const result = {
-      error:
-        "claude denied a tool call: nobody can approve a prompt in a skill run, so the skill's allowed-tools must grant it",
+      error: "the agent tried something this skill isn't allowed to do, so the run stopped",
       denials: [{ tool: 'Bash', input: 'powershell -File "C:\\x\\inventory.ps1" -Json' }],
       said: 'INVENTORY DID NOT RUN',
     };
     const html = renderToStaticMarkup(
-      <RunFailure run={run({ status: 'failed', result })} skill={haiku} />,
+      <RunFailure
+        run={run({ status: 'failed', result })}
+        skill={haiku}
+        again="edit and try again…"
+      />,
     );
-    expect(html).toContain('Tools denied');
+    const headline = html.slice(0, html.indexOf('</p>'));
+    expect(headline).toContain('Stopped');
+    expect(headline).toContain('isn’t allowed to');
+    expect(headline).not.toMatch(/allowed-tools|prompt/);
     expect(html).toContain('<code>Bash</code>');
     expect(html).toContain('inventory.ps1&quot; -Json');
-    expect(html).toContain('<p class="run-said">INVENTORY DID NOT RUN</p>');
+    expect(html).toContain('INVENTORY DID NOT RUN');
+    expect(html).toContain('<b>edit and try again…</b>');
+    expect(html).toContain('report /status-haiku, with the command above');
+    // The author's detail is still there, folded away.
+    expect(html).toMatch(/<details[^>]*><summary>for the skill’s author<\/summary>.*allowed-tools/);
+    // A run from before #195 reads the same: the words come from the denials, not the error.
+    const old = renderToStaticMarkup(
+      <RunFailure
+        run={run({
+          status: 'failed',
+          result: { ...result, error: 'claude denied a tool call: … allowed-tools must grant it' },
+        })}
+        skill={haiku}
+      />,
+    );
+    expect(old).not.toContain('claude denied');
+    expect(old).toContain('Run it again');
     // A plain failure stays as it was.
     const plainHtml = renderToStaticMarkup(
       <RunFailure run={run({ status: 'failed', result: { error: 'boom' } })} skill={haiku} />,

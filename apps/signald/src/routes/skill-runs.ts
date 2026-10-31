@@ -214,7 +214,8 @@ async function finish(
       const value = parsed.ok ? parsed.value : parsed.error;
       const one = denials.length === 1;
       const denied: SkillRunDenied = {
-        error: `claude denied ${one ? 'a tool call' : `${denials.length} tool calls`}: nobody can approve a prompt in a skill run, so the skill's allowed-tools must grant ${one ? 'it' : 'them'}`,
+        // Plain words for whoever ran it (#195); the panel adds the skill author's detail.
+        error: `the agent tried ${one ? 'something' : `${denials.length} things`} this skill isn't allowed to do, so the run stopped`,
         denials,
         said: typeof value === 'string' ? value.slice(0, 2000) : null,
       };

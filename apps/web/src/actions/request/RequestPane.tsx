@@ -190,7 +190,7 @@ function RequestPane({ projectId }: { projectId: string }) {
 
         {run && !live && run.status !== 'done' && (
           <>
-            <RunFailure run={run} skill={skill} />
+            <RunFailure run={run} skill={skill} again="edit and try again…" />
             <div className="req-go">
               <span className="label">{draft.text ? 'your draft is kept' : ''}</span>
               <Button onClick={() => edit(projectId, { runId: null })}>edit and try again…</Button>

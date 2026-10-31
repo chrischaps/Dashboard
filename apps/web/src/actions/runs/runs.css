@@ -290,6 +290,50 @@
   white-space: pre-wrap;
 }
 
+/* A denial (#195): what was refused, then what to do, then the author's detail folded away. */
+.run-denied-lead {
+  margin: 8px 0 0;
+  font-size: var(--fs-small);
+  color: var(--text-soft);
+}
+
+.run-said-who {
+  color: var(--text-soft);
+}
+
+.run-denied-next {
+  margin: 10px 0 0;
+  font-size: var(--fs-small);
+  line-height: 1.5;
+  color: var(--text);
+}
+
+.run-denied-next b {
+  font-weight: 600;
+  color: var(--attention-ink);
+}
+
+.run-denied-author {
+  margin: 10px 0 0;
+  font-size: var(--fs-small);
+  color: var(--muted);
+}
+
+.run-denied-author summary {
+  cursor: pointer;
+  width: fit-content;
+}
+
+.run-denied-author p {
+  margin: 6px 0 0;
+  line-height: 1.5;
+}
+
+.run-denied-author code {
+  color: var(--ice);
+  overflow-wrap: anywhere;
+}
+
 .run-history {
   display: flex;
   flex-wrap: wrap;
