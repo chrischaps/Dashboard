@@ -10,6 +10,8 @@ export * from './reduce.ts';
 export * from './vault.ts';
 // M4 (#24): skills and runs.
 export * from './actions.ts';
+// #209: releasing one stale claim from its Board card.
+export * from './claims.ts';
 // M4 (#23): attach, open in desktop, stop and remove a session.
 export * from './sessions.ts';
 // M4 (#26): skill runs with a JSON result.

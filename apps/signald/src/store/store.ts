@@ -270,9 +270,18 @@ export class Store {
       case 'project.upserted': {
         const p = e.project;
         this.stmt(
-          `INSERT OR REPLACE INTO project (id, name, path, remote, aliases, hidden, links)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        ).run(p.id, p.name, p.path, p.remote, json(p.aliases), +p.hidden, json(p.links));
+          `INSERT OR REPLACE INTO project (id, name, path, remote, aliases, hidden, links,
+             claim_style) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).run(
+          p.id,
+          p.name,
+          p.path,
+          p.remote,
+          json(p.aliases),
+          +p.hidden,
+          json(p.links),
+          p.claimStyle ?? null,
+        );
         return;
       }
       case 'project.removed':
@@ -580,6 +589,8 @@ const toProject = (r: Row): Project => ({
   aliases: JSON.parse(str(r.aliases)) as string[],
   hidden: r.hidden === 1,
   links: JSON.parse(str(r.links)) as string[],
+  // #209: only Soba's style is stored; absent is claim-branch, so older rows read as before.
+  ...(r.claim_style === 'issue-branch' ? { claimStyle: 'issue-branch' as const } : {}),
 });
 
 const toWorktree = (r: Row): Worktree => ({

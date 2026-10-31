@@ -1,6 +1,7 @@
 // The entities of DESIGN.md §7, as the daemon stores them and the UI holds them.
 // Timestamps are ISO-8601 strings; sizes are bytes.
 
+import type { ClaimStyle } from './claims.ts';
 import type { DecisionMemo } from './decision-memo.ts';
 import type { FoundPresentation, Presentation } from './presentations.ts';
 import type { PullReview } from './review.ts';
@@ -13,6 +14,11 @@ export interface Project {
   aliases: string[];
   hidden: boolean;
   links: string[];
+  /**
+   * How its claim tool claims an issue (#209). Absent means `claim-branch`, `scripts/issue.sh`'s
+   * `claim/issue-<n>`; only a repo with Soba's `tools/claim.py` says `issue-branch`.
+   */
+  claimStyle?: ClaimStyle;
 }
 
 export interface Worktree {

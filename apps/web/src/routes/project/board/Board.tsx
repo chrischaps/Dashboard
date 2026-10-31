@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from
 import { Link } from 'react-router';
 import { issueKey, pausedOf, pausedRuns, queuedText, type EpicPause } from '@signal/shared';
 import { useSlots } from '../../../actions/launch/budget';
+import { ReleaseClaim } from '../../../actions/claims/ReleaseClaim';
 import { CloseMerged } from '../../../actions/launch/CloseMerged';
 import { PausedActions } from '../../../actions/launch/PausedActions';
 import { QueueMoves } from '../../../actions/launch/QueueMoves';
@@ -58,6 +59,9 @@ export function Board({ projectId }: { projectId: string }) {
     [state.runs, projectId],
   );
   const issueTitle = (n: number) => state.issues[issueKey(projectId, n)]?.title;
+  // #209: a stale claim can be released here only where the claim is its own branch; Soba's
+  // (`issue-branch`) is its work, so its card has no Release.
+  const releasable = state.projects[projectId]?.claimStyle !== 'issue-branch';
 
   const focus = (n: number) => projectPath(projectId, 'board', { issue: n });
   const waiting = lanes.working.filter((c) => c.session.status === 'waiting').length;
@@ -218,6 +222,9 @@ export function Board({ projectId }: { projectId: string }) {
               </>
             }
             hint={issue.claimedBy ?? undefined}
+            actions={
+              stale && releasable ? <ReleaseClaim projectId={projectId} n={issue.n} /> : undefined
+            }
           />
         ))}
       </Lane>

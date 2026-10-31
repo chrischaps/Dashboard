@@ -1,5 +1,5 @@
 import type { Issue, PullRequest, Session, SessionStatus, Snapshot } from '@signal/shared';
-import { epicStage, heldAfterMerge, issueKey, pullSession } from '@signal/shared';
+import { CLAIM_TTL_MS, epicStage, heldAfterMerge, issueKey, pullSession } from '@signal/shared';
 import { blockedRuns, stalls, type BlockedRun, type Stall } from '../../field/epicRuns';
 import { needsYou, type Decision } from '../../field/needs';
 import { pullStatus, STATUS_ORDER as PULL_ORDER, type PullStatus } from '../../field/pulls';
@@ -56,8 +56,8 @@ export interface ClaimCard {
   closeout: boolean;
 }
 
-/** How long a claim lasts before it can be stolen. */
-export const CLAIM_TTL_MS = 24 * 3_600_000;
+/** How long a claim lasts before it can be stolen; signald's release route (#209) uses the same. */
+export { CLAIM_TTL_MS };
 
 export interface ReviewCard {
   pr: PullRequest;

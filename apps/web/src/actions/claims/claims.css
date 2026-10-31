@@ -1,0 +1,89 @@
+/*
+ * Release on a stale claim (#209). The claimed lane is drawn in signal blue; a stale claim's age
+ * is already amber, so its one action is amber words, and the confirm opens inside the card,
+ * full width under it, with a cold glass and an amber edge: a thing to read before pressing.
+ */
+
+.rc {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.rc-go {
+  padding: 0 2px;
+  font: inherit;
+  line-height: 1.2;
+  color: var(--attention-ink);
+  background: none;
+  border: 0;
+  border-bottom: 1px dotted currentColor;
+  border-radius: 0;
+  cursor: pointer;
+}
+.rc-go:hover:not(:disabled),
+.rc-go:focus-visible {
+  background: rgb(255 159 67 / 0.08);
+}
+.rc-go:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 1px;
+}
+.rc-go:disabled {
+  color: var(--muted);
+  cursor: progress;
+}
+
+.rc-said {
+  color: var(--text-soft);
+}
+
+.rc-error {
+  color: var(--alarm);
+  letter-spacing: 0.02em;
+  text-align: right;
+}
+
+.rc-confirm {
+  flex: 1 1 100%;
+  margin: 2px 0 4px;
+  padding: 10px 12px;
+  box-sizing: border-box;
+  text-align: left;
+  white-space: normal;
+  color: var(--text);
+  background: rgb(8 18 28 / 0.94);
+  backdrop-filter: blur(14px);
+  border-left: 2px solid var(--attention);
+  font-size: var(--fs-small);
+}
+
+.rc-q {
+  margin: 0 0 6px;
+  font-family: var(--face-display);
+  font-size: var(--fs-title);
+  letter-spacing: 0.04em;
+}
+
+.rc-lines {
+  display: grid;
+  gap: 4px;
+  margin: 0 0 10px;
+  padding-left: 16px;
+  color: var(--text-soft);
+  line-height: 1.4;
+}
+.rc-lines li[data-tone='work'] {
+  color: var(--signal);
+}
+.rc-lines li[data-tone='refused'] {
+  color: var(--attention-ink);
+}
+
+.rc-do {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}

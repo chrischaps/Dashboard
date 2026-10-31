@@ -267,6 +267,7 @@ a.board-card-body:focus-visible {
 /* Controls under a card, outside its link (#151, #153). */
 .board-card-actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   padding: 2px 6px 4px;
   font-size: var(--fs-label);

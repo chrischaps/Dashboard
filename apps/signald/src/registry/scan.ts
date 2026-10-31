@@ -1,4 +1,4 @@
-import { readdirSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, statSync } from 'node:fs';
 import { basename } from 'node:path';
 import type { Project, Worktree } from '@signal/shared';
 import { run } from '../run.js';
@@ -123,6 +123,8 @@ export async function scanRegistry(config: RegistryConfig, home?: string): Promi
       hidden: false,
       links: [],
     };
+    // #209: Soba's claim is its work branch, so the Board offers no Release there.
+    if (existsSync(`${project.path}/tools/claim.py`)) project.claimStyle = 'issue-branch';
     projects.push(project);
     for (const label of [id, name, ...folders]) byLabel.set(label.toLowerCase(), project);
 
