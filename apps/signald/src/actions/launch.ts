@@ -10,6 +10,7 @@ import {
   type EpicEdge,
   type EpicGraph,
   type EpicHold,
+  type EpicPause,
   type EpicRunAnswer,
   type EpicRunBody,
   type Issue,
@@ -37,7 +38,9 @@ import {
   isRunLive,
   issueKey,
   joinedAt,
+  mergedOffDefault,
   pausedOf,
+  pullSubIssue,
   pausingOf,
   queueOf,
   queuedPlace,
@@ -569,10 +572,16 @@ export interface Launcher {
   /**
    * Re-reads every blocked run against its epic's graph, the issues in `closed` counted closed
    * (a `pr.merged`'s, ahead of the issue's own update). A run with no open blocker left joins the
-   * queue, where `drain` starts it; one whose own sub-issue closed ends `stopped`. Synchronous,
-   * as `drain` and `cancel` are, so a release, a drain and a cancel can't interleave.
+   * queue, where `drain` starts it; one whose own sub-issue closed ends `stopped`. A sub-issue
+   * whose PR merged off the default branch is still open, and pauses the runs behind it (#199,
+   * `paused`). Synchronous, as `drain` and `cancel` are, so a release, a drain and a cancel
+   * can't interleave.
    */
-  release(closed?: readonly { projectId: string; n: number }[]): { released: Run[]; ended: Run[] };
+  release(closed?: readonly { projectId: string; n: number }[]): {
+    released: Run[];
+    ended: Run[];
+    paused: Run[];
+  };
   /** A sub-issue's run failed or was stopped: the blocked runs behind it are marked paused. */
   pauseBehind(ended: Run): Run[];
   /** Ends every blocked and queued run of the epic, `stopped`. Started sessions carry on. */
@@ -1249,6 +1258,31 @@ export function launcher(deps: LauncherDeps): Launcher {
       const graphs = new Map<string, EpicGraph | null>();
       const released: Run[] = [];
       const ended: Run[] = [];
+      const paused: Run[] = [];
+      // #199: PRs merged into a branch that isn't the default. GitHub closed nothing for them, so
+      // their sub-issues stay open, and what's behind them would start from a default that hasn't
+      // got the work. Each holds its branch of the graph, as a failure does, until it's closed.
+      const offDefault = Object.values(state.pulls).filter(mergedOffDefault);
+      const allRuns = Object.values(state.runs);
+      const mergedPause = (run: Run, hold: EpicHold, graph: EpicGraph): EpicPause | null => {
+        if (hold.paused) return null;
+        const open = new Set(graph.nodes.filter((n) => n.state !== 'done').map((n) => n.n));
+        for (const pr of offDefault) {
+          if (pr.projectId !== run.projectId) continue;
+          const by = pullSubIssue(pr, allRuns, open);
+          if (by === null || by === run.issueN) continue;
+          if (!hold.closeOut && !behind(graph.edges, by).has(run.issueN!)) continue;
+          return {
+            by,
+            status: 'merged',
+            at: new Date().toISOString(),
+            pr: pr.n,
+            base: pr.baseRef,
+            defaultRef: pr.defaultRef!,
+          };
+        }
+        return null;
+      };
       for (const run of occupancy().runs) {
         const hold = epicHold(run);
         if (!hold || !run.projectId) continue;
@@ -1282,12 +1316,14 @@ export function launcher(deps: LauncherDeps): Launcher {
           continue;
         }
         const now = splitBlockers(waitingOn);
-        if (sameBlockers(now, hold)) continue;
-        const next: EpicHold = { ...hold, ...now };
+        const merged = mergedPause(run, hold, graph);
+        if (sameBlockers(now, hold) && !merged) continue;
+        const next: EpicHold = { ...hold, ...now, ...(merged ? { paused: merged } : {}) };
         if (!now.elsewhere) delete next.elsewhere;
-        runs.update(run.id, { result: next });
+        const updated = runs.update(run.id, { result: next });
+        if (merged) paused.push(updated);
       }
-      return { released, ended };
+      return { released, ended, paused };
     },
 
     pauseBehind(ended) {

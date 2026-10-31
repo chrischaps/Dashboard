@@ -2,9 +2,10 @@ import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from
 import { Link } from 'react-router';
 import { issueKey, pausedOf, pausedRuns, queuedText } from '@signal/shared';
 import { useSlots } from '../../../actions/launch/budget';
+import { CloseMerged } from '../../../actions/launch/CloseMerged';
 import { PausedActions } from '../../../actions/launch/PausedActions';
 import { QueueMoves } from '../../../actions/launch/QueueMoves';
-import { heldText, waitingText } from '../../field/epicRuns';
+import { heldText, stallHint, stallText, waitingText } from '../../field/epicRuns';
 import { useSignal } from '../../../store/signal';
 import { Pane } from '../../../ui/Pane';
 import { waited, type Decision } from '../../field/needs';
@@ -171,9 +172,11 @@ export function Board({ projectId }: { projectId: string }) {
               </>
             }
             hint={
-              b.paused
-                ? `#${b.paused.by} ${b.paused.status}: relaunch it, or merge a fix by hand, and this branch carries on`
-                : 'Takes no slot until a merge releases it'
+              b.paused?.status === 'merged'
+                ? `#${b.paused.by} merged into ${b.paused.base}, so GitHub left it open: close it once ${b.paused.base} will reach ${b.paused.defaultRef}, and this branch carries on`
+                : b.paused
+                  ? `#${b.paused.by} ${b.paused.status}: relaunch it, or merge a fix by hand, and this branch carries on`
+                  : 'Takes no slot until a merge releases it'
             }
           />
         ))}
@@ -348,10 +351,15 @@ export function Board({ projectId }: { projectId: string }) {
             title={s.by.title ?? `#${s.by.n}`}
             note={
               <>
-                ✗ {s.by.status} · {heldText(s.held)}
+                {s.merged ? '⤳' : '✗'} {stallText(s)} · {heldText(s.held)}
               </>
             }
-            hint={`Epic #${s.epic.n}: relaunch #${s.by.n}, merge a fix by hand, or cancel the epic run`}
+            hint={stallHint(s)}
+            actions={
+              s.merged ? (
+                <CloseMerged projectId={s.projectId} n={s.by.n} merged={s.merged} />
+              ) : undefined
+            }
           />
         ))}
       </Lane>

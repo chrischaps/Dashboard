@@ -2,6 +2,7 @@ import { useEffect, useMemo } from 'react';
 import { create } from 'zustand';
 import {
   CANCEL_EPIC_PATH,
+  CLOSE_MERGED_PATH,
   LAUNCH_BUDGET_PATH,
   cancelQueuedPath,
   pauseSessionPath,
@@ -188,6 +189,13 @@ export async function cancelQueued(runId: string): Promise<string | null> {
  */
 export const cancelEpicRun = (projectId: string, epic: number): Promise<string | null> =>
   post(CANCEL_EPIC_PATH, { projectId, epic });
+
+/**
+ * Closes a sub-issue whose PR merged off the default branch (#199), from its stall; signald
+ * comments with the PR and the base. signald's error, or null.
+ */
+export const closeMerged = (projectId: string, n: number): Promise<string | null> =>
+  post(CLOSE_MERGED_PATH, { projectId, n });
 
 /** POSTs `json` and answers with signald's error, or null. */
 async function post(path: string, json: unknown): Promise<string | null> {

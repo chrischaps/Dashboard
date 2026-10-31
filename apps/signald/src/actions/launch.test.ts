@@ -17,6 +17,7 @@ import type {
 } from '@signal/shared';
 import {
   CANCEL_EPIC_PATH,
+  CLOSE_MERGED_PATH,
   CLOSE_OUT_BRIEF,
   LAUNCH_BUDGET_PATH,
   LAUNCH_EPIC_PATH,
@@ -1376,7 +1377,7 @@ describe('the agent budget and the launch queue (#132)', () => {
         const ids = idsOf(answer.outcomes);
 
         // Nothing has merged: a release changes nothing.
-        expect(l.release()).toEqual({ released: [], ended: [] });
+        expect(l.release()).toEqual({ released: [], ended: [], paused: [] });
 
         // A's PR merges; its issue hasn't been re-read yet, but the merge says it closes #601.
         const { released } = l.release([{ projectId: CAP, n: A }]);
@@ -1670,6 +1671,164 @@ describe('the agent budget and the launch queue (#132)', () => {
         expect(after.run(ids[B])!.status).toBe('running');
         expect(after.run(ids.close)!.result).toMatchObject({ blockedBy: [B, C] });
         after.close();
+      });
+
+      /**
+       * #199: a sub-issue's PR merged into a branch that isn't the default, as FlintKart #15 went
+       * into feature/glow-up: GitHub links no issue to it (`closes: []`) and closes nothing.
+       */
+      const mergedOff = (n: number, headRef: string, title: string) => {
+        const e = merged(n, []);
+        return {
+          ...e,
+          pr: { ...e.pr, title, headRef, baseRef: 'feature/glow-up', defaultRef: 'main' },
+        };
+      };
+      /** The worktree branch claude made for an issue's run: `worktree-signal-601-ab12`. */
+      const branchOf = (store: Store, id: string) => {
+        const args = store.run(id)!.args;
+        return `worktree-${args[args.indexOf('--worktree') + 1]}`;
+      };
+
+      it("a merge off the default branch releases nothing: it pauses what's behind, naming the base (#199)", async () => {
+        const store = seeded();
+        store.publishAll(epicOf(true));
+        const { claude } = manyClaude();
+        const { l } = epicLauncher(store, claude, null);
+        const answer = await l.launchEpic(epicBody());
+        if (!answer.ok) throw new Error(answer.error);
+        const ids = idsOf(answer.outcomes);
+
+        // A's PR merges into feature/glow-up, from A's own worktree; GitHub links no issue to it.
+        store.publish(mergedOff(700, branchOf(store, ids[A]), 'Make it shine'));
+        const { released, paused } = l.release();
+        expect(released).toEqual([]);
+        expect(paused.map((r) => r.id).sort()).toEqual([ids[B], ids[C], ids.close].sort());
+        expect(store.run(ids[B])!.result).toMatchObject({
+          blockedBy: [A],
+          paused: {
+            by: A,
+            status: 'merged',
+            pr: 700,
+            base: 'feature/glow-up',
+            defaultRef: 'main',
+          },
+        });
+        expect(statusOf(store, ids)).toMatchObject({
+          [B]: 'blocked',
+          [C]: 'blocked',
+          [D]: 'running',
+          close: 'blocked',
+        });
+        // Read again, it's the same stall: nothing moves, nothing is paused twice.
+        expect(l.release()).toEqual({ released: [], ended: [], paused: [] });
+
+        // Chris closes A (Close #601): B and C are released; the close-out still waits on them.
+        store.publish(issue(A, 'closed'));
+        expect(
+          l
+            .release()
+            .released.map((r) => r.issueN)
+            .sort(),
+        ).toEqual([B, C]);
+        expect(store.run(ids.close)!.status).toBe('blocked');
+        store.close();
+      });
+
+      it('ties a merge to its sub-issue by a title ending (#n) when no run made its branch (#199)', async () => {
+        const store = seeded();
+        store.publishAll(epicOf());
+        const { claude } = manyClaude();
+        const { l } = epicLauncher(store, claude, null);
+        const answer = await l.launchEpic(epicBody());
+        if (!answer.ok) throw new Error(answer.error);
+        const ids = idsOf(answer.outcomes);
+        // A PR that only mentions A in passing ties to nothing, and holds nothing.
+        store.publish(mergedOff(700, 'tidy-up', `Tidy before #${A} lands`));
+        expect(l.release().paused).toEqual([]);
+        // A merge into the default branch is an ordinary one: it pauses nothing.
+        const e = merged(701, []);
+        store.publish({
+          ...e,
+          pr: { ...e.pr, title: `Shine (#${A})`, headRef: 'shine', defaultRef: 'main' },
+        });
+        expect(l.release().paused).toEqual([]);
+        // One off default, titled as `scripts/issue.sh land` titles them, holds A's branch.
+        store.publish(mergedOff(702, 'chris/shine', `Make it shine (#${A})`));
+        expect(
+          l
+            .release()
+            .paused.map((r) => r.id)
+            .sort(),
+        ).toEqual([ids[B], ids[C], ids.close].sort());
+        store.close();
+      });
+
+      it('through the route: a merge off default stalls, and Close #n releases the branch (#199)', async () => {
+        const { config, dbPath } = setup(null);
+        const store = opened(dbPath);
+        store.publishAll(epicOf());
+        // A GitHub project, so Signal may act on it.
+        const project = store.snapshot().projects[CAP]!;
+        store.publish({
+          kind: 'project.upserted',
+          project: { ...project, remote: 'https://github.com/chrischaps/thecapitol.git' },
+        });
+        const { claude, launches } = manyClaude();
+        const gh: string[][] = [];
+        const app = createApp(config, {
+          store,
+          claude,
+          spawn: noGit,
+          gh: (args) => {
+            gh.push(args);
+            return Promise.resolve(ok('✓ Closed issue chrischaps/thecapitol#601\n'));
+          },
+        });
+        const post = (path: string, json: unknown, token: string | null = config.token) =>
+          app.request(at(path), {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              ...(token ? { 'x-signal-token': token } : {}),
+            },
+            body: JSON.stringify(json),
+          });
+        const res = await post(LAUNCH_EPIC_PATH, epicBody());
+        const ids = idsOf(((await res.json()) as EpicRunAnswer).outcomes);
+
+        // Before any stall, Close #n is refused: it closes only what a stall names.
+        expect((await post(CLOSE_MERGED_PATH, { projectId: CAP, n: A })).status).toBe(409);
+
+        // The collector sees A's PR merged into feature/glow-up, linking no issue.
+        store.publish(mergedOff(700, branchOf(store, ids[A]), 'Make it shine'));
+        await expect
+          .poll(() => store.run(ids[B])!.result)
+          .toMatchObject({ paused: { by: A, status: 'merged', base: 'feature/glow-up' } });
+        expect(statusOf(store, ids)).toMatchObject({ [B]: 'blocked', [C]: 'blocked' });
+
+        expect((await post(CLOSE_MERGED_PATH, { projectId: CAP, n: A }, null)).status).toBe(403);
+        expect((await post(CLOSE_MERGED_PATH, { projectId: CAP, n: B })).status).toBe(409);
+        expect(gh).toEqual([]);
+        const closed = await post(CLOSE_MERGED_PATH, { projectId: CAP, n: A });
+        expect(closed.status).toBe(200);
+        expect(gh).toHaveLength(1);
+        expect(gh[0]!.slice(0, 7)).toEqual([
+          'issue',
+          'close',
+          '601',
+          '--repo',
+          CAP,
+          '--reason',
+          'completed',
+        ]);
+        expect(gh[0]![7]).toMatch(/^--comment=.*#700 into `feature\/glow-up`, not `main`/);
+        // The next tick releases B and C, with no poll of GitHub between.
+        await expect.poll(() => store.run(ids[C])!.status).toBe('running');
+        expect(store.run(ids[B])!.status).toBe('running');
+        expect(store.snapshot().issues[`${CAP}#${A}`]!.state).toBe('closed');
+        expect(launches.map((x) => whatFor(x.args))).toEqual(['#601', '#602', '#603']);
+        store.close();
       });
 
       it('cancelling the epic stops what waits, and leaves what started running', async () => {

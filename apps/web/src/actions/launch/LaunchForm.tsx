@@ -628,11 +628,13 @@ function stageText(stage: Stage) {
     case 'queued':
       return `⧗ ${queuedText(stage.position, stage.of)}`;
     case 'blocked':
-      return stage.paused !== null
-        ? `◌ paused · #${stage.paused} didn’t finish`
-        : stage.closeOut
-          ? `◌ blocked · runs when all ${stage.waitingOn.length} close`
-          : `◌ blocked · waits on ${stage.waitingOn.join(', ')}`;
+      return stage.mergedInto
+        ? `◌ paused · #${stage.paused} merged into ${stage.mergedInto}`
+        : stage.paused !== null
+          ? `◌ paused · #${stage.paused} didn’t finish`
+          : stage.closeOut
+            ? `◌ blocked · runs when all ${stage.waitingOn.length} close`
+            : `◌ blocked · waits on ${stage.waitingOn.join(', ')}`;
     case 'paused':
       return '‖ paused · resume it from the Field';
     case 'starting':

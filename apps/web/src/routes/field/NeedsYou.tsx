@@ -7,7 +7,8 @@ import { needsYou, waited, type Decision } from './needs';
 import { useNavigate } from 'react-router';
 import { prFocusPath } from '../project/pr/open';
 import { projectPath } from '../project/route';
-import { heldText, stalls, type Stall } from './epicRuns';
+import { heldText, stallHint, stallText, stalls, type Stall } from './epicRuns';
+import { CloseMerged } from '../../actions/launch/CloseMerged';
 import { checksLabel, reviewQueue, sizeLabel, type ReviewPull } from './pulls';
 import { FreshnessTag, useFreshness } from '../../ui/Freshness';
 import './NeedsYou.css';
@@ -130,23 +131,29 @@ function StallList({ stalls }: { stalls: Stall[] }) {
       </h3>
       <ol className="needs-list">
         {stalls.map((s) => (
-          <li key={s.key}>
+          <li key={s.key} data-reason={s.merged ? 'merged' : s.by.status}>
             <button
               type="button"
               className="needs-row"
               onClick={() => void navigate(projectPath(s.projectId, 'issues', { issue: s.epic.n }))}
-              aria-label={`${s.projectName} #${s.by.n} ${s.by.status}: it ${heldText(s.held)} in epic #${s.epic.n}`}
-              title={`Epic #${s.epic.n}${s.epic.title ? ` ${s.epic.title}` : ''}: relaunch #${s.by.n}, merge a fix by hand, or cancel the run`}
+              aria-label={`${s.projectName} #${s.by.n} ${stallText(s)}: it ${heldText(s.held)} in epic #${s.epic.n}`}
+              title={stallHint(s)}
             >
               <span className="needs-n">#{s.by.n}</span>
               <span className="needs-row-title">{s.by.title ?? `#${s.by.n}`}</span>
               <span className="needs-age">
-                {s.by.status} · {waited(s.days)}
+                {s.merged ? 'merged off default' : s.by.status} · {waited(s.days)}
               </span>
               <span className="needs-held">
+                {s.merged && `${stallText(s)}: `}
                 {heldText(s.held)} · epic #{s.epic.n}
               </span>
             </button>
+            {s.merged && (
+              <div className="needs-stall-act">
+                <CloseMerged projectId={s.projectId} n={s.by.n} merged={s.merged} />
+              </div>
+            )}
           </li>
         ))}
       </ol>
