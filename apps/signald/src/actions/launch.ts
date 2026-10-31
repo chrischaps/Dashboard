@@ -4,7 +4,6 @@ import { homedir, tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  CLOSE_OUT_BRIEF,
   LAUNCH_MODELS,
   LAUNCH_MODES,
   type EpicEdge,
@@ -31,7 +30,9 @@ import {
   type Snapshot,
   LINK_GRACE_MS,
   RESUME_PROMPT,
+  closeOutBrief,
   closeOutSkill,
+  epicBaseBrief,
   epicGraph,
   epicHold,
   epicOf,
@@ -181,7 +182,7 @@ export interface Planned {
  * a session to its issue.
  */
 export function plan(
-  body: LaunchBody,
+  body: LaunchBody & EpicBase,
   project: Project,
   titles: Map<number, string>,
   skill: Skill | null,
@@ -225,6 +226,11 @@ const CLOUD_ALONE =
   "on open questions and list them in the pull request. If you can't push or open one, say so " +
   'plainly in your last message and summarise the diff there.';
 
+/** An epic run's sub-issue (#200): the line, after the brief, that says where its PR goes. */
+export interface EpicBase {
+  base?: string;
+}
+
 /** An issue's text as Signal read it at launch, or why it couldn't. */
 export type IssueText = { ok: true; body: string } | { ok: false; error: string };
 
@@ -235,7 +241,7 @@ export type IssueText = { ok: true; body: string } | { ok: false; error: string 
  * an issue's text, the prompt carries it, and it says the rest out loud too.
  */
 export function launchPrompt(
-  body: Pick<LaunchBody, 'brief' | 'present'>,
+  body: Pick<LaunchBody, 'brief' | 'present'> & EpicBase,
   project: Pick<Project, 'id'>,
   issues: readonly number[],
   titles: Map<number, string>,
@@ -244,7 +250,12 @@ export function launchPrompt(
 ): string {
   const brief = body.brief.trim();
   const present = body.present ? (texts ? CLOUD_PRESENT_ON : PRESENT_ON) : PRESENT_OFF;
-  if (skill) return slashPrompt(skill.name, [issues.join(' '), brief, present].join(' '));
+  const base = body.base ?? '';
+  if (skill)
+    return slashPrompt(
+      skill.name,
+      [issues.join(' '), brief, base, present].filter(Boolean).join(' '),
+    );
   const lines = issues.map((n) => {
     const title = titles.get(n);
     const head = `Issue #${n} in ${project.id}${title ? `: ${title}` : ''}`;
@@ -265,6 +276,7 @@ export function launchPrompt(
         ? 'Work on it, and open a pull request that closes it.'
         : 'Ask what to work on.'),
   );
+  if (base) lines.push(base);
   if (texts) lines.push(CLOUD_ALONE);
   lines.push(present);
   return lines.join('\n');
@@ -1164,7 +1176,12 @@ export function launcher(deps: LauncherDeps): Launcher {
           .map((i) => [i.n, i.title]),
       );
       const planned = plan(
-        { ...body, issues: todo.map((n) => n.n), perIssue: true },
+        {
+          ...body,
+          issues: todo.map((n) => n.n),
+          perIssue: true,
+          base: epicBaseBrief(body.epic, project.defaultBranch),
+        },
         project,
         titles,
         skill,
@@ -1177,7 +1194,7 @@ export function launcher(deps: LauncherDeps): Launcher {
         issues: [body.epic],
         name: sessionName([body.epic], new Map([[body.epic, `close out ${epic.title}`]]), null),
         prompt: launchPrompt(
-          { brief: closer ? '' : CLOSE_OUT_BRIEF, present: body.present },
+          { brief: closer ? '' : closeOutBrief(project.defaultBranch), present: body.present },
           project,
           [body.epic],
           titles,

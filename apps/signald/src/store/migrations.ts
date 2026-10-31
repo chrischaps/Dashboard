@@ -294,10 +294,17 @@ export const MIGRATIONS: readonly string[] = [
   ALTER TABLE pull_request ADD COLUMN default_ref TEXT;
   `,
 
-  // Migration 14 (#209): how a project's claim tool claims an issue, so the Board offers Release
+  // Migration 14 (#200, an epic run's base): the repo's default branch on the project too, so
+  // Run this epic… can say where the work lands before any PR exists, and a PR on another base
+  // can be flagged before it merges. NULL until the GitHub collector reads the repo.
+  /* 14 */ `
+  ALTER TABLE project ADD COLUMN default_branch TEXT;
+  `,
+
+  // Migration 15 (#209): how a project's claim tool claims an issue, so the Board offers Release
   // on a stale claim only where the claim is its own branch. NULL is `claim-branch`
   // (`scripts/issue.sh`); 'issue-branch' is Soba's `tools/claim.py`, whose claim is the work.
-  /* 14 */ `
+  /* 15 */ `
   ALTER TABLE project ADD COLUMN claim_style TEXT;
   `,
 ];

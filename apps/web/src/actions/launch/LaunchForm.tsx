@@ -9,6 +9,7 @@ import {
   closeOutSkill,
   closeOutText,
   dockedSkills,
+  epicBaseText,
   epicGraph,
   queuedText,
   skillCommand,
@@ -122,6 +123,8 @@ export function LaunchForm({ request, onClose }: { request: LaunchRequest; onClo
     () => (epicN === null ? null : liveEpicRun({ runs }, projectId, epicN)),
     [runs, projectId, epicN],
   );
+  // #200: where the run's PRs must merge. Only a merge into the default branch closes an issue.
+  const defaultBranch = projects[projectId]?.defaultBranch ?? null;
   // `/close-epic n` where the project has that skill; elsewhere signald asks for it in words.
   const closeOut = epicN === null ? '' : closeOutText(epicN, closeOutSkill(skills, projectId));
 
@@ -320,6 +323,12 @@ export function LaunchForm({ request, onClose }: { request: LaunchRequest; onClo
                   </h3>
                   {layout && <span className="lf-epic-plan">{epicPlanText(layout, closeOut)}</span>}
                 </header>
+                {/* #200: above the graph, so it's read before Start, however tall the graph. */}
+                <p className="lf-epic-base">
+                  <span className="label">lands on</span>
+                  {defaultBranch && <code className="lf-epic-branch">{defaultBranch}</code>}
+                  <span>{epicBaseText(defaultBranch)}</span>
+                </p>
                 {layout ? (
                   <>
                     <EpicGraph layout={layout} label={`Sub-issues of #${epicN}`} />

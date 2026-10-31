@@ -6,7 +6,15 @@ import { ReleaseClaim } from '../../../actions/claims/ReleaseClaim';
 import { CloseMerged } from '../../../actions/launch/CloseMerged';
 import { PausedActions } from '../../../actions/launch/PausedActions';
 import { QueueMoves } from '../../../actions/launch/QueueMoves';
-import { failedText, heldText, stallHint, stallText, waitingText } from '../../field/epicRuns';
+import {
+  failedText,
+  heldText,
+  offBaseHint,
+  offBaseText,
+  stallHint,
+  stallText,
+  waitingText,
+} from '../../field/epicRuns';
 import { useSignal } from '../../../store/signal';
 import { Pane } from '../../../ui/Pane';
 import { waited, type Decision } from '../../field/needs';
@@ -246,7 +254,7 @@ export function Board({ projectId }: { projectId: string }) {
         }
         empty="no open PRs"
       >
-        {lanes.review.map(({ pr, status, issue, session }) => {
+        {lanes.review.map(({ pr, status, issue, session, offBase }) => {
           const checks = checksLabel(pr);
           const merge = mergeLabel(pr);
           const why = blocker(pr);
@@ -255,6 +263,7 @@ export function Board({ projectId }: { projectId: string }) {
               key={pr.n}
               tone="review"
               status={status}
+              flagged={offBase != null}
               n={pr.n}
               to={prFocus(pr.n)}
               title={pr.title}
@@ -271,6 +280,11 @@ export function Board({ projectId }: { projectId: string }) {
                     </span>
                   )}
                   {session && <span className="board-here"> · ● {session.status}</span>}
+                  {offBase && (
+                    <span className="board-off-base">
+                      <br />◆ {offBaseText(offBase)}
+                    </span>
+                  )}
                 </>
               }
               facts={
@@ -280,7 +294,11 @@ export function Board({ projectId }: { projectId: string }) {
                   <span>{sizeLabel(pr)}</span>
                 </>
               }
-              hint={`${pr.headRef} → ${pr.baseRef}`}
+              hint={
+                offBase
+                  ? `${pr.headRef} → ${pr.baseRef} · ${offBaseHint(offBase, pr.n)}`
+                  : `${pr.headRef} → ${pr.baseRef}`
+              }
             />
           );
         })}

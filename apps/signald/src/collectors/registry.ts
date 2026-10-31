@@ -1,5 +1,5 @@
 import { existsSync, watch, type FSWatcher } from 'node:fs';
-import type { SignalEvent, Snapshot, Worktree } from '@signal/shared';
+import type { Project, SignalEvent, Snapshot, Worktree } from '@signal/shared';
 import { basename, dirname } from 'node:path';
 import {
   LOCAL_CONFIG_FILE,
@@ -191,11 +191,16 @@ export function diffRegistry(state: Snapshot, scan: RegistryScan, roots: string[
   );
 
   const projects = new Set<string>();
-  for (const project of scan.projects) {
-    projects.add(project.id);
-    ours.add(project.id);
-    if (!same(state.projects[project.id], project))
-      events.push({ kind: 'project.upserted', project });
+  for (const scanned of scan.projects) {
+    projects.add(scanned.id);
+    ours.add(scanned.id);
+    // The default branch is the GitHub collector's (#200): a scan keeps what it read.
+    const current = state.projects[scanned.id];
+    const project: Project =
+      current?.defaultBranch != null
+        ? { ...scanned, defaultBranch: current.defaultBranch }
+        : scanned;
+    if (!same(current, project)) events.push({ kind: 'project.upserted', project });
   }
 
   const worktrees = new Set<string>();

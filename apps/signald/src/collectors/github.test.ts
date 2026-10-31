@@ -33,6 +33,8 @@ interface RepoFixture {
   open: ReturnType<typeof issueNode>[];
   closed?: (ReturnType<typeof issueNode> & { closedAt: string })[];
   suites?: { status: string; conclusion: string | null; createdAt: string; id: number }[];
+  /** `defaultBranchRef.name` (#200); left out, the answer names no default branch. */
+  defaultBranch?: string;
 }
 
 function body(repo: RepoFixture) {
@@ -47,6 +49,7 @@ function body(repo: RepoFixture) {
         },
         closed: { nodes: repo.closed ?? [] },
         defaultBranchRef: {
+          ...(repo.defaultBranch ? { name: repo.defaultBranch } : {}),
           target: {
             history: {
               nodes: [
@@ -177,6 +180,33 @@ describe('github collector', () => {
       [3, 'success'],
       [2, 'success'],
     ]);
+  });
+
+  it("carries the repo's default branch onto its project, once, and keeps it through a scan (#200)", async () => {
+    let defaultBranch: string | undefined = 'master';
+    const { store, clock, poller } = setup(() => ok({ open: [issueNode(1)], defaultBranch }));
+    store.publish({ kind: 'project.upserted', project: project('chrischaps/flintkart') });
+    await poller.tick();
+    expect(store.snapshot().projects['chrischaps/flintkart']!.defaultBranch).toBe('master');
+
+    // The same answer again is no news.
+    const before = store.cursor();
+    clock.advance(16 * 60_000);
+    await poller.tick();
+    expect(store.cursor()).toBe(before);
+
+    // An answer without a name (an empty repo) leaves the last one standing.
+    defaultBranch = undefined;
+    clock.advance(16 * 60_000);
+    await poller.tick();
+    expect(store.snapshot().projects['chrischaps/flintkart']!.defaultBranch).toBe('master');
+
+    // A repo whose default moved says so on the next poll.
+    defaultBranch = 'main';
+    clock.advance(16 * 60_000);
+    await poller.tick();
+    expect(store.snapshot().projects['chrischaps/flintkart']!.defaultBranch).toBe('main');
+    store.close();
   });
 
   it('keeps claims, publishes nothing when nothing moved, and closes issues that left', async () => {

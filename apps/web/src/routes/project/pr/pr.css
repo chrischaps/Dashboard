@@ -121,6 +121,20 @@
 .prfocus-facts dd[data-tone='attention'] {
   color: var(--attention-ink);
 }
+
+/* #200: the PR merges off the default branch, so its sub-issue won't close and the epic run
+   behind it would stall. The line says so; the small print says why and what to type. */
+.prfocus-off-base-why {
+  display: block;
+  margin-top: 4px;
+  color: var(--text-soft);
+  font-size: var(--fs-label);
+  line-height: 1.45;
+}
+.prfocus-off-base-why code {
+  color: var(--text);
+  white-space: nowrap;
+}
 .prfocus-issue,
 .prfocus-session {
   color: var(--text);
