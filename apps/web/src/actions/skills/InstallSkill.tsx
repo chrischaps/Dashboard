@@ -200,8 +200,8 @@ export function useCarriedSkills(ask: boolean, key: unknown = null) {
   return { value, refresh: () => setAsked((n) => n + 1) };
 }
 
-/** For a machine where Signal can't copy it: the command, one click to the clipboard. */
-function CopyCommand({ command }: { command: string }) {
+/** A command Signal leaves to you (a skill it can't copy, a repo's claims kit, #216), one click to the clipboard. */
+export function CopyCommand({ command }: { command: string }) {
   const [copied, setCopied] = useState<'yes' | 'no' | null>(null);
   const copy = async () => {
     try {

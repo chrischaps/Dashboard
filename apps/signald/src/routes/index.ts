@@ -9,6 +9,7 @@ import type { PullDetails } from '../collectors/github/pull.js';
 import type { RunResult } from '../run.js';
 import type { Store } from '../store/store.js';
 import type { VaultQuery } from '../vault/query.js';
+import { claimsKitRoutes } from './claims-kit.js';
 import { hiddenRoutes } from './hidden.js';
 import { issueRoutes } from './issue.js';
 import { launchRoutes } from './launch.js';
@@ -129,4 +130,6 @@ export const ROUTES: RouteModule[] = [
   hiddenRoutes,
   /** #158: GET /api/statusline, POST /api/statusline/{wire,unwire}, from the empty usage meter. */
   statusLineRoutes,
+  /** #216: GET /api/claims-kit?projectId=, a repo's vendored claims kit against Signal's. */
+  claimsKitRoutes,
 ];
