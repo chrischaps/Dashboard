@@ -165,6 +165,16 @@ exit 1
     Check ($r.Code -eq 0 -and $dry[0].outcome -eq 'would-run' -and $dry[0].reason -eq 'claude stop a17a17a1') "the dry run would run: $($dry[0].reason)"
     Check (-not (Test-Path -LiteralPath $calls)) '  ...and calls nothing'
 
+    # #205: a plan from a copy before #170 holds the full uuid; the dry run still names the short id.
+    $old = [IO.File]::ReadAllText($planPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
+    ($old.items | Where-Object { $_.id -eq $idle.id }).action.command = @('claude', 'stop', $idle.evidence.sessionId)
+    $old.planHash = Get-PlanHash @($old.items)
+    $oldPath = Join-Path $root 'old-plan.json'
+    Write-Utf8 $oldPath (ConvertTo-Json -InputObject $old -Depth 20)
+    $r = Invoke-Sweep 'execute.ps1' @('-Plan', $oldPath, '-PlanHash', $old.planHash, '-IdsFile', $dryIds, '-DryRun', '-Report', (Join-Path $root 'old-dry-report.json'))
+    $dry = @(([IO.File]::ReadAllText((Join-Path $root 'old-dry-report.json'), [Text.Encoding]::UTF8) | ConvertFrom-Json).results | ForEach-Object { $_ })
+    Check ($r.Code -eq 0 -and $dry[0].reason -eq 'claude stop a17a17a1') "a plan holding the full uuid dry-runs as the short id: $($dry[0].reason)"
+
     # ------------------------------------------------------------ a hash that doesn't match
 
     $tampered = [IO.File]::ReadAllText($planPath, [Text.Encoding]::UTF8) | ConvertFrom-Json

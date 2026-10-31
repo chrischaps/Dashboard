@@ -151,8 +151,17 @@ foreach ($i in $wanted) {
 }
 Say ("  {0} still safe, {1} manual, {2} dropped" -f $approved.Count, @($results | Where-Object { $_.outcome -eq 'manual' }).Count, @($results | Where-Object { $_.outcome -ne 'manual' }).Count)
 
+# Only ids and status are wanted here, so no process table (and no RAM figures).
+function Find-Live([string]$SessionId) { @(Get-ClaudeSessions @{ ById = @{} }) | Where-Object { $_.sessionId -eq $SessionId } | Select-Object -First 1 }
+
 if ($DryRun) {
-    foreach ($i in $approved) { Add-Result $i 'would-run' (($i.action.command | ForEach-Object { if ($_ -match '\s') { "'$_'" } else { $_ } }) -join ' ') }
+    foreach ($i in $approved) {
+        $cmd = @($i.action.command)
+        # A session stops by the live short id (phase 4), whatever a plan from before #170 holds:
+        # the dry run names what would run, not the full uuid that failed (#205).
+        if ($i.kind -eq 'session') { $live = Find-Live $i.evidence.sessionId; if ($live -and $live.stopId) { $cmd = @('claude', 'stop', $live.stopId) } }
+        Add-Result $i 'would-run' (($cmd | ForEach-Object { if ($_ -match '\s') { "'$_'" } else { $_ } }) -join ' ')
+    }
 }
 else {
     # ------------------------------------------------------------ phase 2: caches in parallel
@@ -225,8 +234,6 @@ else {
     # list, so a plan made before the fix, whose command still holds the uuid, stops too.
     # A session can end on its own between the re-check and here: that's skipped, not failed.
     $claude = $(if ($env:SWEEP_TEST_CLAUDE) { $env:SWEEP_TEST_CLAUDE } else { 'claude' })
-    # Only ids and status are wanted here, so no process table (and no RAM figures).
-    function Find-Live([string]$SessionId) { @(Get-ClaudeSessions @{ ById = @{} }) | Where-Object { $_.sessionId -eq $SessionId } | Select-Object -First 1 }
     foreach ($i in @($approved | Where-Object { $_.kind -eq 'session' })) {
         $sw = [Diagnostics.Stopwatch]::StartNew()
         $live = Find-Live $i.evidence.sessionId
