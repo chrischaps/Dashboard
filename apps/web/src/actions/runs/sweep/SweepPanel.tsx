@@ -1,9 +1,16 @@
 import { useMemo, useState } from 'react';
-import { runError, workKept, type Run, type SweepExecuted } from '@signal/shared';
+import {
+  runError,
+  workKept,
+  type CarriedSkillStatus,
+  type Run,
+  type SweepExecuted,
+} from '@signal/shared';
 import { useSignal } from '../../../store/signal';
 import type { SkillPanelProps } from '../../seams';
 import { JsonPanel } from '../../JsonPanel';
 import { Button } from '../../../ui/primitives';
+import { SkillBehind, useCarriedSkills } from '../../skills/InstallSkill';
 import { formatBytes } from '../../../routes/project/sessions/model';
 import {
   KIND_LABEL,
@@ -35,9 +42,15 @@ import './sweep.css';
  * Sweep (#29) sends the ticked ids and the plan's hash to signald, which runs only that plan,
  * re-checking every item against live state first. Its report replaces the footer: what was
  * freed, measured on the drive, what was skipped and why, and the note it left in the Vault.
+ *
+ * Signal runs the copy in `~/.claude/skills/sweep`, and a fix merged to `skills/sweep` never
+ * reaches it on its own (#205): when that copy differs from this checkout's, the panel says so
+ * and offers the update, and the confirm step says it again, since executing is where it shows.
  */
 export function SweepPanel(props: SkillPanelProps) {
   const runs = useSignal((s) => s.state.runs);
+  const global = props.skill?.source === 'global';
+  const carried = useCarriedSkills(global, props.skill?.id ?? null);
   const plan = asPlan(props.result);
   if (!plan) return <JsonPanel {...props} />;
   const skillId = props.skill?.id ?? props.run.skillId;
@@ -48,21 +61,34 @@ export function SweepPanel(props: SkillPanelProps) {
       plan={plan}
       run={props.run}
       executions={executionsOf(runs, skillId, plan.planHash)}
+      installed={global ? (carried.value?.sweep ?? null) : null}
+      onInstalled={carried.refresh}
     />
   );
 }
 
-/** The panel without the store: the plan, its run, and that plan's executions, newest first. */
+/**
+ * The panel without the store: the plan, its run, and that plan's executions, newest first.
+ * `installed` is the global sweep skill's line of `GET /api/skills/carried`, null when it
+ * isn't asked (a project's own copy) or hasn't answered.
+ */
 export function SweepView({
   plan,
   run,
   executions,
+  installed = null,
+  onInstalled = () => {},
 }: {
   plan: SweepPlan;
   run: Run;
   executions: Run[];
+  installed?: Omit<CarriedSkillStatus, 'name'> | null;
+  onInstalled?: () => void;
 }) {
   const [ticked, setTicked] = useState(() => defaultTicks(plan));
+  // What the update said outlives the note that offered it: where the old copy was kept.
+  const [said, setSaid] = useState<string | null>(null);
+  const behind = installed?.installed === 'behind';
   const [hot, setHot] = useState<string | null>(null);
   const toggle = (id: string) =>
     setTicked((old) => {
@@ -78,12 +104,31 @@ export function SweepView({
         {plan.durationMs !== undefined && ` · ${(plan.durationMs / 1000).toFixed(0)} s`} · plan{' '}
         {plan.planHash.slice(7, 15)}
       </p>
+      {installed && behind ? (
+        <SkillBehind
+          name="sweep"
+          status={installed}
+          onInstalled={(line) => {
+            setSaid(line);
+            onInstalled();
+          }}
+        >
+          It differs from this checkout’s skills/sweep, and Sweep runs that copy, so a fix merged
+          here hasn’t reached it. Update, and Sweep runs this checkout’s; the old copy is kept.
+        </SkillBehind>
+      ) : (
+        said && (
+          <p className="label sweep-noted" role="status">
+            {said}
+          </p>
+        )
+      )}
       <div className="sweep-top">
         <Disk plan={plan} ticked={ticked} hot={hot} setHot={setHot} />
         <Memory plan={plan} ticked={ticked} hot={hot} setHot={setHot} />
       </div>
       <Plan plan={plan} ticked={ticked} toggle={toggle} hot={hot} setHot={setHot} />
-      <Go plan={plan} run={run} executions={executions} ticked={ticked} />
+      <Go plan={plan} run={run} executions={executions} ticked={ticked} behind={behind} />
       {plan.warnings.length > 0 && (
         <ul className="sweep-warnings" aria-label="Warnings">
           {plan.warnings.map((w) => (
@@ -104,11 +149,14 @@ function Go({
   run,
   executions,
   ticked,
+  behind,
 }: {
   plan: SweepPlan;
   run: Run;
   executions: Run[];
   ticked: ReadonlySet<string>;
+  /** The installed skill differs from this checkout's, and its executor is the one that runs. */
+  behind: boolean;
 }) {
   const sel = selectionOf(plan, ticked);
   const latest = executions[0] ?? null;
@@ -163,9 +211,16 @@ function Go({
             <Button variant="ghost" disabled={posting} onClick={() => setArmed(false)}>
               Cancel
             </Button>
-            <span className="label">
-              each is checked again first; anything that changed since the plan is skipped
-            </span>
+            {behind ? (
+              <span className="sweep-error" role="alert">
+                this runs the installed sweep skill, which differs from this checkout’s: update it
+                above first, or what merged since won’t be in this sweep
+              </span>
+            ) : (
+              <span className="label">
+                each is checked again first; anything that changed since the plan is skipped
+              </span>
+            )}
           </>
         ) : (
           <>

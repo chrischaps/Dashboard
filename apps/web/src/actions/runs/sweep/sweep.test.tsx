@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import type { Run, SweepExecuted, SweepReport } from '@signal/shared';
+import type { CarriedSkillStatus, Run, SweepExecuted, SweepReport } from '@signal/shared';
 import { executionsOf, summaryOf } from './execute';
 import { SweepPanel, SweepView } from './SweepPanel';
 import {
@@ -359,5 +359,37 @@ describe('sweeping from the panel (#29)', () => {
     );
     expect(html).toContain('The sweep failed');
     expect(html).toContain('execute.ps1 wrote no report');
+  });
+
+  // #205: Signal runs ~/.claude/skills/sweep, and a fix merged to skills/sweep never reached it.
+  const withInstalled = (installed: Omit<CarriedSkillStatus, 'name'> | null) =>
+    renderToStaticMarkup(
+      <SweepView plan={plan} run={planRun} executions={[]} installed={installed} />,
+    );
+
+  it('says when the installed sweep skill differs from this checkout, and offers the update', () => {
+    const html = withInstalled({
+      installable: false,
+      installed: 'behind',
+      behind: ['scripts/execute.ps1', 'scripts/inventory.ps1', 'scripts/lib.ps1'],
+    });
+    expect(html).toContain('The installed sweep skill is behind Signal’s');
+    expect(html).toContain('3 files differ');
+    expect(html).toContain('scripts/execute.ps1');
+    expect(html).toContain('differs from this checkout’s skills/sweep');
+    expect(html).toContain('update from Signal’s copy');
+    // Never forced: the plan is still there to sweep.
+    expect(html).toContain('Sweep 3 items');
+  });
+
+  it('with a current copy, or a project’s own, says nothing about it', () => {
+    for (const installed of [
+      { installable: false, installed: 'current' as const, behind: [] },
+      null,
+    ]) {
+      const html = withInstalled(installed);
+      expect(html).not.toContain('behind Signal’s');
+      expect(html).not.toContain('update from Signal’s copy');
+    }
   });
 });
