@@ -1,0 +1,2 @@
+{"tag":"fishbowl-up","at":"13:56:27","extra":"","fps":[61,61,60,61,61,61],"fps2":[60,61,61],"gl":"ANGLE (Intel, Intel(R) Graphics (0x00007D67) Direct3D11 vs_5_0 ps_5_0, D3D11-32.0.101.8331)","i3d":9.82,"nv3d":0.0,"sysI":77.28,"sysN":0.0,"cardW":5.14,"love":[]}
+{"tag":"fishbowl-up-flag","at":"13:57:02","extra":" --force_high_performance_gpu","fps":[60,61,60,60,60,60],"fps2":[60,61,61],"gl":"ANGLE (NVIDIA, NVIDIA GeForce RTX 5070 Laptop GPU (0x00002D58) Direct3D11 vs_5_0 ps_5_0, D3D11-32.0.15.9207)","i3d":2.94,"nv3d":2.52,"sysI":73.88,"sysN":2.52,"cardW":7.29,"love":[]}
