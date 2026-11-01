@@ -812,6 +812,7 @@
 }
 .proutcome p {
   margin: 0;
+  white-space: pre-line;
 }
 .proutcome[data-tone='refused'],
 .proutcome[data-tone='error'],

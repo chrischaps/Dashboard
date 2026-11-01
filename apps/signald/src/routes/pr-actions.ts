@@ -217,7 +217,7 @@ async function act(c: Context, verb: PrVerb, deps: RouteDeps) {
     const said = describe(verb, out, headMovedIn(out.stderr + out.stdout), policy);
     return answer(out, {
       message: ruleRefusedIn(out.stderr + out.stdout)
-        ? `${said} Nothing was merged. Getting past this rule takes a repo admin override, which Signal doesn't use.`
+        ? `${said}\nNothing was merged. Getting past this rule takes a repo admin override, which Signal doesn't use.`
         : said,
     });
   }
