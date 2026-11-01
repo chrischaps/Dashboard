@@ -4,8 +4,11 @@ import {
   METHOD_LABEL,
   againstHint,
   heldAfterMerge,
+  isFailing,
   mergeBlock,
   mergeFacts,
+  skipComment,
+  skippableChecks,
   type HeldClaim,
   type MergeHint,
   type MergeMethod,
@@ -21,7 +24,7 @@ import { postPrAction } from './post';
 import { RequestCiFix } from './RequestCiFix';
 import { RequestResolution } from './RequestResolution';
 
-type Step = 'merge' | 'close' | null;
+type Step = 'merge' | 'anyway' | 'close' | null;
 type Outcome = {
   tone: 'ok' | 'refused' | 'error';
   text: string;
@@ -40,6 +43,10 @@ type Outcome = {
  * The confirmation picks how this one PR merges (#204): the project's method, unless the PR
  * carries a git subtree sync or asks for a merge commit (`detail.mergeHint`), which picks a
  * merge commit and says why. Merging a hinted PR another way takes a second press.
+ *
+ * Merge anyway (#235) is the same confirmation, opened from a ghost button when failing or running
+ * checks are all that stands in the way (`block.skippable`). It names each check it goes past, and
+ * always takes a second press. Approve & merge itself stays off.
  */
 export function PrActions({
   projectId,
@@ -66,10 +73,10 @@ export function PrActions({
   // The head the confirmation opened on. PR focus follows pushes, so the diff can change under an
   // open confirmation; the merge stays pinned to this, and a newer head closes the step.
   const [pinned, setPinned] = useState<string | null>(null);
-  // How this merge goes, chosen when the confirmation opens, and whether a merge against the
-  // PR's hint has had its first press.
+  // How this merge goes, chosen when the confirmation opens, and what its first press agreed to
+  // when a second one is needed. A check that fails after that press isn't covered by it.
   const [method, setMethod] = useState<MergeMethod | null>(null);
-  const [armed, setArmed] = useState(false);
+  const [armedFor, setArmedFor] = useState<string | null>(null);
   const box = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -85,6 +92,11 @@ export function PrActions({
   const chosen = method ?? preferred;
   // Squashing (or rebasing) a subtree sync: the press that would merge asks once more first.
   const against = chosen !== null && againstHint(hint, chosen);
+  const anyway = step === 'anyway';
+  const skips = anyway && detail ? skippableChecks(detail.checks) : [];
+  const skipNames = skips.map((c) => c.name);
+  const armKey = skipNames.join('\n');
+  const armed = armedFor === armKey;
   // A merge Signal didn't do (GitHub, `land`) leaves the claim held just the same.
   const held = known ? heldAfterMerge(known, issues) : null;
 
@@ -110,14 +122,32 @@ export function PrActions({
   };
 
   const mergeOff = !detail || block !== null || busy !== null;
-  const moved = step === 'merge' && detail !== null && pinned !== null && detail.headSha !== pinned;
+  const merging = step === 'merge' || anyway;
+  const moved = merging && detail !== null && pinned !== null && detail.headSha !== pinned;
+  // What Merge anyway stood on has gone while it was open: the checks passed, or a conflict came.
+  const lapsed = anyway && !moved && detail !== null && !block?.skippable;
   const shown: Outcome = moved
     ? {
         tone: 'refused',
         text: 'A commit was pushed while this was open, so the step closed. Read the new head, then approve it.',
         was: pinned,
       }
-    : outcome;
+    : lapsed
+      ? {
+          tone: 'refused',
+          text: block
+            ? `Merge anyway closed: ${block.beneath ?? block.why}`
+            : 'Its checks passed while this was open, so nothing needs skipping. Approve & merge is back.',
+        }
+      : outcome;
+  const openMerge = (next: 'merge' | 'anyway') => {
+    if (!detail) return;
+    setOutcome(null);
+    setPinned(detail.headSha);
+    setMethod(preferred);
+    setArmedFor(null);
+    setStep(step === next && !moved && !lapsed ? null : next);
+  };
   const mergeTitle = !detail ? 'Reading the PR…' : (block?.why ?? undefined);
 
   return (
@@ -131,12 +161,7 @@ export function PrActions({
             aria-expanded={step === 'merge'}
             title={mergeTitle}
             onClick={() => {
-              if (mergeOff) return;
-              setOutcome(null);
-              setPinned(detail.headSha);
-              setMethod(preferred);
-              setArmed(false);
-              setStep(step === 'merge' && !moved ? null : 'merge');
+              if (!mergeOff) openMerge('merge');
             }}
           >
             <span>{busy === 'merge' ? 'merging…' : asksFirst('Approve & merge')}</span>
@@ -169,6 +194,25 @@ export function PrActions({
             known={known}
             onActed={onActed}
           />
+          {block?.skippable && (
+            <Button
+              variant="ghost"
+              className="ifocus-action prmerge-anyway"
+              disabled={busy !== null}
+              aria-expanded={anyway}
+              title="Merges past these checks, on the record. GitHub's own rules still apply."
+              onClick={() => openMerge('anyway')}
+            >
+              <span>{asksFirst('Merge anyway')}</span>
+              <span className="ifocus-soon">names what it skips, and asks twice</span>
+            </Button>
+          )}
+          {block?.beneath && (
+            <p className="prmerge-beneath" role="note">
+              <span className="label">no merge anyway</span>
+              <span>{block.beneath}</span>
+            </p>
+          )}
           {block?.fix === 'update' && (
             <Button
               variant="ghost"
@@ -195,26 +239,42 @@ export function PrActions({
         </Button>
       )}
 
-      {step === 'merge' && !moved && pinned && detail && policy && chosen && (
+      {merging && !moved && !lapsed && pinned && detail && policy && chosen && (
         <div
           className="prconfirm"
-          data-tone={against ? 'attention' : undefined}
+          data-tone={against || anyway ? 'attention' : undefined}
           role="alertdialog"
-          aria-label={`Approve and merge #${pr}?`}
+          aria-label={anyway ? `Merge #${pr} anyway?` : `Approve and merge #${pr}?`}
           ref={box}
           onKeyDown={onKey}
         >
           <p className="prconfirm-q">
-            Approve &amp; merge <b>#{pr}</b>?
+            {anyway ? (
+              <>
+                Merge <b>#{pr}</b> anyway?
+              </>
+            ) : (
+              <>
+                Approve &amp; merge <b>#{pr}</b>?
+              </>
+            )}
           </p>
           <dl className="prconfirm-plan">
+            {anyway && (
+              <>
+                <dt>skips</dt>
+                <dd>
+                  <SkippedChecks checks={skips} />
+                </dd>
+              </>
+            )}
             <dt>method</dt>
             <dd>
               <MethodChoice
                 value={chosen}
                 project={policy.method}
                 hint={hint}
-                onChange={(m) => (setMethod(m), setArmed(false))}
+                onChange={(m) => (setMethod(m), setArmedFor(null))}
               />
             </dd>
             <dt>into</dt>
@@ -242,13 +302,27 @@ export function PrActions({
                 ? `claim/issue-${closes[0]} stays held: only the claiming session releases it.`
                 : 'none'}
             </dd>
+            {anyway && (
+              <>
+                <dt>record</dt>
+                <dd>Once it merges, a PR comment says: "{skipComment(skipNames)}"</dd>
+              </>
+            )}
           </dl>
           <label className="prconfirm-note">
-            <span className="label">approval note · optional, posted as a PR comment first</span>
+            <span className="label">
+              {anyway
+                ? 'approval note · optional, posted above that comment'
+                : 'approval note · optional, posted as a PR comment first'}
+            </span>
             <textarea
               rows={3}
               value={note}
-              placeholder="Read the diff and the presentation. Approved in Signal."
+              placeholder={
+                anyway
+                  ? 'Known flake on main, nothing to do with this change.'
+                  : 'Read the diff and the presentation. Approved in Signal.'
+              }
               onChange={(e) => setNote(e.target.value)}
             />
           </label>
@@ -259,23 +333,50 @@ export function PrActions({
               </span>
               <span>
                 {hint.why}{' '}
+                {anyway
+                  ? null
+                  : armed
+                    ? `Press ${METHOD_LABEL[chosen].toLowerCase()} anyway to merge it like this.`
+                    : `${METHOD_LABEL[chosen]} asks once more before it merges.`}
+              </span>
+            </p>
+          )}
+          {anyway && (
+            <p className="prconfirm-warn" role="note" data-armed={armed || undefined}>
+              <span className="prmerge-mark" aria-hidden="true">
+                ◆
+              </span>
+              <span>
                 {armed
-                  ? `Press ${METHOD_LABEL[chosen].toLowerCase()} anyway to merge it like this.`
-                  : `${METHOD_LABEL[chosen]} asks once more before it merges.`}
+                  ? `Press again to land ${pinned.slice(0, 7)} on ${detail.baseRef} without ${skipNames.length === 1 ? 'that check' : `those ${skipNames.length} checks`}.`
+                  : "This goes past the checks above. It asks once more before it merges, and GitHub's own rules can still refuse it."}
               </span>
             </p>
           )}
           <div className="prconfirm-do">
             <Button
               data-go
-              variant={against ? 'attention' : 'primary'}
-              onClick={() =>
-                against && !armed
-                  ? setArmed(true)
-                  : void go('merge', { headSha: pinned, body: note, method: chosen })
-              }
+              variant={against || anyway ? 'attention' : 'primary'}
+              onClick={(e) => {
+                // The second half of a double click isn't a second press.
+                if (e.detail > 1) return;
+                if ((against || anyway) && !armed) setArmedFor(armKey);
+                else
+                  void go('merge', {
+                    headSha: pinned,
+                    body: note,
+                    method: chosen,
+                    ...(anyway ? { skipChecks: true } : {}),
+                  });
+              }}
             >
-              {against && armed ? `${METHOD_LABEL[chosen]} anyway` : METHOD_LABEL[chosen]}
+              {anyway
+                ? armed
+                  ? `${METHOD_LABEL[chosen]} past ${skipNames.length} check${skipNames.length === 1 ? '' : 's'}`
+                  : 'Merge anyway'
+                : against && armed
+                  ? `${METHOD_LABEL[chosen]} anyway`
+                  : METHOD_LABEL[chosen]}
             </Button>
             <Button variant="ghost" onClick={() => setStep(null)}>
               cancel · esc
@@ -284,7 +385,9 @@ export function PrActions({
         </div>
       )}
 
-      {shown && (!step || moved) && <OutcomeLine outcome={shown} now={detail?.headSha ?? null} />}
+      {shown && (!step || moved || lapsed) && (
+        <OutcomeLine outcome={shown} now={detail?.headSha ?? null} />
+      )}
       {!shown && held && (
         <p className="prmerge-held" role="status">
           <span className="label">merged, claim still held</span>
@@ -355,6 +458,32 @@ export function PrActions({
         </div>
       )}
     </div>
+  );
+}
+
+/** What Merge anyway goes past: each check by name, its state, and a link to its log. */
+function SkippedChecks({ checks }: { checks: readonly PullDetail['checks'][number][] }) {
+  return (
+    <ul className="prskips" aria-label="the checks this merge skips">
+      {checks.map((c) => {
+        const failing = isFailing(c.outcome);
+        return (
+          <li key={c.name} data-failing={failing || undefined}>
+            <span className="prskips-mark" aria-hidden="true">
+              {failing ? '✗' : '…'}
+            </span>
+            {c.url ? (
+              <a href={c.url} target="_blank" rel="noreferrer">
+                {c.name}
+              </a>
+            ) : (
+              <span>{c.name}</span>
+            )}
+            <span className="prskips-state">{failing ? 'failing' : 'running'}</span>
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 

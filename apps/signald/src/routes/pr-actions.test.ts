@@ -9,13 +9,16 @@ import {
   type MergePolicy,
   type PrActionResponse,
   type PrVerb,
+  type PullCheck,
+  type PullDetail,
   type PullRequest,
 } from '@signal/shared';
 import { createApp } from '../app.js';
 import { loadConfig } from '../config.js';
+import type { PullDetailResult } from '../collectors/github/pull.js';
 import { run, type RunResult } from '../run.js';
 import { Store } from '../store/store.js';
-import { ghArgs, headArgs, headMovedIn } from './pr-actions.js';
+import { ghArgs, headArgs, headMovedIn, ruleRefusedIn } from './pr-actions.js';
 
 const ID = 'chrischaps/Dashboard';
 const SHA = '1d51c4e8ce2f0518b6d84587ed3aa57ff8017e91';
@@ -52,9 +55,51 @@ const pr: PullRequest = {
   mergedAt: null,
 };
 
+const check = (name: string, outcome: PullCheck['outcome']): PullCheck => ({
+  name,
+  workflow: 'CI',
+  outcome,
+  startedAt: null,
+  completedAt: null,
+  url: null,
+});
+
+/** The PR as GitHub has it when Merge anyway reads it again (#235): a failing and a running check. */
+const fresh = (over: Partial<PullDetail> = {}): PullDetail => ({
+  projectId: ID,
+  n: 90,
+  title: pr.title,
+  state: 'open',
+  isDraft: false,
+  body: '',
+  author: 'chrischaps',
+  url: pr.url,
+  headRef: pr.headRef,
+  headSha: SHA,
+  baseRef: 'main',
+  mergeable: 'mergeable',
+  mergeState: 'unstable',
+  policy: DEFAULT_MERGE_POLICY,
+  mergeHint: null,
+  closes: [80],
+  additions: 1,
+  deletions: 0,
+  files: [],
+  filesTruncated: false,
+  diffError: null,
+  checks: [check('build', 'success'), check('lint', 'failure'), check('e2e', 'pending')],
+  conversation: [],
+  createdAt: pr.createdAt,
+  updatedAt: pr.updatedAt,
+  mergedAt: null,
+  fetchedAt: pr.updatedAt,
+  ...over,
+});
+
 function setup(
   answer: (args: string[]) => RunResult = () => ok(),
   policy: MergePolicy = DEFAULT_MERGE_POLICY,
+  read: () => PullDetailResult = () => ({ ok: false, status: 404, error: 'unused' }),
 ) {
   const home = mkdtempSync(join(tmpdir(), 'signal-home-'));
   const config = loadConfig(['--dev'], { SIGNAL_HOME: home });
@@ -106,6 +151,7 @@ function setup(
   ]);
   const calls: { args: string[]; input?: string }[] = [];
   const forgotten: number[] = [];
+  const reads: number[] = [];
   const app = createApp(config, {
     store,
     gh: (args, options) => {
@@ -114,7 +160,10 @@ function setup(
     },
     mergePolicy: () => policy,
     pulls: {
-      get: () => Promise.resolve({ ok: false, status: 404, error: 'unused' }),
+      get: () => {
+        reads.push(forgotten.length);
+        return Promise.resolve(read());
+      },
       since: () => Promise.resolve({ ok: false, status: 404, error: 'unused' }),
       forget: (_projectId, n) => void forgotten.push(n),
     },
@@ -125,7 +174,7 @@ function setup(
       headers: { [TOKEN_HEADER]: token, 'content-type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
-  return { post, calls, forgotten, store };
+  return { post, calls, forgotten, reads, store };
 }
 
 describe('ghArgs: one argument array per verb, never a shell', () => {
@@ -342,6 +391,205 @@ describe('POST /api/pull/:owner/:repo/:n/:verb', () => {
       expect(res.status).toBe(400);
     }
     expect(calls).toEqual([]);
+  });
+
+  describe('skipChecks: Merge anyway (#235)', () => {
+    const MERGE = ['pr', 'merge', '90', '--repo', ID, '--squash', '--match-head-commit', SHA];
+    const COMMENT = ['pr', 'comment', '90', '--repo', ID, '--body-file', '-'];
+    const reading =
+      (over: Partial<PullDetail> = {}) =>
+      (): PullDetailResult => ({
+        ok: true,
+        detail: fresh(over),
+      });
+    const skip = { headSha: SHA, skipChecks: true };
+
+    it('reads the PR afresh, merges pinned, then names what it skipped', async () => {
+      const { post, calls, forgotten, reads, store } = setup(() => ok(), undefined, reading());
+      const res = await post('merge', skip);
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as PrActionResponse;
+      // The read comes after the cache was dropped, so it can't be what the pane already saw.
+      expect(reads).toEqual([1]);
+      expect(forgotten.length).toBeGreaterThan(1);
+      expect(calls).toEqual([
+        { args: MERGE, input: undefined },
+        { args: COMMENT, input: 'Merged with checks skipped: lint, e2e.' },
+      ]);
+      expect(body).toMatchObject({
+        ok: true,
+        noted: true,
+        skippedChecks: ['lint', 'e2e'],
+        message: 'Merged (squash). Checks skipped: lint, e2e.',
+      });
+      // The run keeps the names, which is what the Stream reads.
+      expect(body.run.status).toBe('done');
+      expect(body.run.result).toMatchObject({ skippedChecks: ['lint', 'e2e'] });
+      expect(store.snapshot().stream[0]?.summary).toBe(
+        'action #80 · checks skipped: lint, e2e · done',
+      );
+    });
+
+    it('puts the approval note in the same comment, and never on the argv', async () => {
+      const { post, calls } = setup(() => ok(), undefined, reading());
+      const note = 'Known flake on main.\n--admin';
+      await post('merge', { ...skip, body: note });
+      expect(calls.map((c) => c.args)).toEqual([MERGE, COMMENT]);
+      expect(calls[1]!.input).toBe(`${note}\n\nMerged with checks skipped: lint, e2e.`);
+    });
+
+    it.each([
+      ['conflicts', { mergeable: 'conflicting' }, /Conflicts with main/],
+      ['a dirty merge state', { mergeState: 'dirty' }, /Conflicts with main/],
+      ['a draft', { isDraft: true }, /A draft/],
+      ['a branch behind its base', { mergeState: 'behind' }, /Behind main/],
+      ['an unworked-out merge', { mergeable: 'unknown' }, /still working out/],
+      ['a merged PR', { state: 'merged' }, /Already merged/],
+      ['a closed PR', { state: 'closed' }, /Closed without merging/],
+    ] as [string, Partial<PullDetail>, RegExp][])(
+      'refuses %s, posting and merging nothing',
+      async (_what, over, says) => {
+        const { post, calls } = setup(() => ok(), undefined, reading(over));
+        const res = await post('merge', { ...skip, body: 'lgtm' });
+        expect(res.status).toBe(409);
+        const body = (await res.json()) as PrActionResponse;
+        expect(body).toMatchObject({ ok: false, headMoved: false, noted: false });
+        expect(body.message).toMatch(says);
+        expect(body.message).toMatch(/Nothing was merged/);
+        expect(body.skippedChecks).toBeUndefined();
+        expect(body.run.status).toBe('failed');
+        expect(calls).toEqual([]);
+      },
+    );
+
+    it('refuses a rule block with green checks: nothing here to skip', async () => {
+      const { post, calls } = setup(
+        () => ok(),
+        undefined,
+        reading({ mergeState: 'blocked', checks: [check('build', 'success')] }),
+      );
+      const res = await post('merge', skip);
+      expect(res.status).toBe(409);
+      expect(((await res.json()) as PrActionResponse).message).toMatch(/GitHub blocks it/);
+      expect(calls).toEqual([]);
+    });
+
+    it('refuses a head that moved since the pane, before gh is asked', async () => {
+      const { post, calls } = setup(() => ok(), undefined, reading({ headSha: 'b'.repeat(40) }));
+      const res = await post('merge', skip);
+      expect(res.status).toBe(409);
+      const body = (await res.json()) as PrActionResponse;
+      expect(body).toMatchObject({ ok: false, headMoved: true });
+      expect(body.message).toMatch(/pushed after this pane read the PR/);
+      expect(calls).toEqual([]);
+    });
+
+    it("merges nothing when it can't read the PR again", async () => {
+      const { post, calls } = setup(
+        () => ok(),
+        undefined,
+        () => ({
+          ok: false,
+          status: 502,
+          error: 'HTTP 502',
+        }),
+      );
+      const res = await post('merge', skip);
+      expect(res.status).toBe(502);
+      expect(((await res.json()) as PrActionResponse).message).toMatch(/nothing was merged/);
+      expect(calls).toEqual([]);
+    });
+
+    it('still needs the token and the head', async () => {
+      const { post, calls, reads } = setup(() => ok(), undefined, reading());
+      expect((await post('merge', skip, 90, 'wrong')).status).toBe(403);
+      expect((await post('merge', { skipChecks: true })).status).toBe(400);
+      expect((await post('merge', { headSha: SHA, skipChecks: 'yes' })).status).toBe(400);
+      expect(calls).toEqual([]);
+      expect(reads).toEqual([]);
+    });
+
+    it("shows GitHub's refusal, says what it would take, and leaves no comment", async () => {
+      const refusal =
+        'X Pull request #90 is not mergeable: the base branch policy prohibits the merge.';
+      const { post, calls } = setup(
+        (args) => (args[1] === 'merge' ? { stdout: '', stderr: refusal, exitCode: 1 } : ok()),
+        undefined,
+        reading({ mergeState: 'blocked' }),
+      );
+      const res = await post('merge', { ...skip, body: 'lgtm' });
+      expect(res.status).toBe(502);
+      const body = (await res.json()) as PrActionResponse;
+      expect(body.message).toContain(refusal);
+      expect(body.message).toMatch(/Nothing was merged/);
+      expect(body.message).toMatch(/repo admin override/);
+      expect(body).toMatchObject({ ok: false, headMoved: false, noted: false });
+      expect(body.skippedChecks).toBeUndefined();
+      // One call: "Merged with checks skipped" must never go up for a merge that didn't happen.
+      expect(calls.map((c) => c.args)).toEqual([MERGE]);
+      expect(MERGE).not.toContain('--admin');
+    });
+
+    it('names a head that moved at the last moment as that, not as a rule', async () => {
+      const { post, calls } = setup(
+        (args) => (args[1] === 'merge' ? MOVED : ok()),
+        undefined,
+        reading(),
+      );
+      const res = await post('merge', skip);
+      expect(res.status).toBe(409);
+      const body = (await res.json()) as PrActionResponse;
+      expect(body.headMoved).toBe(true);
+      expect(body.message).not.toMatch(/admin override/);
+      expect(calls.map((c) => c.args)).toEqual([MERGE]);
+    });
+
+    it("stays merged, and says so, when the comment can't be posted", async () => {
+      const { post } = setup(
+        (args) => (args[1] === 'comment' ? { stdout: '', stderr: 'HTTP 502', exitCode: 1 } : ok()),
+        undefined,
+        reading(),
+      );
+      const res = await post('merge', skip);
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as PrActionResponse;
+      expect(body).toMatchObject({ ok: true, noted: false, skippedChecks: ['lint', 'e2e'] });
+      expect(body.message).toMatch(/Merged \(squash\)/);
+      expect(body.message).toMatch(/didn't post: HTTP 502/);
+    });
+
+    it('is an ordinary merge when the checks passed in the meantime', async () => {
+      const { post, calls } = setup(
+        (args) => (args[1] === 'view' ? ok(SHA) : ok()),
+        undefined,
+        reading({ mergeState: 'clean', checks: [check('lint', 'success')] }),
+      );
+      const res = await post('merge', { ...skip, body: 'lgtm' });
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as PrActionResponse;
+      expect(body.skippedChecks).toBeUndefined();
+      expect(body.message).toBe('Merged (squash).');
+      expect(calls.map((c) => c.input)).toEqual([undefined, 'lgtm', undefined]);
+    });
+
+    it("doesn't read the PR again for a merge that isn't skipping", async () => {
+      const { post, reads } = setup(() => ok(), undefined, reading());
+      await post('merge', { headSha: SHA, skipChecks: false });
+      expect(reads).toEqual([]);
+    });
+
+    it("knows GitHub's words for a rule", () => {
+      for (const said of [
+        'Pull request #9 is not mergeable: the base branch policy prohibits the merge.',
+        'GraphQL: Required status check "lint" is failing. (mergePullRequest)',
+        'Repository rule violations found for refs/heads/main.',
+        'At least 1 approving review is required by reviewers with write access.',
+        'protected branch hook declined',
+      ])
+        expect(ruleRefusedIn(said)).toBe(true);
+      expect(ruleRefusedIn('HTTP 502: bad gateway')).toBe(false);
+      expect(ruleRefusedIn(MOVED.stderr)).toBe(false);
+    });
   });
 
   it('updates, marks ready, closes with a comment, and comments', async () => {

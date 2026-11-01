@@ -10,9 +10,13 @@ import {
   isCommitSha,
   isFailing,
   isMergeMethod,
+  mergeBlock,
+  mergeFacts,
   pullKey,
   pullSession,
   reviewPayload,
+  skipComment,
+  skippableChecks,
   type HeldClaim,
   type MergePolicy,
   type PrActionRequest,
@@ -34,7 +38,9 @@ import type { RouteDeps, RouteModule } from './index.js';
  *   POST /api/pull/:owner/:repo/:n/merge    `{ headSha, body?, method? }` Approve & merge, pinned
  *                                           to the head PR focus showed; `body` is the approval
  *                                           note, posted as a comment first; `method` (#204)
- *                                           merges this one PR another way than the project's
+ *                                           merges this one PR another way than the project's;
+ *                                           `skipChecks` (#235) merges past failing or running
+ *                                           checks, if they're all that stands in the way
  *   POST /api/pull/:owner/:repo/:n/update   update a branch that's behind its base
  *   POST /api/pull/:owner/:repo/:n/ready    a draft becomes ready for review
  *   POST /api/pull/:owner/:repo/:n/close    `{ comment? }` close it, saying why
@@ -93,6 +99,8 @@ async function act(c: Context, verb: PrVerb, deps: RouteDeps) {
   if (verb === 'comment' && !note) return c.json({ error: 'the comment is empty' }, 400);
   if (verb === 'merge' && body.method !== undefined && !isMergeMethod(body.method))
     return c.json({ error: 'method is squash, merge or rebase' }, 400);
+  if (verb === 'merge' && body.skipChecks !== undefined && typeof body.skipChecks !== 'boolean')
+    return c.json({ error: 'skipChecks is true or false' }, 400);
 
   // #204: one PR may merge another way than the project's (a subtree sync wants a merge commit).
   const project = deps.mergePolicy(projectId);
@@ -119,8 +127,54 @@ async function act(c: Context, verb: PrVerb, deps: RouteDeps) {
   });
 
   let noted = false;
+  const answer = (
+    out: RunResult,
+    extra: { message?: string; refused?: boolean; skipped?: string[] } = {},
+  ) => {
+    const ok = out.exitCode === 0;
+    const headMoved = verb === 'merge' && !ok && headMovedIn(out.stderr + out.stdout);
+    const result: PrActionResult = {
+      verb,
+      ok,
+      headMoved,
+      message: extra.message ?? describe(verb, out, headMoved, policy),
+      output: (out.stderr.trim() || out.stdout.trim()).slice(0, 4000),
+      exitCode: out.exitCode,
+      argv,
+      noted,
+      claim: verb === 'merge' && ok ? heldClaim(deps, projectId, n) : null,
+      ...(extra.skipped?.length ? { skippedChecks: extra.skipped } : {}),
+      ms: Math.round(performance.now() - started),
+    };
+    const finished: Run = runs.finish(record.id, ok ? 'done' : 'failed', result);
+    return c.json({ run: finished, ...result }, ok ? 200 : headMoved || extra.refused ? 409 : 502);
+  };
+
+  // #235: Merge anyway. Read the PR again, whatever the pane believed: the skip goes through only
+  // when checks are all that stands in the way, on the head Chris saw. Any doubt merges nothing.
+  let skipped: string[] = [];
+  if (verb === 'merge' && body.skipChecks === true) {
+    deps.pulls.forget(projectId, n);
+    const read = await deps.pulls.get(projectId, n);
+    if (!read.ok)
+      return answer(
+        { stdout: '', stderr: read.error, exitCode: 1 },
+        { message: `Couldn't read the PR again, so nothing was merged: ${read.error}` },
+      );
+    const refuse = (why: string) =>
+      answer({ stdout: '', stderr: why, exitCode: 1 }, { refused: true });
+    if (read.detail.headSha !== body.headSha)
+      return refuse(`Head branch was modified: now ${read.detail.headSha}`);
+    const block = mergeBlock(mergeFacts(read.detail));
+    if (block && !block.skippable)
+      return refuse(`Refused: ${block.beneath ?? block.why} Nothing was merged.`);
+    // No block at all means the checks passed since the pane read them: an ordinary merge.
+    if (block) skipped = skippableChecks(read.detail.checks).map((ch) => ch.name);
+  }
+  const skipping = skipped.length > 0;
+
   let out: RunResult;
-  if (verb === 'merge' && note) {
+  if (verb === 'merge' && note && !skipping) {
     // The approval goes on the record first; a failed note stops the merge rather than lose it.
     // An approval of a head that has since moved mustn't post, so the head is checked first.
     out = await gh(headArgs(projectId, n));
@@ -137,6 +191,20 @@ async function act(c: Context, verb: PrVerb, deps: RouteDeps) {
       ghArgs(verb, projectId, n, { policy, headSha: body.headSha, comment }),
       verb === 'comment' ? (note ?? '') : undefined,
     );
+
+  // #235: a skip's comment says "Merged", so it goes up only after the merge did: branch
+  // protection can still refuse, and a refused merge must leave nothing false on the PR. The
+  // merge can't be taken back, so a comment that fails is said, and the run keeps the names.
+  let unposted: string | null = null;
+  if (skipping && out.exitCode === 0) {
+    const posted = await gh(
+      ghArgs('comment', projectId, n, { policy }),
+      skipComment(skipped, note),
+    );
+    noted = posted.exitCode === 0;
+    if (!noted)
+      unposted = (posted.stderr || posted.stdout).trim() || `gh exited ${posted.exitCode}`;
+  }
   deps.pulls.forget(projectId, n);
 
   const ok = out.exitCode === 0;
@@ -144,22 +212,21 @@ async function act(c: Context, verb: PrVerb, deps: RouteDeps) {
   // merged or closed here asks for that read now (and once more a moment later, as GitHub can
   // still say open just after), rather than leave the card in Review until the next poll.
   if (ok && (verb === 'merge' || verb === 'close')) deps.github?.refresh(projectId, n);
-  const headMoved = verb === 'merge' && !ok && headMovedIn(out.stderr + out.stdout);
-  const claim = verb === 'merge' && ok ? heldClaim(deps, projectId, n) : null;
-  const result: PrActionResult = {
-    verb,
-    ok,
-    headMoved,
-    message: describe(verb, out, headMoved, policy),
-    output: (out.stderr.trim() || out.stdout.trim()).slice(0, 4000),
-    exitCode: out.exitCode,
-    argv,
-    noted,
-    claim,
-    ms: Math.round(performance.now() - started),
-  };
-  const finished: Run = runs.finish(record.id, ok ? 'done' : 'failed', result);
-  return c.json({ run: finished, ...result }, ok ? 200 : headMoved ? 409 : 502);
+  if (!skipping) return answer(out);
+  if (!ok) {
+    const said = describe(verb, out, headMovedIn(out.stderr + out.stdout), policy);
+    return answer(out, {
+      message: ruleRefusedIn(out.stderr + out.stdout)
+        ? `${said} Nothing was merged. Getting past this rule takes a repo admin override, which Signal doesn't use.`
+        : said,
+    });
+  }
+  return answer(out, {
+    skipped,
+    message: `${describe(verb, out, false, policy)} Checks skipped: ${skipped.join(', ')}.${
+      unposted ? ` The comment naming them didn't post: ${unposted}` : ''
+    }`,
+  });
 }
 
 /**
@@ -223,6 +290,15 @@ export const headArgs = (projectId: string, n: number): string[] => [
  */
 export const headMovedIn = (text: string): boolean =>
   /head branch was modified|expected head sha|head sha .*(didn'?t|does not) match|sha .* does not match/i.test(
+    text,
+  );
+
+/**
+ * GitHub's (and gh's) words when a repo rule stops a merge: branch protection, a ruleset, a
+ * required check or review. Only an admin override gets past those, and Signal doesn't use one.
+ */
+export const ruleRefusedIn = (text: string): boolean =>
+  /base branch policy|branch protection|protected branch|required status check|status checks? (?:is|are) (?:required|expected)|rule violation|approving review/i.test(
     text,
   );
 

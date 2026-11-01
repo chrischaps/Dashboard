@@ -239,6 +239,24 @@ describe('pullDetails', () => {
     ]);
   });
 
+  it('forgetting a PR reads GitHub anew, past the cache and any request already out', async () => {
+    const reply = graphql({ data: { repository: { pullRequest: node() } } });
+    const { gh, calls } = fakeGh([reply, reply, reply]);
+    const details = pullDetails({ snapshot: () => snapshot(), gh, now: () => T0 });
+    const asked = () => calls.filter((c) => c.includes('graphql')).length;
+    await details.get(ID, 82);
+    await details.get(ID, 82);
+    expect(asked()).toBe(1);
+
+    details.forget(ID, 82);
+    const first = details.get(ID, 82);
+    // Merge anyway (#235) must not act on an answer that left before it asked.
+    details.forget(ID, 82);
+    const second = details.get(ID, 82);
+    await Promise.all([first, second]);
+    expect(asked()).toBe(3);
+  });
+
   it('reads the commits for a git subtree sync, in the same query (#204)', async () => {
     expect(PULL_QUERY).toContain('history: commits(last: 100) { nodes { commit { message } } }');
     const sync = {
