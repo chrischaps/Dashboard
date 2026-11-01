@@ -59,6 +59,12 @@
 
 /* --- The pulse: one beat of the edge, in the color of what changed ---------------------- */
 
+/*
+ * Both halves of the beat run on the compositor (#233): the frame comes forward by opacity and
+ * filter, and the colored edge and glow are a ring painted once over the pane, faded out by
+ * opacity. Animating border-color and box-shadow themselves would repaint the pane every frame.
+ * Each half has two names so that a second beat (the class flips 0↔1) restarts it.
+ */
 .pane-pulse {
   --t-pulse: 1100ms;
 }
@@ -70,24 +76,45 @@
   animation: pane-pulse-1 var(--t-pulse) var(--ease) 1;
 }
 
+.pane-pulse-0::after,
+.pane-pulse-1::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--pulse);
+  box-shadow:
+    inset 0 0 0 1px var(--pulse),
+    0 0 28px -6px var(--pulse);
+  opacity: 0;
+  pointer-events: none;
+}
+.pane-pulse-0::after {
+  animation: pane-ring-0 var(--t-pulse) var(--ease) 1;
+}
+.pane-pulse-1::after {
+  animation: pane-ring-1 var(--t-pulse) var(--ease) 1;
+}
+
 @keyframes pane-pulse-0 {
   from {
     opacity: 1;
     filter: none;
-    border-color: var(--pulse);
-    box-shadow:
-      inset 0 0 0 1px var(--pulse),
-      0 0 28px -6px var(--pulse);
   }
 }
 @keyframes pane-pulse-1 {
   from {
     opacity: 1;
     filter: none;
-    border-color: var(--pulse);
-    box-shadow:
-      inset 0 0 0 1px var(--pulse),
-      0 0 28px -6px var(--pulse);
+  }
+}
+@keyframes pane-ring-0 {
+  from {
+    opacity: 1;
+  }
+}
+@keyframes pane-ring-1 {
+  from {
+    opacity: 1;
   }
 }
 
@@ -97,10 +124,16 @@
     animation: none;
     border-color: var(--pulse);
   }
+  .pane-pulse::after {
+    display: none;
+  }
 }
 [data-motion='reduce'] .pane-pulse .pane-frame {
   animation: none;
   border-color: var(--pulse);
+}
+[data-motion='reduce'] .pane-pulse::after {
+  display: none;
 }
 
 /* --- The Stream pane -------------------------------------------------------------------- */

@@ -282,15 +282,28 @@ select.lf-input option {
   color: var(--signal);
 }
 
+/* A launch underway: a bright band runs along the line. The band is painted once on a strip
+   four lines wide (two tiles of the gradient) and the strip slides by one tile, so the run is
+   a transform on the compositor and no frame paints (#233). */
 .lf-trace[data-stage='starting'] .lf-trace-line,
 .lf-trace[data-stage='linked'] .lf-trace-line {
-  background-size: 200% 100%;
+  position: relative;
+  overflow: hidden;
+  background: none;
+}
+.lf-trace[data-stage='starting'] .lf-trace-line::before,
+.lf-trace[data-stage='linked'] .lf-trace-line::before {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 400%;
   background-image: linear-gradient(
     90deg,
     rgb(182 255 92 / 0.08),
     rgb(182 255 92 / 0.8),
     rgb(182 255 92 / 0.08)
   );
+  background-size: 50% 100%;
   animation: lf-run var(--t-trace) linear infinite;
 }
 
@@ -309,10 +322,10 @@ select.lf-input option {
 
 @keyframes lf-run {
   from {
-    background-position: 100% 0;
+    transform: translateX(-50%);
   }
   to {
-    background-position: -100% 0;
+    transform: translateX(0);
   }
 }
 
@@ -374,7 +387,7 @@ select.lf-input option {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .lf-trace-line {
+  .lf-trace-line::before {
     animation: none !important;
   }
 }

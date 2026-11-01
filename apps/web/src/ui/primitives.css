@@ -146,6 +146,8 @@ button.chip[aria-pressed='true'] {
   position: relative;
   flex: 1;
   height: 1px;
+  /* The line is the dot's container, so trace-run can measure its run in cqi (#233). */
+  container-type: inline-size;
   background: linear-gradient(90deg, rgb(182 255 92 / 0.8), rgb(182 255 92 / 0));
 }
 
@@ -181,12 +183,16 @@ button.chip[aria-pressed='true'] {
   white-space: nowrap;
 }
 
+/*
+ * The dot runs on the compositor (#233): a transform moves it, so no frame lays out or paints.
+ * 100cqi is the width of the nearest inline-size container: the trace's line, which is one.
+ */
 @keyframes trace-run {
   from {
-    left: 0;
+    transform: translateX(0);
   }
   to {
-    left: calc(100% - 5px);
+    transform: translateX(calc(100cqi - 5px));
   }
 }
 
