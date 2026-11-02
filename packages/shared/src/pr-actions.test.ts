@@ -9,9 +9,13 @@ import {
   mergeBlock,
   mergeHint,
   prActionPath,
+  skipComment,
+  skippableChecks,
+  skippedLine,
   subtreeDirs,
   type MergeFacts,
 } from './pr-actions.ts';
+import type { PullCheck } from './pulls.ts';
 
 const ready: MergeFacts = {
   state: 'open',
@@ -32,15 +36,8 @@ describe('mergeBlock: why Approve & merge is off', () => {
 
   it.each([
     [{ isDraft: true }, 'A draft. Mark it ready for review first.', 'ready'],
-    [
-      { outcomes: ['success', 'failure', 'failure'] },
-      '2 checks failing. Ask the agent to fix them.',
-      'ci',
-    ],
-    [{ outcomes: ['error'] }, '1 check failing. Ask the agent to fix them.', 'ci'],
     // Cancelled isn't a failure: nothing to send the agent.
     [{ outcomes: ['success', 'cancelled'] }, null, null],
-    [{ outcomes: ['success', 'pending'] }, '1 check still running.', null],
     [
       { mergeable: 'conflicting' },
       'Conflicts with main. Ask the agent to resolve them.',
@@ -53,7 +50,60 @@ describe('mergeBlock: why Approve & merge is off', () => {
     [{ state: 'merged' }, 'Already merged.', null],
     [{ state: 'closed' }, 'Closed without merging.', null],
   ] as [Partial<MergeFacts>, string | null, string | null][])('%o → %s', (over, why, fix) => {
-    expect(mergeBlock({ ...ready, ...over })).toEqual(why === null ? null : { why, fix });
+    expect(mergeBlock({ ...ready, ...over })).toEqual(
+      why === null ? null : { why, fix, skippable: false },
+    );
+  });
+
+  it.each([
+    [['success', 'failure', 'failure'], '2 checks failing. Ask the agent to fix them.', 'ci'],
+    [['error'], '1 check failing. Ask the agent to fix them.', 'ci'],
+    [['success', 'pending'], '1 check still running.', null],
+    [['expected', 'pending'], '2 checks still running.', null],
+  ] as [string[], string, string | null][])(
+    'lets Merge anyway past checks alone: %o (#235)',
+    (outcomes, why, fix) => {
+      expect(mergeBlock({ ...ready, outcomes })).toEqual({ why, fix, skippable: true });
+      // A non-required check failing, or one still going, leaves GitHub saying unstable.
+      expect(mergeBlock({ ...ready, mergeState: 'unstable', outcomes })?.skippable).toBe(true);
+    },
+  );
+
+  it.each([
+    [{ mergeable: 'conflicting' }, 'Conflicts with main. Ask the agent to resolve them.'],
+    [{ mergeState: 'dirty' }, 'Conflicts with main. Ask the agent to resolve them.'],
+    [{ mergeState: 'behind' }, 'Behind main, and the repo wants it up to date.'],
+    [{ mergeable: 'unknown' }, 'GitHub is still working out whether it merges cleanly.'],
+  ] as [Partial<MergeFacts>, string][])(
+    "doesn't let checks hide what's beneath them: %o (#235)",
+    (over, beneath) => {
+      for (const outcomes of [['failure'], ['pending']])
+        expect(mergeBlock({ ...ready, ...over, outcomes })).toMatchObject({
+          skippable: false,
+          beneath,
+        });
+    },
+  );
+
+  it.each([
+    [{ isDraft: true }],
+    [{ mergeState: 'draft' }],
+    [{ state: 'merged' }],
+    [{ state: 'closed' }],
+  ] as [Partial<MergeFacts>][])('never skips past %o, whatever the checks say', (over) => {
+    expect(mergeBlock({ ...ready, ...over, outcomes: ['failure'] })?.skippable).toBe(false);
+  });
+
+  it("leaves a required check's `blocked` for GitHub to refuse, and a green one's hard", () => {
+    // GitHub says BLOCKED for a required check that's failing, as for any other rule.
+    expect(mergeBlock({ ...ready, mergeState: 'blocked', outcomes: ['failure'] })?.skippable).toBe(
+      true,
+    );
+    expect(mergeBlock({ ...ready, mergeState: 'blocked', outcomes: ['success'] })).toEqual({
+      why: "GitHub blocks it: a rule on main isn't met.",
+      fix: null,
+      skippable: false,
+    });
   });
 
   it('names a draft before its checks, and failures before conflicts', () => {
@@ -61,11 +111,52 @@ describe('mergeBlock: why Approve & merge is off', () => {
     expect(mergeBlock({ ...ready, mergeable: 'conflicting', outcomes: ['failure'] })).toEqual({
       why: '1 check failing. Ask the agent to fix them.',
       fix: 'ci',
+      skippable: false,
+      beneath: 'Conflicts with main. Ask the agent to resolve them.',
     });
     // Failing checks name the block, but the conflicts are still there to resolve.
     const both: MergeFacts = { ...ready, mergeable: 'conflicting', outcomes: ['failure'] };
     expect(hasConflicts(both)).toBe(true);
     expect(hasConflicts(ready)).toBe(false);
+  });
+});
+
+describe('Merge anyway: what it names (#235)', () => {
+  const check = (name: string, outcome: PullCheck['outcome']): PullCheck => ({
+    name,
+    workflow: null,
+    outcome,
+    startedAt: null,
+    completedAt: null,
+    url: null,
+  });
+
+  it('lists failing checks, then running ones, each name once, and nothing else', () => {
+    const checks = [
+      check('e2e', 'pending'),
+      check('build', 'success'),
+      check('lint', 'failure'),
+      check('flaky', 'cancelled'),
+      check('docs', 'skipped'),
+      check('lint', 'failure'),
+    ];
+    expect(skippableChecks(checks).map((c) => c.name)).toEqual(['lint', 'e2e']);
+  });
+
+  it('writes the record, under an approval note if there is one', () => {
+    expect(skipComment(['lint', 'e2e'])).toBe('Merged with checks skipped: lint, e2e.');
+    expect(skipComment(['lint'], 'Known flake.')).toBe(
+      'Known flake.\n\nMerged with checks skipped: lint.',
+    );
+  });
+
+  it("gives the Stream the names from a run's result, and nothing for any other run", () => {
+    expect(skippedLine({ skippedChecks: ['lint', 'e2e'] })).toBe('checks skipped: lint, e2e');
+    expect(skippedLine({ skippedChecks: ['a', 'b', 'c', 'd', 'e'] })).toBe(
+      'checks skipped: a, b, c and 2 more',
+    );
+    for (const result of [null, undefined, 'text', {}, { skippedChecks: [] }])
+      expect(skippedLine(result)).toBeNull();
   });
 });
 

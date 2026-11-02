@@ -8,7 +8,7 @@
 
 import type { Issue, Mergeable, PullRequest } from './model.ts';
 import type { Run } from './actions.ts';
-import type { PullDetail } from './pulls.ts';
+import type { PullCheck, PullDetail } from './pulls.ts';
 import type { HandoffRoute, ReviewDraft, SentReview } from './review.ts';
 
 /**
@@ -57,6 +57,11 @@ export interface PrActionRequest {
    * Chris picks another method, or when the PR carries a git subtree sync (`mergeHint`).
    */
   method?: MergeMethod;
+  /**
+   * merge (#235): merge past failing or running checks, the deliberate "Merge anyway". signald
+   * reads the PR again and refuses unless those checks are all that stands in the way.
+   */
+  skipChecks?: boolean;
   /** close: a comment saying why, posted with it. */
   comment?: string;
   /** review: what the line comments add up to, after "Changes requested:". */
@@ -104,8 +109,10 @@ export interface PrActionResult {
   exitCode: number;
   /** Each gh call, as run (the binary left out). */
   argv: string[][];
-  /** merge: whether the approval note went up first. */
+  /** merge: whether the comment went up: the note before the merge, or a skip's record after it. */
   noted: boolean;
+  /** merge (#235): the checks this merge went past. Left out when it skipped none. */
+  skippedChecks?: string[];
   /** merge: the issue's claim, still held, and the session that holds it, if live. */
   claim: HeldClaim | null;
   /** review: what GitHub made of it, with each line comment's link. */
@@ -242,38 +249,101 @@ export function mergeFacts(detail: PullDetail): MergeFacts {
 export interface MergeBlock {
   why: string;
   fix: 'update' | 'ready' | 'resolve' | 'ci' | null;
+  /**
+   * #235: failing or running checks are all that stands in the way, so Merge anyway can go past
+   * them. Never true for a block that isn't about checks, or with one of those beneath it.
+   */
+  skippable: boolean;
+  /** Checks name the block, and this would stop the merge with them gone: why it isn't skippable. */
+  beneath?: string;
 }
 
 /** A check outcome that blocks the merge: it ran and failed. Pending and cancelled don't count. */
 export const isFailing = (outcome: string): boolean => outcome === 'failure' || outcome === 'error';
+
+/** A check outcome that blocks the merge until it lands: it's still going. */
+export const isRunning = (outcome: string): boolean =>
+  outcome === 'pending' || outcome === 'expected';
 
 /** Whether the PR conflicts with its base, whatever else blocks it. */
 export const hasConflicts = (f: Pick<MergeFacts, 'mergeable' | 'mergeState'>): boolean =>
   f.mergeable === 'conflicting' || f.mergeState === 'dirty';
 
 export function mergeBlock(f: MergeFacts): MergeBlock | null {
-  if (f.state === 'merged') return { why: 'Already merged.', fix: null };
-  if (f.state === 'closed') return { why: 'Closed without merging.', fix: null };
+  const hard = (why: string, fix: MergeBlock['fix']): MergeBlock => ({
+    why,
+    fix,
+    skippable: false,
+  });
+  if (f.state === 'merged') return hard('Already merged.', null);
+  if (f.state === 'closed') return hard('Closed without merging.', null);
   if (f.isDraft || f.mergeState === 'draft')
-    return { why: 'A draft. Mark it ready for review first.', fix: 'ready' };
+    return hard('A draft. Mark it ready for review first.', 'ready');
+
+  const conflicts = `Conflicts with ${f.baseRef}. Ask the agent to resolve them.`;
+  const behind = `Behind ${f.baseRef}, and the repo wants it up to date.`;
+  const unknown = 'GitHub is still working out whether it merges cleanly.';
+
   const failing = f.outcomes.filter(isFailing).length;
-  if (failing > 0)
-    return {
-      why: `${failing} check${failing === 1 ? '' : 's'} failing. Ask the agent to fix them.`,
-      fix: 'ci',
-    };
-  const running = f.outcomes.filter((o) => o === 'pending' || o === 'expected').length;
-  if (running > 0)
-    return { why: `${running} check${running === 1 ? '' : 's'} still running.`, fix: null };
-  if (hasConflicts(f))
-    return { why: `Conflicts with ${f.baseRef}. Ask the agent to resolve them.`, fix: 'resolve' };
-  if (f.mergeState === 'behind')
-    return { why: `Behind ${f.baseRef}, and the repo wants it up to date.`, fix: 'update' };
+  const running = f.outcomes.filter(isRunning).length;
+  if (failing > 0 || running > 0) {
+    // Checks name the block first, so what lies beneath them decides whether it can be skipped:
+    // a PR with failing checks and conflicts must not count as blocked by its checks alone.
+    // `blocked` isn't here: it's also how GitHub reports a required check that's failing, and
+    // the two can't be told apart from this. `gh pr merge` refuses a real rule without --admin,
+    // which Signal never passes, and PR focus shows GitHub's words.
+    const beneath = hasConflicts(f)
+      ? conflicts
+      : f.mergeState === 'behind'
+        ? behind
+        : f.mergeable === 'unknown'
+          ? unknown
+          : null;
+    const named: Pick<MergeBlock, 'why' | 'fix'> =
+      failing > 0
+        ? {
+            why: `${failing} check${failing === 1 ? '' : 's'} failing. Ask the agent to fix them.`,
+            fix: 'ci',
+          }
+        : { why: `${running} check${running === 1 ? '' : 's'} still running.`, fix: null };
+    return beneath ? { ...named, skippable: false, beneath } : { ...named, skippable: true };
+  }
+
+  if (hasConflicts(f)) return hard(conflicts, 'resolve');
+  if (f.mergeState === 'behind') return hard(behind, 'update');
   if (f.mergeState === 'blocked')
-    return { why: `GitHub blocks it: a rule on ${f.baseRef} isn't met.`, fix: null };
-  if (f.mergeable === 'unknown')
-    return { why: 'GitHub is still working out whether it merges cleanly.', fix: null };
+    return hard(`GitHub blocks it: a rule on ${f.baseRef} isn't met.`, null);
+  if (f.mergeable === 'unknown') return hard(unknown, null);
   return null;
+}
+
+// --- Merge anyway (#235) -------------------------------------------------------------------
+
+/** The checks a Merge anyway goes past, failing ones first, each name once. */
+export function skippableChecks(checks: readonly PullCheck[]): PullCheck[] {
+  const seen = new Set<string>();
+  const first = (c: PullCheck) => !seen.has(c.name) && Boolean(seen.add(c.name));
+  return [
+    ...checks.filter((c) => isFailing(c.outcome)),
+    ...checks.filter((c) => isRunning(c.outcome)),
+  ].filter(first);
+}
+
+/** The record a Merge anyway leaves on the PR, after any approval note. */
+export function skipComment(names: readonly string[], note: string | null = null): string {
+  const line = `Merged with checks skipped: ${names.join(', ')}.`;
+  return note ? `${note}\n\n${line}` : line;
+}
+
+/** How many names a Stream line spells out before "and N more". */
+const SKIP_NAMES = 3;
+
+/** The middle of a Stream line for a run that merged past checks; null for any other run. */
+export function skippedLine(result: unknown): string | null {
+  const names = (result as Partial<PrActionResult> | null)?.skippedChecks;
+  if (!Array.isArray(names) || names.length === 0) return null;
+  const more = names.length > SKIP_NAMES ? ` and ${names.length - SKIP_NAMES} more` : '';
+  return `checks skipped: ${names.slice(0, SKIP_NAMES).join(', ')}${more}`;
 }
 
 /**

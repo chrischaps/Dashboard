@@ -110,6 +110,20 @@ describe('streamRows', () => {
     ]);
   });
 
+  it('keeps a merge past its checks in view, naming them (#235)', () => {
+    const rows = streamRows(
+      log(
+        entry('run.updated', 'r3', 'action #80 · running'),
+        entry('run.updated', 'r3', 'action #80 · checks skipped: lint, e2e · done'),
+      ),
+    );
+    expect(rows.map((r) => [r.text, r.tone, r.glyph])[0]).toEqual([
+      'action #80 · checks skipped: lint, e2e · done',
+      'attention',
+      '◆',
+    ]);
+  });
+
   it('shows a launch as it starts, fails or ends, skipping the moment it is queued', () => {
     const rows = streamRows(
       log(

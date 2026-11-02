@@ -495,7 +495,10 @@ export function pullDetails(options: PullDetailOptions): PullDetails {
 
   const details: PullDetails = {
     forget(projectId, n) {
-      cache.delete(pullKey(projectId, n));
+      const key = pullKey(projectId, n);
+      cache.delete(key);
+      // A request already out may have read GitHub before the action; the next `get` asks anew.
+      inFlight.delete(key);
     },
     async since(projectId, n, from) {
       if (!isCommitSha(from)) return { ok: false, status: 400, error: 'not a full commit sha' };

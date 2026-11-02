@@ -132,6 +132,9 @@ function look(
       const text = e.summary.replace(/^agent /, 'launch ');
       if (status === 'running') return { glyph: '●', tone: 'live', text };
       if (status === 'failed') return { glyph: '✗', tone: 'attention', text };
+      // #235: a merge that went past checks stays visible, not one more quiet tick.
+      if (status === 'done' && text.includes(' · checks skipped: '))
+        return { glyph: '◆', tone: 'attention', text };
       if (status === 'done') return { glyph: '✓', tone: 'muted', text };
       return { glyph: '…', tone: 'muted', text };
     }

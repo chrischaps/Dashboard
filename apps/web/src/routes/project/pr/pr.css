@@ -677,6 +677,61 @@
   border: 1px solid var(--attention);
 }
 
+/*
+ * #235 · Merge anyway. Quiet until it's wanted: a ghost button under the reason, its dashed edge
+ * saying it isn't the way through. Its confirmation lists what it goes past, one line a check, so
+ * the names are read rather than skimmed.
+ */
+.prmerge-anyway:not([aria-disabled='true']):not(:disabled) {
+  border-style: dashed;
+}
+.prmerge-beneath {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  margin: 0;
+  font-size: var(--fs-small);
+  line-height: 1.45;
+  color: var(--text-soft);
+}
+.prmerge-beneath .label {
+  color: var(--muted);
+}
+.prskips {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.prskips li {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  min-width: 0;
+}
+.prskips a {
+  color: inherit;
+  overflow-wrap: anywhere;
+}
+.prskips-mark {
+  width: 1ch;
+  flex: none;
+  color: var(--muted);
+}
+.prskips li[data-failing] .prskips-mark {
+  color: var(--attention-ink);
+}
+.prskips-state {
+  margin-left: auto;
+  flex: none;
+  font-size: var(--fs-label);
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
 .prconfirm {
   display: flex;
   flex-direction: column;
@@ -757,6 +812,7 @@
 }
 .proutcome p {
   margin: 0;
+  white-space: pre-line;
 }
 .proutcome[data-tone='refused'],
 .proutcome[data-tone='error'],

@@ -1,4 +1,4 @@
-import { SOURCE_LABEL, type PullRequest, type SignalEvent } from '@signal/shared';
+import { SOURCE_LABEL, skippedLine, type PullRequest, type SignalEvent } from '@signal/shared';
 
 export interface Description {
   projectId: string | null;
@@ -101,7 +101,13 @@ export function describe(e: SignalEvent): Description {
     case 'run.updated': {
       const r = e.run;
       const what = r.skillId ?? (r.issueN !== null ? `#${r.issueN}` : r.kind);
-      return { projectId: r.projectId, ref: r.id, summary: `${r.kind} ${what} · ${r.status}` };
+      // #235: a merge past checks names them; the status stays last, as the Stream reads it there.
+      const skipped = skippedLine(r.result);
+      return {
+        projectId: r.projectId,
+        ref: r.id,
+        summary: `${r.kind} ${what}${skipped ? ` · ${skipped}` : ''} · ${r.status}`,
+      };
     }
     // Claude usage (#88)
     case 'usage.reading': {
