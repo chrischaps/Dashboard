@@ -117,13 +117,16 @@ foreach ($s in $sessions) {
     $issue = $null
     if ($rk -and $s.issueNumber -and $issuesByRepo.ContainsKey($rk) -and $issuesByRepo[$rk].ContainsKey($s.issueNumber)) { $issue = $issuesByRepo[$rk][$s.issueNumber] }
     $dirty = $null
-    if (Test-Path -LiteralPath $s.cwd) {
+    if ($s.cwd -and (Test-Path -LiteralPath $s.cwd)) {
         $st = Invoke-Git $s.cwd @('status', '--porcelain', '--untracked-files=normal')
         if ($st.Code -eq 0) { $dirty = $st.Out.Count }
     }
     $idleHours = $(if ($s.status -eq 'idle' -and $s.statusSince) { [math]::Round(($nowMs - $s.statusSince) / 3600000, 1) } else { $null })
     $desktop = ($s.kind -eq 'interactive')
-    if ($s.status -ne 'idle') { $v = 'keep'; $why = "The session is $($s.status)." }
+    if ($s.status -eq 'unknown') { $v = 'keep'; $why = 'Its status is unknown: claude agents --json gave none.' }
+    elseif ($s.status -ne 'idle') { $v = 'keep'; $why = "The session is $($s.status)." }
+    elseif ($s.kind -eq 'unknown') { $v = 'keep'; $why = "Its kind is unknown, so it can't be told from a desktop session." }
+    elseif (-not $s.stopId) { $v = 'keep'; $why = 'claude agents --json gave no id to stop it by.' }
     elseif (-not $s.issueNumber) { $v = 'keep'; $why = 'Its name has no #N, so it is not tied to an issue.' }
     elseif (-not $s.repo) { $v = 'keep'; $why = "Its cwd isn't inside a repo under $Root, so #$($s.issueNumber) can't be resolved." }
     elseif (-not $issue) { $v = 'review'; $why = "Couldn't read the state of #$($s.issueNumber)." }
@@ -136,11 +139,13 @@ foreach ($s in $sessions) {
     else { $v = 'safe'; $why = "Idle, and #$($s.issueNumber) is closed." }
     if ($desktop) {
         $action = [ordered]@{ type = 'close-in-app'; manual = $true; command = @(); note = 'A desktop session: close it in the Claude app.' }
+    } elseif (-not $s.stopId) {
+        $action = [ordered]@{ type = 'claude-stop'; manual = $true; command = @(); note = 'No id to stop it by: find it with claude agents.' }
     } else {
         $action = [ordered]@{ type = 'claude-stop'; manual = $false; command = @('claude', 'stop', $s.stopId); note = 'Stops the background session; its conversation is kept.' }
     }
     [void]$items.Add([ordered]@{
-        id = "session:$($s.sessionId)"; kind = 'session'; verdict = $v; reason = $why
+        id = "session:$(if ($s.sessionId) { $s.sessionId } else { "unknown-$($items.Count)" })"; kind = 'session'; verdict = $v; reason = $why
         label = $s.name; path = $s.cwd
         repo = $(if ($s.repo) { "$($s.repo.owner)/$($s.repo.name)" } else { $null })
         issue = $issue; sizeBytes = $null; ramBytes = $s.treeRssBytes

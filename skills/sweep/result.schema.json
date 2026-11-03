@@ -243,7 +243,18 @@
                     "type": ["string", "null"],
                     "description": "The short id `claude stop` takes: `id` from `claude agents --json`, the uuid's first 8 characters (#170)."
                   },
-                  "status": { "type": "string" },
+                  "pid": {
+                    "type": ["integer", "null"],
+                    "description": "Null for a background job with no live process (#241)."
+                  },
+                  "kind": {
+                    "type": "string",
+                    "description": "'unknown' when `claude agents --json` gave none."
+                  },
+                  "status": {
+                    "type": "string",
+                    "description": "'unknown' when `claude agents --json` gave none, and then the verdict is keep (#241)."
+                  },
                   "idleHours": { "type": ["number", "null"] }
                 }
               }

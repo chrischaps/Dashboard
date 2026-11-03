@@ -157,6 +157,39 @@ describe('checkSchema', () => {
       expect(checkSchema(worktree(e), item)).not.toEqual([]);
       expect(checkSchema(worktree(e, 'review'), item)).toEqual([]);
     });
+
+    // #241: the panel and the executor rely on a string, so the inventory says 'unknown' and
+    // the schema goes on refusing null. A job with no live process has no pid at all.
+    const session = (e: Record<string, unknown>) => ({
+      id: 'session:341f9899-6e96-41c9-9d75-dc5545ac8183',
+      kind: 'session',
+      verdict: 'keep',
+      reason: 'Its status is unknown: claude agents --json gave none.',
+      label: '#30 review fixes',
+      path: 'C:/dev/Terrarium',
+      evidence: {
+        pid: null,
+        sessionId: '341f9899-6e96-41c9-9d75-dc5545ac8183',
+        kind: 'background',
+        status: 'unknown',
+        rssBytes: null,
+        treeRssBytes: null,
+        ...e,
+      },
+      action: {
+        type: 'claude-stop',
+        manual: false,
+        command: ['claude', 'stop', '341f9899'],
+        note: '',
+      },
+    });
+
+    it('takes a session of unknown status with no pid, and refuses a null status', () => {
+      expect(checkSchema(session({}), item)).toEqual([]);
+      expect(checkSchema(session({ status: null }), item)).toEqual([
+        '$.evidence.status: is null, not string',
+      ]);
+    });
   });
 });
 
