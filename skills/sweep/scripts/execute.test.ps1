@@ -25,6 +25,10 @@
   survives. Git for Windows follows junctions, and stops at the first one left dangling.
   A path in it past 260 characters doesn't stop the removal either.
 
+  Entries with fields missing (#241): a background job with no pid and no status, the shape
+  of a real entry, and an idle one with no kind or no id at all, still make a whole plan.
+  Each is kept, and none is stopped, even by a plan forged to call it safe.
+
   Exits 0 when every check passes, 1 otherwise. Removes its temp root either way.
 
 .EXAMPLE
@@ -78,7 +82,7 @@ try {
 
     $wts = Join-Path $root 'wt'
     $wt = @{}
-    foreach ($n in @(11..16) + 19) {
+    foreach ($n in @(11..16) + 19 + 20) {
         $wt[$n] = Join-Path $wts "app-$n"
         G $repo worktree add --quiet -b "issue-$n" $wt[$n] main
     }
@@ -138,10 +142,17 @@ try {
         [ordered]@{ pid = 999993; id = 'b18b18b1'; sessionId = 'b18b18b1-0000-4000-8000-000000000018'; name = '#18 Ends on its own'; cwd = $repo; kind = 'background'; status = 'idle'; startedAt = 0; endsOnItsOwn = $true },
         # 17: idle on a closed issue, so it is stopped. `id` is what `claude agents --json`
         #     gives a background session, and the only id `claude stop` accepts.
-        [ordered]@{ pid = 999992; id = 'a17a17a1'; sessionId = 'a17a17a1-0000-4000-8000-000000000017'; name = '#17 Done and idle'; cwd = $repo; kind = 'background'; status = 'idle'; startedAt = 0 }
+        [ordered]@{ pid = 999992; id = 'a17a17a1'; sessionId = 'a17a17a1-0000-4000-8000-000000000017'; name = '#17 Done and idle'; cwd = $repo; kind = 'background'; status = 'idle'; startedAt = 0 },
+        # 20: the shape of a real entry (#241), a background job with no live process: no pid
+        #     and no status, only a `state`. Its worktree is clean and its issue closed.
+        [ordered]@{ id = 'c20c20c2'; sessionId = 'c20c20c2-0000-4000-8000-000000000020'; name = '#20 Blocked, with no process'; cwd = $wt[20]; kind = 'background'; startedAt = 0; state = 'blocked' },
+        # 21: idle on a closed issue, but nothing says whether it is a desktop session.
+        [ordered]@{ pid = 999994; id = 'd21d21d1'; sessionId = 'd21d21d1-0000-4000-8000-000000000021'; name = '#21 No kind'; cwd = $repo; status = 'idle'; startedAt = 0 },
+        # The least an entry can say: no name, no folder, no id.
+        [ordered]@{ status = 'idle'; startedAt = 0 }
     ))
     $issues = Join-Path $root 'issues.json'
-    Write-Utf8 $issues '{ "11": "CLOSED", "19": "CLOSED","12": "CLOSED", "13": "CLOSED", "14": "CLOSED", "15": "CLOSED", "16": "CLOSED", "17": "CLOSED", "18": "CLOSED" }'
+    Write-Utf8 $issues '{ "11": "CLOSED", "19": "CLOSED","12": "CLOSED", "13": "CLOSED", "14": "CLOSED", "15": "CLOSED", "16": "CLOSED", "17": "CLOSED", "18": "CLOSED", "20": "CLOSED", "21": "CLOSED" }'
     $env:SWEEP_TEST_AGENTS = $agents
     $env:SWEEP_TEST_ISSUES = $issues
 
@@ -187,6 +198,26 @@ exit 1
     $idle = Item 'session:a17a17a1-0000-4000-8000-000000000017'
     Check ($idle.verdict -eq 'safe') 'the inventory calls the idle session on a closed issue safe'
     Check ((@($idle.action.command) -join ' ') -eq 'claude stop a17a17a1') "  ...and its command stops it by the short id: $(@($idle.action.command) -join ' ')"
+
+    # #241: what the schema requires of a session is there whatever the entry left out. One
+    # null here fails the run, and the whole plan goes with it.
+    $sessionItems = @($items | Where-Object { $_.kind -eq 'session' })
+    Check (@($sessionItems | Where-Object { $_.evidence.status -isnot [string] -or -not $_.evidence.status }).Count -eq 0) 'no session item has a null evidence.status'
+    Check (@($sessionItems | Where-Object { $_.evidence.kind -isnot [string] -or -not $_.evidence.kind }).Count -eq 0) '  ...or a null evidence.kind'
+    Check (@($sessionItems | Where-Object { $_.label -isnot [string] -or $_.path -isnot [string] }).Count -eq 0) '  ...or a null label or path'
+    Check (@($sessionItems | Where-Object { @($_.action.command | Where-Object { $_ -isnot [string] }).Count }).Count -eq 0) '  ...or a null in its command'
+    Check (@($sessionItems.id | Sort-Object -Unique).Count -eq $sessionItems.Count) '  ...and each has an id of its own'
+    $unread20 = 'session:c20c20c2-0000-4000-8000-000000000020'
+    $noKind21 = 'session:d21d21d1-0000-4000-8000-000000000021'
+    $u = Item $unread20
+    Check ($u.verdict -eq 'keep' -and $u.reason -match 'status is unknown') "a session with no status is kept, and says so: $($u.verdict), $($u.reason)"
+    Check ($u.evidence.status -eq 'unknown') "  ...its status reads unknown: $($u.evidence.status)"
+    Check ($null -eq $u.evidence.pid -and $null -eq $u.ramBytes) "  ...and with no pid it holds no RAM, not pid 0's tree: pid $($u.evidence.pid), $($u.ramBytes) bytes"
+    Check ((Item (WtId 20)).verdict -eq 'keep' -and (Item (WtId 20)).reason -match 'unknown') "  ...and it holds its worktree: $((Item (WtId 20)).reason)"
+    $n = Item $noKind21
+    Check ($n.verdict -eq 'keep' -and $n.reason -match 'kind is unknown') "a session with no kind is kept, not stopped as a background one: $($n.verdict), $($n.reason)"
+    $bare = $sessionItems | Where-Object { $_.label -eq 'unnamed session' } | Select-Object -First 1
+    Check ($bare -and $bare.verdict -eq 'keep' -and $bare.action.manual) "an entry with nothing but a status is kept: $($bare.verdict), $($bare.reason)"
 
     # The dry run shows the same command.
     $dryIds = Join-Path $root 'dry-ids.txt'
@@ -243,7 +274,7 @@ exit 1
     $ids = Join-Path $root 'ids.txt'
     $idle17 = 'session:a17a17a1-0000-4000-8000-000000000017'
     $gone18 = 'session:b18b18b1-0000-4000-8000-000000000018'
-    Write-Utf8 $ids ((@((WtId 11), (WtId 19),(WtId 12), (WtId 13), (WtId 14), (WtId 15), (WtId 16), 'session:sess-busy-15', $idle17, $gone18, $cacheId)) -join "`n")
+    Write-Utf8 $ids ((@((WtId 11), (WtId 19),(WtId 12), (WtId 13), (WtId 14), (WtId 15), (WtId 16), (WtId 20), 'session:sess-busy-15', $idle17, $gone18, $unread20, $noKind21, $bare.id, $cacheId)) -join "`n")
     $reportPath = Join-Path $root 'report.json'
     $r = Invoke-Sweep 'execute.ps1' @('-Plan', $forgedPath, '-PlanHash', $forged.planHash, '-IdsFile', $ids, '-Report', $reportPath)
     Check ($r.Code -eq 0 -and (Test-Path $reportPath)) 'the executor runs the forged plan and writes a report'
@@ -291,8 +322,16 @@ exit 1
     $o = Outcome $gone18
     Check ($o.outcome -eq 'skipped' -and $o.reason -match 'already ended') "a session that ended before its stop is skipped, not failed: $($o.outcome), $($o.reason)"
     Check ($handed -contains 'stop b18b18b1') '  ...after its stop was tried and found no job'
+    $o = Outcome $unread20
+    Check ($o.outcome -eq 'skipped' -and $o.reason -match 'status is unknown') "a session of unknown status is never stopped, even marked safe: $($o.outcome), $($o.reason)"
+    Check (-not ($handed -contains 'stop c20c20c2')) '  ...claude stop is never called for it'
+    Check ((Test-Path -LiteralPath $wt[20]) -and (Outcome (WtId 20)).outcome -eq 'skipped') '  ...and the worktree it is in stays'
+    $o = Outcome $noKind21
+    Check ($o.outcome -eq 'skipped' -and $o.reason -match 'kind is unknown' -and -not ($handed -contains 'stop d21d21d1')) "a session of unknown kind is never stopped, even marked safe: $($o.outcome), $($o.reason)"
+    $o = Outcome $bare.id
+    Check ($o.outcome -eq 'skipped' -and $handed.Count -eq 2) "a session with no id is skipped, and only the two stops above ran: $($o.outcome), $($o.reason); calls: $($handed -join '; ')"
 
-    Check ($report.counts.done -eq 4 -and $report.counts.skipped -eq 7 -and $report.counts.failed -eq 0) "the report counts 4 done, 7 skipped and none failed (got $($report.counts.done), $($report.counts.skipped) and $($report.counts.failed))"
+    Check ($report.counts.done -eq 4 -and $report.counts.skipped -eq 11 -and $report.counts.failed -eq 0) "the report counts 4 done, 11 skipped and none failed (got $($report.counts.done), $($report.counts.skipped) and $($report.counts.failed))"
     Check ($report.planHash -eq $forged.planHash) 'the report names the plan it ran by its hash'
 }
 finally {

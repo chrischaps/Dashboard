@@ -177,10 +177,14 @@ function Get-Leftovers([string]$Dir) {
 }
 
 function Test-SessionStillSafe($Item) {
+    if (-not $Item.evidence.sessionId) { return 'The plan holds no id for this session.' }
     $s = $sessions | Where-Object { $_.sessionId -eq $Item.evidence.sessionId } | Select-Object -First 1
     if (-not $s) { return 'The session has already ended.' }
+    # Only a session known to be idle and known to be a background one is ever stopped (#241).
+    if ($s.status -eq 'unknown') { return 'Its status is unknown, so it is left running.' }
     if ($s.status -ne 'idle') { return "The session is $($s.status) now." }
     if ($s.kind -eq 'interactive') { return 'A desktop session; close it in the Claude app.' }
+    if ($s.kind -eq 'unknown') { return "Its kind is unknown, so it can't be told from a desktop session." }
     return $null
 }
 

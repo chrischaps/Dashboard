@@ -121,6 +121,15 @@ function Get-TreeWorkingSet($Table, [int]$ProcessId) {
 
 # `claude agents --json` is the supported list of live sessions. The per-pid file in
 # ~/.claude/sessions adds the entrypoint and when the status last changed.
+# An entry can leave fields out: a background job with no live process has no pid and no
+# status, only a `state` (#241). So every field is read here, once, into what the rest of
+# Sweep can rely on: a status and a kind are always strings, 'unknown' when not given, and
+# unknown is never idle. No pid means no process, not pid 0, whose tree is half the machine.
+function Get-SessionText($Value, $Default) {
+    if ($Value -is [string] -and $Value.Trim()) { return $Value }
+    return $Default
+}
+
 function Get-ClaudeSessions($Table) {
     $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
     if ($env:SWEEP_TEST_AGENTS) { $raw = Get-Content -LiteralPath $env:SWEEP_TEST_AGENTS -Raw }
@@ -129,34 +138,39 @@ function Get-ClaudeSessions($Table) {
     $list = ConvertFrom-JsonArray $raw
     $dir = Join-Path $env:USERPROFILE '.claude\sessions'
     foreach ($s in $list) {
-        $file = Join-Path $dir ("{0}.json" -f $s.pid)
+        $procId = $(if ($s.pid) { [int]$s.pid } else { $null })
         $meta = $null
-        if (Test-Path -LiteralPath $file) {
-            try { $meta = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json } catch { $meta = $null }
-        }
         $proc = $null
-        if ($Table.ById.ContainsKey([int]$s.pid)) { $proc = $Table.ById[[int]$s.pid] }
+        if ($procId) {
+            $file = Join-Path $dir ("{0}.json" -f $procId)
+            if (Test-Path -LiteralPath $file) {
+                try { $meta = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json } catch { $meta = $null }
+            }
+            if ($Table.ById.ContainsKey($procId)) { $proc = $Table.ById[$procId] }
+        }
+        $stopId = Get-StopId $s
+        $name = Get-SessionText $s.name $(if ($stopId) { $stopId } else { 'unnamed session' })
         $issue = $null
-        if ($s.name -match '#(\d+)') { $issue = [int]$Matches[1] }
+        if ($name -match '#(\d+)') { $issue = [int]$Matches[1] }
         $statusSince = $null; $entrypoint = $null
         if ($meta) {
             if ($meta.PSObject.Properties['statusUpdatedAt']) { $statusSince = [int64]$meta.statusUpdatedAt }
             if ($meta.PSObject.Properties['entrypoint']) { $entrypoint = $meta.entrypoint }
         }
         [pscustomobject]@{
-            pid           = [int]$s.pid
-            sessionId     = $s.sessionId
-            stopId        = (Get-StopId $s)
-            name          = $s.name
-            cwd           = $s.cwd
-            kind          = $s.kind
-            status        = $s.status
+            pid           = $procId
+            sessionId     = Get-SessionText $s.sessionId (Get-SessionText $s.id $null)
+            stopId        = $stopId
+            name          = $name
+            cwd           = Get-SessionText $s.cwd ''
+            kind          = Get-SessionText $s.kind 'unknown'
+            status        = Get-SessionText $s.status 'unknown'
             entrypoint    = $entrypoint
             startedAt     = [int64]$s.startedAt
             statusSince   = $statusSince
             issueNumber   = $issue
             rssBytes      = $(if ($proc) { [int64]$proc.WorkingSetSize } else { $null })
-            treeRssBytes  = $(if ($proc) { Get-TreeWorkingSet $Table ([int]$s.pid) } else { $null })
+            treeRssBytes  = $(if ($proc) { Get-TreeWorkingSet $Table $procId } else { $null })
         }
     }
 }
