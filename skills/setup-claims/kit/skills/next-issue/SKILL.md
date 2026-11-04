@@ -51,7 +51,7 @@ scripts/issue.sh claim <n>          # makes ../<repo>-<n> on branch issue-<n>
 scripts/issue.sh claim <n> --here   # or: claim for the worktree this session is already in
 ```
 
-Exit 2 means someone else holds it, perhaps seconds ago on another machine. Go back to the list and take the next one. Never touch a worktree for an issue you didn't claim. If Chris tells you to take over a claim he knows is dead: `scripts/issue.sh claim <n> --steal --override "<his reason>"`.
+If the issue or Chris says the work belongs on a feature branch, add `--base <branch>`: the worktree starts from that branch, and `land` opens its PR there. Exit 2 means someone else holds it, perhaps seconds ago on another machine. Go back to the list and take the next one. Never touch a worktree for an issue you didn't claim. If Chris tells you to take over a claim he knows is dead: `scripts/issue.sh claim <n> --steal --override "<his reason>"`.
 
 ## 3. Work
 

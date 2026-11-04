@@ -46,3 +46,14 @@ This skill's folder holds the canonical copy (`kit/`) and `install.sh`, which ve
 5. **Read the diff** (`git diff`, `git status`): the CLAUDE.md section reads well in context, `.claude/settings.json` kept the repo's own settings.
 6. **Commit and open a PR** titled "Claim issues before working on them", explaining the rule and what the hook refuses. Don't merge it: Chris does.
 7. Say in the final message that once merged, every machine picks the rule up on its next `git pull`, and that cloud project threads don't run repo hooks. The install also adds `.github/workflows/release-claim.yml`, which ends each claim when its issue closes (the merge), so the repo needs GitHub Actions on; its header has the manual check.
+
+## Work on a feature branch
+
+A long-lived branch, to keep an investigation off mainline, needs no setting and no change to `scripts/issue.conf`. `base=` there is the whole repo's, and a file changed on the branch rides into the default branch with the merge. The base belongs to the claim:
+
+1. Install the kit on the default branch first, then cut the branch from it and push it. GitHub reads a PR's workflow from the branch the PR merges into, so a branch without `release-claim.yml` releases nothing.
+2. `scripts/issue.sh claim <n> --base feature/x` (add `--here` for a worktree you're already in, built on that branch). `issue-<n>` branches from `origin/feature/x`, and the claim commit gains a `base: feature/x` line. `scripts/issue.sh list` shows it. `renew` and `--steal` carry it.
+3. `scripts/issue.sh land <n>` opens the PR to `feature/x`, in pr mode. The guard judges a push's `Closes` lines against `feature/x`, so the siblings already merged into it don't block anyone.
+4. **Merging closes the issue.** GitHub closes issues only for merges to the default branch, so `issue.sh merged`, from the workflow, closes each issue the PR names whose claim records that PR's base. It comments with the PR and the branch, then ends the claim. In push mode, `land` does the same. The board therefore shows the issue done while its work is still on `feature/x`; the comment is what says so.
+
+Nothing else is closed for it: a PR into a branch no claim names, a claim with no base recorded (an older kit's) and a PR nobody claimed all leave the issue open, and a merge to the default branch is GitHub's, as ever. A repo whose copy predates this reads as behind on the Board, because `issue.sh` gained a `base` command.
