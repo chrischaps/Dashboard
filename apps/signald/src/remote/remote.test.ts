@@ -6,12 +6,21 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { serve } from '@hono/node-server';
 import { describe, expect, it } from 'vitest';
-import { PAIR_CODE_MS, TOKEN_HEADER, type DevicesStatus, type PairAnswer } from '@signal/shared';
+import {
+  PAIR_CODE_MS,
+  TOKEN_HEADER,
+  type DevicesStatus,
+  type Machine,
+  type PairAnswer,
+  type Peer,
+} from '@signal/shared';
 import { createApp } from '../app.js';
 import { loadConfig } from '../config.js';
 import { BUILT_IN_CONFIG, validateConfigLayer } from '../registry/config.js';
+import { Store } from '../store/store.js';
 import { Devices } from './devices.js';
 import { DEVICE_COOKIE } from './gate.js';
+import { machineOf, peerCounts } from './machine.js';
 
 // A paired phone over the tailnet (#247). `tailscale serve` passes every client header through,
 // Host included (measured on 1.104.5), so these tests forge them freely: what must hold is that
@@ -23,14 +32,14 @@ const LOOPBACK = `http://127.0.0.1:4317`;
 const ORIGIN = `https://${HOST}`;
 const FROM_SERVE = { 'tailscale-headers-info': 'x', 'x-forwarded-for': '100.1.2.3' };
 
-function rig(remoteHosts: string[] = [HOST]) {
+function rig(remoteHosts: string[] = [HOST], peers: Peer[] = []) {
   const home = mkdtempSync(join(tmpdir(), 'signal-remote-'));
   const config = { ...loadConfig([], { SIGNAL_HOME: home }) };
   let clock = 1_000_000;
   const devices = new Devices(join(home, 'devices.json'), () => clock);
   // The status line routes write to Claude's real settings unless told otherwise.
   const statusline = { settingsPath: join(home, 'settings.json') };
-  const app = createApp(config, { devices, remoteHosts, statusline });
+  const app = createApp(config, { devices, remoteHosts, peers, statusline });
   const socket = (port: number) => ({
     incoming: { socket: Object.assign(new EventEmitter(), { localPort: port, destroy() {} }) },
   });
@@ -413,5 +422,175 @@ describe('config', () => {
     expect(loadConfig(['--port', '4400'], env).remotePort).toBe(4401);
     expect(loadConfig(['--port', '4400', '--remote-port', '4500'], env).remotePort).toBe(4500);
     expect(BUILT_IN_CONFIG.remoteHosts).toEqual([]);
+  });
+});
+
+describe('another machine asking how this one stands (#248)', () => {
+  const OTHER = 'legion.example.ts.net';
+  const OTHER_ORIGIN = `https://${OTHER}`;
+  const PEERS = [
+    { label: 'laptop', host: HOST },
+    { label: 'desktop', host: OTHER },
+  ];
+  const ask = (r: ReturnType<typeof rig>, headers: Record<string, string> = {}) =>
+    r.remote('/peer', { headers: { origin: OTHER_ORIGIN, ...headers } });
+
+  it('tells a page it can read what this machine is called, and no more without a device', async () => {
+    const res = await ask(rig([HOST], PEERS));
+    expect(res.status).toBe(200);
+    expect(res.headers.get('access-control-allow-origin')).toBe(OTHER_ORIGIN);
+    expect(res.headers.get('access-control-allow-credentials')).toBe('true');
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    expect(res.headers.get('vary')).toBe('Origin');
+    expect(await res.json()).toEqual({ label: 'laptop', paired: false });
+  });
+
+  it("gives the numbers only to this machine's own device", async () => {
+    const r = rig([HOST], PEERS);
+    const { cookie } = await r.paired();
+    const res = await ask(r, { cookie });
+    expect(await res.json()).toEqual({ label: 'laptop', paired: true, working: 0, waiting: 0 });
+    const stranger = await ask(r, { cookie: `${DEVICE_COOKIE}=not-a-token` });
+    expect(await stranger.json()).toEqual({ label: 'laptop', paired: false });
+  });
+
+  it("doesn't count a look from another machine's page as this machine being used", async () => {
+    const r = rig([HOST], PEERS);
+    const { cookie } = await r.paired();
+    r.tick(60_000);
+    await ask(r, { cookie });
+    expect(r.devices.list()[0]!.lastSeenAt).toBeNull();
+  });
+
+  it('stops answering a revoked device at once', async () => {
+    const r = rig([HOST], PEERS);
+    const { cookie } = await r.paired();
+    r.devices.revoke(r.devices.list()[0]!.id);
+    expect(await (await ask(r, { cookie })).json()).toEqual({ label: 'laptop', paired: false });
+  });
+
+  it.each([
+    'https://evil.example',
+    'http://legion.example.ts.net',
+    'https://legion.example.ts.net:8443',
+  ])('refuses %s, which is not a named peer', async (origin) => {
+    const res = await rig([HOST], PEERS).remote('/peer', { headers: { origin } });
+    expect(res.status).toBe(403);
+    expect(res.headers.get('access-control-allow-origin')).toBeNull();
+  });
+
+  it('allows only reading, and opens no other path across origins', async () => {
+    const r = rig([HOST], PEERS);
+    const { cookie } = await r.paired();
+    const post = await r.remote('/peer', {
+      method: 'POST',
+      headers: { origin: OTHER_ORIGIN, cookie },
+    });
+    expect(post.status).toBe(403);
+    for (const path of ['/api/health', '/api/machine', '/events', '/']) {
+      const res = await r.remote(path, { headers: { origin: OTHER_ORIGIN, cookie } });
+      expect(res.status, path).toBe(403);
+      expect(res.headers.get('access-control-allow-origin'), path).toBeNull();
+    }
+  });
+
+  it('refuses a request Funnel brought, as everywhere', async () => {
+    const res = await ask(rig([HOST], PEERS), { 'tailscale-funnel-request': '?1' });
+    expect(res.status).toBe(403);
+  });
+
+  it("isn't there on the loopback listener", async () => {
+    const res = await rig([HOST], PEERS).loopback('/peer', { headers: { origin: OTHER_ORIGIN } });
+    expect(res.status).toBe(403);
+  });
+
+  it("keeps a machine's device cookie to that machine: no Domain to widen it", async () => {
+    const { set } = await rig([HOST], PEERS).paired();
+    expect(set.toLowerCase()).not.toContain('domain');
+    expect(set).toContain('HttpOnly');
+    expect(set).toContain('Secure');
+  });
+
+  it('tells a paired phone which Signal this is, with only names for the others', async () => {
+    const r = rig([HOST], PEERS);
+    const { cookie } = await r.paired();
+    const res = await r.remote('/api/machine', { headers: { cookie } });
+    const body = await res.text();
+    expect(JSON.parse(body) as Machine).toEqual({
+      label: 'laptop',
+      peers: [{ label: 'desktop', host: OTHER }],
+    });
+    expect(body).not.toContain(r.config.token);
+    expect((await r.remote('/api/machine')).status).toBe(401);
+    expect((await r.loopback('/api/machine')).status).toBe(403);
+    const local = await r.loopback('/api/machine', { headers: { [TOKEN_HEADER]: r.config.token } });
+    expect(local.status).toBe(200);
+  });
+
+  it('names the machine on the pairing page, and offers the way back', async () => {
+    const page = await (
+      await rig([HOST], PEERS).remote('/pair', { headers: { accept: 'text/html' } })
+    ).text();
+    expect(page).toContain("isn't paired with laptop");
+    expect(page).toContain(`href="https://${OTHER}/"`);
+    expect(page).not.toContain(`href="https://${HOST}/"`);
+  });
+});
+
+describe('which machine this is', () => {
+  const list = [
+    { label: 'laptop', host: 'msi.example.ts.net' },
+    { label: 'desktop', host: 'legion.example.ts.net' },
+  ];
+
+  it('finds itself in a list every machine can share', () => {
+    expect(machineOf(['legion.example.ts.net'], list)).toEqual({
+      label: 'desktop',
+      peers: [list[0]],
+    });
+  });
+
+  it('falls back to its tailnet name, then its hostname', () => {
+    expect(machineOf(['msi.example.ts.net'], [list[1]!]).label).toBe('msi');
+    expect(machineOf([], [], 'LEGION.local').label).toBe('legion');
+  });
+
+  it('reads the store at most once per few seconds, however many ask', () => {
+    let reads = 0;
+    let clock = 0;
+    const store = Store.open({ path: ':memory:' });
+    const counts = peerCounts(
+      () => {
+        reads++;
+        return store.snapshot();
+      },
+      () => clock,
+    );
+    counts();
+    counts();
+    expect(reads).toBe(1);
+    clock += 3_000;
+    counts();
+    expect(reads).toBe(2);
+  });
+});
+
+describe('the peers setting', () => {
+  it('takes a label and a tailnet name', () => {
+    const peers = [{ label: 'Desktop 2', host: 'legion.example.ts.net' }];
+    const result = validateConfigLayer({ peers });
+    expect(result).toMatchObject({ ok: true, layer: { peers } });
+  });
+
+  it.each([
+    [{ label: 'desktop', host: 'legion.example.ts.net', token: 'hunter2' }],
+    [{ label: 'desk"top', host: 'legion.example.ts.net' }],
+    [{ label: "</script>'", host: 'legion.example.ts.net' }],
+    [{ label: 'desktop', host: 'https://legion.example.ts.net' }],
+    [{ label: 'desktop', host: 'legion.example.ts.net:8443' }],
+    [{ label: '', host: 'legion.example.ts.net' }],
+    ['legion.example.ts.net'],
+  ])('refuses %j, a token above all', (peer) => {
+    expect(validateConfigLayer({ peers: [peer] }).ok).toBe(false);
   });
 });

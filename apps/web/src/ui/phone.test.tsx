@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useSignal } from '../store/signal';
 import { LinkNotice } from './LinkNotice';
 import { PhoneDock } from './PhoneDock';
-import { isRemote, machineName } from './remote';
+import { isRemote, machineName, registerOfflinePage } from './remote';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -138,7 +138,9 @@ describe('remote', () => {
     expect(isRemote({ protocol: 'http:' })).toBe(false);
   });
 
-  it("is named by the tailnet name's first label", () => {
+  it("is named by the tailnet name's first label until signald says its label", () => {
     expect(machineName({ hostname: 'legion.tail1234.ts.net' })).toBe('legion');
+    registerOfflinePage('desktop');
+    expect(machineName({ hostname: 'legion.tail1234.ts.net' })).toBe('desktop');
   });
 });

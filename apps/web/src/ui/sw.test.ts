@@ -6,10 +6,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 // does, into a stand-in for `self`, then fires fetch events at it.
 const SOURCE = readFileSync(fileURLToPath(new URL('../../public/sw.js', import.meta.url)), 'utf8');
 
-function worker(network: () => Promise<Response>) {
+function worker(network: () => Promise<Response>, search = '') {
   const handlers: Record<string, (e: unknown) => void> = {};
   const self = {
-    location: { hostname: 'msi.tail1234.ts.net' },
+    location: { hostname: 'msi.tail1234.ts.net', search },
     addEventListener: (name: string, fn: (e: unknown) => void) => (handlers[name] = fn),
   };
   vi.stubGlobal('fetch', vi.fn(network));
@@ -35,6 +35,18 @@ describe('the offline page (#249)', () => {
     const text = await res.text();
     expect(text).toContain("Can't reach msi");
     expect(text).toContain('may be asleep');
+  });
+
+  it('uses the label the switcher shows, when the page registered it with one', async () => {
+    const down = () => Promise.reject(new TypeError('Failed to fetch'));
+    const res = await worker(down, '?machine=laptop').send('navigate')!;
+    expect(await res.text()).toContain("Can't reach laptop");
+  });
+
+  it('never trusts a label as markup', async () => {
+    const down = () => Promise.reject(new TypeError('Failed to fetch'));
+    const res = await worker(down, '?machine=%3Cscript%3Ex').send('navigate')!;
+    expect(await res.text()).not.toContain('<script>x');
   });
 
   it.each([502, 503, 504])('says Signal is stopped when Tailscale answers %i for it', async (s) => {

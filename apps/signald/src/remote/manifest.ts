@@ -24,11 +24,11 @@ export const PUBLIC_PATHS: ReadonlySet<string> = new Set([
 const GROUND = '#03060b';
 
 /**
- * The manifest for the name this request came in on. Each machine is its own origin and its own
- * install, so with two machines on one phone the name is what tells their icons apart.
+ * The manifest for this machine, by the label its switcher shows (#248), or plain on loopback, which
+ * is no one's install. Each machine is its own origin and its own install, so with two machines on
+ * one phone the name is what tells their icons apart.
  */
-export function manifestFor(host: string) {
-  const machine = machineOf(host);
+export function manifestFor(machine: string | null) {
   return {
     id: '/',
     name: machine ? `Signal on ${machine}` : 'Signal',
@@ -41,11 +41,4 @@ export function manifestFor(host: string) {
     theme_color: GROUND,
     icons: ICONS,
   };
-}
-
-/** `msi.tail1234.ts.net` → `msi`. Nothing for a loopback address, which names no machine. */
-export function machineOf(host: string): string | null {
-  const name = host.split(':')[0] ?? '';
-  if (name === 'localhost' || /^[\d.]+$/.test(name) || !name.includes('.')) return null;
-  return name.split('.')[0] ?? null;
 }

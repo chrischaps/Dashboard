@@ -9,7 +9,7 @@
  * it. Everything else, a 401 included, passes through untouched.
  */
 
-/* global self, fetch, Response */
+/* global self, fetch, Response, URLSearchParams */
 
 const GONE = new Set([502, 503, 504]);
 
@@ -27,7 +27,9 @@ self.addEventListener('fetch', (event) => {
 });
 
 function offline(location, why) {
-  const machine = location.hostname.split('.')[0] || location.hostname;
+  // The label the page's switcher shows, which it registered this worker with (#248).
+  const label = new URLSearchParams(location.search).get('machine');
+  const machine = escapeHtml(label || location.hostname.split('.')[0] || location.hostname);
   const lines =
     why === 'stopped'
       ? [
@@ -39,6 +41,10 @@ function offline(location, why) {
     status: 503,
     headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' },
   });
+}
+
+function escapeHtml(text) {
+  return text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 }
 
 function page(machine, lines) {

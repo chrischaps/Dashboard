@@ -62,6 +62,10 @@
     min-height: 44px;
   }
 
+  .machine {
+    min-height: 44px;
+  }
+
   /* A checkbox draws small and answers large. */
   .iss-check input[type='checkbox'] {
     appearance: none;
