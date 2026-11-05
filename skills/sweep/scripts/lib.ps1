@@ -238,44 +238,113 @@ function Get-Claims([string]$RepoPath) {
     return $claims
 }
 
-# One GraphQL call per repo. The query has no double quotes, because Windows
-# PowerShell 5.1 mangles embedded quotes in native-command arguments.
-function Get-IssueStates([string]$Owner, [string]$Name, [int[]]$Numbers) {
-    $states = @{}
-    $nums = @($Numbers | Where-Object { $_ } | Select-Object -Unique)
-    if ($env:SWEEP_TEST_ISSUES) { return Get-TestIssueStates $nums }
-    if (-not $Owner -or $nums.Count -eq 0) { return $states }
-    $fields = ($nums | ForEach-Object {
+# One GraphQL call for the numbers asked. The query has no double quotes, because Windows
+# PowerShell 5.1 mangles embedded quotes in native-command arguments. stderr is kept apart
+# from stdout, because it is the only place a failure says why (#257): on a number that
+# doesn't resolve, gh exits 1 and still prints the partial answer on stdout. SWEEP_TEST_GH
+# names a script that runs in place of `gh`.
+function Invoke-IssueQuery([string]$Owner, [string]$Name, [int[]]$Numbers) {
+    $fields = ($Numbers | ForEach-Object {
         "n${_}: issueOrPullRequest(number: $_) { __typename ... on Issue { state title closedAt } ... on PullRequest { state title closedAt } }"
     }) -join ' '
     $q = 'query($o: String!, $n: String!) { repository(owner: $o, name: $n) { ' + $fields + ' } }'
+    $gh = $(if ($env:SWEEP_TEST_GH) { $env:SWEEP_TEST_GH } else { 'gh' })
+    $lines = @(); $code = 0; $thrown = $null
     $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-    $raw = (& gh api graphql -f "query=$q" -f "o=$Owner" -f "n=$Name" 2>$null) -join "`n"
+    try {
+        $global:LASTEXITCODE = 0
+        $lines = @(& $gh api graphql -f "query=$q" -f "o=$Owner" -f "n=$Name" 2>&1)
+        $code = $LASTEXITCODE
+    } catch {
+        # gh missing, or a command line past Windows's limit: it never ran.
+        $thrown = $_.Exception.Message; $code = -1
+    }
     $ErrorActionPreference = $prev
-    if (-not $raw) { return $states }
-    try { $data = ConvertFrom-Json $raw } catch { return $states }
-    if (-not $data.data -or -not $data.data.repository) { return $states }
-    foreach ($n in $nums) {
-        $node = $data.data.repository."n$n"
-        if ($node) {
-            $states[[int]$n] = [ordered]@{
-                number   = [int]$n
-                type     = $node.__typename
-                state    = $node.state
-                title    = $node.title
-                closedAt = $node.closedAt
-                closed   = ($node.state -eq 'CLOSED' -or $node.state -eq 'MERGED')
+    $errs = @($lines | Where-Object { $_ -is [Management.Automation.ErrorRecord] } | ForEach-Object { "$_" })
+    $outs = @($lines | Where-Object { $_ -isnot [Management.Automation.ErrorRecord] } | ForEach-Object { "$_" })
+    return [pscustomobject]@{
+        Code = $code
+        Out  = ($outs -join "`n")
+        Err  = $(if ($thrown) { $thrown } else { $errs -join ' ' })
+    }
+}
+
+# What a failed read says, on one line and short enough for a plan's warnings.
+function Format-ReadCause([string]$Text) {
+    $t = ($Text -replace '\s+', ' ').Trim()
+    if ($t.Length -gt 300) { $t = $t.Substring(0, 297) + '...' }
+    return $t
+}
+
+# Reads the state of each number. A failed read tries twice more, asking only for what is
+# still unread; a number GitHub says doesn't exist is an answer, not a failure, so it is
+# never asked again. Returns:
+#   States      number -> state, for every number that was read
+#   Unresolved  number -> what GitHub said, for the numbers that don't exist
+#   Failure     why the rest couldn't be read; $null when nothing is left unread
+#   Attempts    how many calls it took
+# A number in neither table has no state, and the verdict rules send what names it to review.
+function Read-IssueStates([string]$Owner, [string]$Name, [int[]]$Numbers) {
+    $read = [pscustomobject]@{ States = @{}; Unresolved = @{}; Failure = $null; Attempts = 0 }
+    $nums = @($Numbers | Where-Object { $_ } | Select-Object -Unique)
+    if ($env:SWEEP_TEST_ISSUES) { $read.States = Get-TestIssueStates $nums; return $read }
+    if ($nums.Count -eq 0) { return $read }
+    if (-not $Owner) { $read.Failure = "its origin isn't on GitHub, so there are no issues to read."; return $read }
+    $backoffSeconds = @(1, 3)
+    $left = $nums
+    for ($try = 0; $try -le $backoffSeconds.Count -and $left.Count -gt 0; $try++) {
+        if ($try -gt 0) { Start-Sleep -Seconds $backoffSeconds[$try - 1] }
+        $read.Attempts++
+        $a = Invoke-IssueQuery $Owner $Name $left
+        $data = $null
+        try { if ($a.Out) { $data = ConvertFrom-Json $a.Out } } catch { $data = $null }
+        $errors = @(); if ($data) { $errors = @($data.errors | Where-Object { $_ }) }
+        $other = New-Object System.Collections.ArrayList
+        foreach ($e in $errors) {
+            $last = @($e.path | Where-Object { $_ -ne $null }) | Select-Object -Last 1
+            if ($e.type -eq 'NOT_FOUND' -and "$last" -match '^n(\d+)$') { $read.Unresolved[[int]$Matches[1]] = Format-ReadCause $e.message }
+            elseif ($e.message) { [void]$other.Add([string]$e.message) }
+        }
+        $repo = $(if ($data -and $data.data) { $data.data.repository } else { $null })
+        foreach ($n in $left) {
+            $node = $(if ($repo) { $repo."n$n" } else { $null })
+            if ($node) {
+                $read.States[[int]$n] = [ordered]@{
+                    number   = [int]$n
+                    type     = $node.__typename
+                    state    = $node.state
+                    title    = $node.title
+                    closedAt = $node.closedAt
+                    closed   = ($node.state -eq 'CLOSED' -or $node.state -eq 'MERGED')
+                }
             }
         }
+        $left = @($left | Where-Object { -not $read.States.ContainsKey([int]$_) -and -not $read.Unresolved.ContainsKey([int]$_) })
+        if ($left.Count -eq 0) { $read.Failure = $null; break }
+        $cause = $(
+            if ($other.Count) { (@($other | Select-Object -Unique) -join '; ') }
+            elseif ($a.Err) { $a.Err }
+            elseif ($a.Code -ne 0) { "gh exited $($a.Code) and said nothing." }
+            elseif (-not $a.Out) { 'gh answered with nothing.' }
+            elseif (-not $data) { "gh's answer wasn't JSON: $($a.Out)" }
+            else { "gh's answer had no state for $(($left | ForEach-Object { "#$_" }) -join ', ')." }
+        )
+        $read.Failure = Format-ReadCause $cause
     }
-    return $states
+    return $read
+}
+
+function Get-IssueStates([string]$Owner, [string]$Name, [int[]]$Numbers) {
+    return (Read-IssueStates $Owner $Name $Numbers).States
 }
 
 # The test seams (execute.test.ps1). SWEEP_TEST_AGENTS names a file that stands in for
 # `claude agents --json`, and SWEEP_TEST_ISSUES one that maps issue numbers to a state
 # (`{ "12": "CLOSED" }`), for a repo whose origin is a local folder rather than GitHub. They
 # replace only what Sweep reads: every rule and every re-check still runs. SWEEP_TEST_CLAUDE
-# names a script that execute.ps1 runs in place of `claude` for `claude stop`.
+# names a script that execute.ps1 runs in place of `claude` for `claude stop`. SWEEP_TEST_GH
+# (issue-states.test.ps1) stands in for `gh` one level lower, so a failed read goes through
+# the real parsing, retries and warnings.
 function Get-TestIssueStates([int[]]$Numbers) {
     $states = @{}
     $map = Get-Content -LiteralPath $env:SWEEP_TEST_ISSUES -Raw | ConvertFrom-Json
@@ -300,11 +369,11 @@ function Get-Worktrees([string]$RepoPath) {
         $parts = $l -split ' ', 2
         $k = $parts[0]; $v = $(if ($parts.Count -gt 1) { $parts[1] } else { $null })
         switch ($k) {
-            'worktree' { $cur = [ordered]@{ path = $v; head = $null; branch = $null; detached = $false; locked = $false; prunable = $false; bare = $false } }
+            'worktree' { $cur = [ordered]@{ path = $v; head = $null; branch = $null; detached = $false; locked = $false; lockReason = $null; prunable = $false; bare = $false } }
             'HEAD'     { $cur.head = $v }
             'branch'   { $cur.branch = $v -replace '^refs/heads/', '' }
             'detached' { $cur.detached = $true }
-            'locked'   { $cur.locked = $true }
+            'locked'   { $cur.locked = $true; $cur.lockReason = $v }
             'prunable' { $cur.prunable = $true }
             'bare'     { $cur.bare = $true }
         }
@@ -370,10 +439,35 @@ function Get-SessionsIn([string]$Path, $Sessions) {
     @($Sessions | Where-Object { (Test-PathWithin $_.cwd $Path) -or ($_.sessionId -and $p.Contains($_.sessionId.ToLowerInvariant())) })
 }
 
+# What a worktree's lock says about who holds it (#256). Claude Code locks the worktree of a
+# session with exactly `claude session <name> (pid N)`, and the lock outlives the session.
+# Only that form can be stale: any other lock is somebody's intent, and stays. A pid still
+# held by a claude process keeps its lock; one gone, or now another program's, doesn't. With
+# no process table to read, nothing can be called dead.
+function Get-WorktreeLock($Wt, $Table) {
+    $lock = [pscustomobject]@{ reason = $Wt.lockReason; pid = $null; pidAlive = $null; stale = $false }
+    if (-not $Wt.locked -or -not $Wt.lockReason) { return $lock }
+    if ($Wt.lockReason -cnotmatch '^claude session \S+ \(pid ([1-9]\d{0,8})\)$') { return $lock }
+    $lock.pid = [int]$Matches[1]
+    if (-not $Table -or -not $Table.ById -or -not $Table.ById.Count) { return $lock }
+    $proc = $Table.ById[$lock.pid]
+    $lock.pidAlive = [bool]($proc -and ($proc.Name -match '^claude(\.exe)?$' -or $proc.CommandLine -match 'claude-code'))
+    $lock.stale = -not $lock.pidAlive
+    return $lock
+}
+
 # The verdict rules. Order matters: anything that holds work or might be in use is
-# decided before the issue state is even looked at.
+# decided before the issue state is even looked at. A stale lock holds nothing, so the
+# rules after it decide, and a session that might be resumed is still kept by them
+# when its issue is open, its claim is live, or its work is unmerged.
 function Get-WorktreeVerdict($E) {
-    if ($E.locked) { return @('keep', 'The worktree is locked.') }
+    $stale = ($E.locked -and $E.lock -and $E.lock.stale)
+    if ($E.locked -and -not $stale) {
+        if ($E.lock -and $E.lock.pidAlive) { return @('keep', "The worktree is locked by a running Claude session (pid $($E.lock.pid)).") }
+        if ($E.lock -and $E.lock.reason) { return @('keep', "The worktree is locked: $($E.lock.reason)") }
+        return @('keep', 'The worktree is locked.')
+    }
+    $staleNote = $(if ($stale) { " Its lock names pid $($E.lock.pid), which is no longer a Claude session." } else { '' })
     if ($E.usedBy -and $E.usedBy.Count -gt 0) { return @('keep', "In use by $($E.usedBy -join ', ').") }
     if ($E.liveSessions.Count -gt 0) {
         $names = ($E.liveSessions | ForEach-Object { '"{0}" ({1})' -f $_.name, $_.status }) -join ', '
@@ -381,7 +475,7 @@ function Get-WorktreeVerdict($E) {
     }
     if ($null -eq $E.claimsKnown -or -not $E.claimsKnown) { return @('review', "Couldn't reach origin to check for claim branches.") }
     if ($E.claim) { return @('keep', "Issue #$($E.issueNumber) has a live claim (claim/issue-$($E.issueNumber)).") }
-    if ($E.prunable -or -not $E.git.exists) { return @('safe', 'The directory is gone; only its worktree record is left to prune.') }
+    if ($E.prunable -or -not $E.git.exists) { return @('safe', "The directory is gone; only its worktree record is left to prune.$staleNote") }
     if ($null -eq $E.issueNumber) { return @('keep', 'Not tied to one issue (no issue-N branch, and no issue number in its name).') }
     if (-not $E.issue) { return @('review', "Couldn't read the state of #$($E.issueNumber).") }
     if (-not $E.issue.closed) { return @('keep', "Issue #$($E.issueNumber) is $($E.issue.state.ToLower()).") }
@@ -389,7 +483,7 @@ function Get-WorktreeVerdict($E) {
     if ($null -eq $E.git.unmergedCount) { return @('review', "Couldn't compare with $($E.defaultRef).") }
     if ($E.git.dirtyCount -gt 0) { return @('review', "$($E.git.dirtyCount) uncommitted file(s).") }
     if ($E.git.unmergedCount -gt 0) { return @('review', "$($E.git.unmergedCount) commit(s) not in $($E.defaultRef).") }
-    return @('safe', "#$($E.issueNumber) is closed; clean, nothing unmerged, no claim, no session.")
+    return @('safe', "#$($E.issueNumber) is closed; clean, nothing unmerged, no claim, no session.$staleNote")
 }
 
 # ---------------------------------------------------------------- caches

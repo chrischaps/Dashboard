@@ -24,6 +24,18 @@
       "description": "The folder scanned for repos and target-* caches, e.g. C:\\Users\\chris\\dev."
     },
     "durationMs": { "type": "integer", "minimum": 0 },
+    "phases": {
+      "type": "array",
+      "description": "How long each phase of the inventory took, in order. They add up to about durationMs. Folder sizing runs in the background from 'starting folder sizes' on, so 'waiting for folder sizes' is only what was left of it by then.",
+      "items": {
+        "type": "object",
+        "required": ["name", "ms"],
+        "properties": {
+          "name": { "type": "string" },
+          "ms": { "type": "integer", "minimum": 0 }
+        }
+      }
+    },
     "planHash": {
       "type": "string",
       "pattern": "^sha256:[0-9a-f]{64}$",
@@ -182,6 +194,9 @@
                   "head",
                   "detached",
                   "locked",
+                  "lockReason",
+                  "lockPid",
+                  "lockPidAlive",
                   "prunable",
                   "exists",
                   "issueNumber",
@@ -197,6 +212,18 @@
                   "liveSessions"
                 ],
                 "properties": {
+                  "lockReason": {
+                    "type": ["string", "null"],
+                    "description": "The reason git holds for the lock, as written."
+                  },
+                  "lockPid": {
+                    "type": ["integer", "null"],
+                    "description": "The pid in a lock reading `claude session <name> (pid N)`; null for any other lock."
+                  },
+                  "lockPidAlive": {
+                    "type": ["boolean", "null"],
+                    "description": "Whether a claude process holds lockPid. False when it is gone, or now another program's."
+                  },
                   "dirtyCount": { "type": ["integer", "null"] },
                   "unmergedCount": {
                     "type": ["integer", "null"],
@@ -221,23 +248,38 @@
             "properties": { "kind": { "const": "worktree" }, "verdict": { "const": "safe" } }
           },
           "then": {
-            "description": "The invariant: a safe worktree has no uncommitted or unmerged work, no claim and nothing in it.",
+            "description": "The invariant: a safe worktree has no uncommitted or unmerged work, no claim and nothing in it, and is locked only by a session that is gone.",
             "properties": {
               "evidence": {
                 "properties": {
                   "claim": { "const": null },
                   "claimsKnown": { "const": true },
-                  "locked": { "const": false },
                   "usedBy": { "maxItems": 0 },
                   "liveSessions": { "maxItems": 0 }
                 },
-                "anyOf": [
-                  { "properties": { "exists": { "const": false } } },
+                "allOf": [
                   {
-                    "properties": {
-                      "dirtyCount": { "const": 0 },
-                      "unmergedCount": { "const": 0 }
-                    }
+                    "anyOf": [
+                      { "properties": { "locked": { "const": false } } },
+                      {
+                        "required": ["lockPid", "lockPidAlive"],
+                        "properties": {
+                          "lockPid": { "type": "integer" },
+                          "lockPidAlive": { "const": false }
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "anyOf": [
+                      { "properties": { "exists": { "const": false } } },
+                      {
+                        "properties": {
+                          "dirtyCount": { "const": 0 },
+                          "unmergedCount": { "const": 0 }
+                        }
+                      }
+                    ]
                   }
                 ]
               }

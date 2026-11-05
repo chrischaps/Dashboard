@@ -231,6 +231,13 @@ describe('the Sweep panel (#28)', () => {
     ]);
     expect(text(plan.items[5]!)).toEqual(['ok:#578 closed', 'ok:idle 8 h', 'plain:--bg']);
     expect(text(plan.items[6]!)).toContain('plain:desktop');
+
+    // #256: a lock that holds nothing reads as a fact in its favour, and any other as a lock.
+    const locked = (e: Record<string, unknown>) =>
+      text({ ...plan.items[0]!, evidence: { ...plan.items[0]!.evidence, locked: true, ...e } });
+    expect(locked({ lockPid: 57312, lockPidAlive: false })).toContain('ok:lock of dead pid 57312');
+    expect(locked({ lockPid: 57312, lockPidAlive: true })).toContain('plain:locked');
+    expect(locked({ lockPid: null, lockPidAlive: null })).toContain('plain:locked');
   });
 
   it('orders rows safe, review, keep, the biggest first in each', () => {
