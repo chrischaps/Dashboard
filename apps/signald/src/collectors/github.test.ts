@@ -18,6 +18,7 @@ import type { RunResult } from '../run.js';
 import { Store } from '../store/store.js';
 import { contextFor } from './collector.js';
 import { githubCollector, githubPoller, githubProjects, type GithubOptions } from './github.js';
+import { probe } from './github/probe.js';
 import { parseGhOutput, rateLimitWait } from './github/response.js';
 import { BUILT_IN_CONFIG } from '../registry/config.js';
 import { toCiRuns } from './github/query.js';
@@ -138,18 +139,60 @@ const exhausted = (): RunResult => ({
   exitCode: 1,
 });
 
-/** A fake `gh`: answers from `respond`, and records every call it gets. */
-function fakeGh(respond: (owner: string, name: string) => RunResult) {
+/**
+ * A REST probe's answer (#268): 200 with `etag`, or 304 when the request asked with that ETag.
+ * Only the ETag header, so the meter's core bucket (quota.test.ts) stays out of these tests.
+ */
+function probeAnswer(args: string[], etag: string): RunResult {
+  const asked = args.find((a) => a.startsWith('If-None-Match: '))?.slice(15);
+  const headers = { Etag: etag };
+  if (asked === etag) {
+    // What gh 2.x printed on 2026-11-05, less some headers: no body, and exit 1.
+    const lines = [
+      'HTTP/2.0 304 Not Modified',
+      ...Object.entries(headers).map(([k, v]) => `${k}: ${v}`),
+    ];
+    return { stdout: lines.join('\r\n'), stderr: 'gh: HTTP 304\n', exitCode: 1 };
+  }
+  return { stdout: http(200, headers, []), stderr: '', exitCode: 0 };
+}
+
+/** The probe a fake `gh` call is, or null for a GraphQL query. */
+const probeOf = (args: string[]): { repo: string; list: 'issues' | 'runs' } | null => {
+  const m = args.at(-1)?.match(/^repos\/([^/]+\/[^/]+)\/(issues|actions\/runs)\?/);
+  return m ? { repo: m[1]!, list: m[2] === 'issues' ? 'issues' : 'runs' } : null;
+};
+
+/**
+ * A fake `gh`: answers GraphQL from `respond` and records those calls in `calls`. Probes (#268)
+ * go to `probes`, which by default answer 200 with a new ETag every time, so every check reads in
+ * full as it did before probes; `probeCalls` records them.
+ */
+function fakeGh(
+  respond: (owner: string, name: string) => RunResult,
+  probes?: (repo: string, list: 'issues' | 'runs', args: string[]) => RunResult,
+) {
   const calls: string[][] = [];
+  const probeCalls: string[][] = [];
+  let fresh = 0;
   const gh = async (args: string[]) => {
+    const p = probeOf(args);
+    if (p) {
+      probeCalls.push(args);
+      return probes ? probes(p.repo, p.list, args) : probeAnswer(args, `W/"fresh-${++fresh}"`);
+    }
     calls.push(args);
     const field = (key: string) => args.find((a) => a.startsWith(`${key}=`))!.slice(key.length + 1);
     return respond(field('owner'), field('name'));
   };
-  return { gh, calls };
+  return { gh, calls, probeCalls };
 }
 
-function setup(respond: (owner: string, name: string) => RunResult, options: GithubOptions = {}) {
+function setup(
+  respond: (owner: string, name: string) => RunResult,
+  options: GithubOptions = {},
+  probes?: Parameters<typeof fakeGh>[1],
+) {
   const store = Store.open({ path: ':memory:' });
   let t = T0;
   const clock = {
@@ -157,7 +200,7 @@ function setup(respond: (owner: string, name: string) => RunResult, options: Git
     advance: (ms: number) => (t += ms),
     at: () => t,
   };
-  const { gh, calls } = fakeGh(respond);
+  const { gh, calls, probeCalls } = fakeGh(respond, probes);
   const logs: string[] = [];
   const ctx = contextFor(store, 'github');
   const poller = githubPoller(ctx, {
@@ -169,7 +212,7 @@ function setup(respond: (owner: string, name: string) => RunResult, options: Git
   const openCount = (id: string) =>
     Object.values(store.snapshot().issues).filter((i) => i.projectId === id && i.state === 'open')
       .length;
-  return { store, clock, calls, logs, poller, openCount };
+  return { store, clock, calls, probeCalls, logs, poller, openCount };
 }
 
 describe('github collector', () => {
@@ -462,7 +505,7 @@ describe('github collector', () => {
     }
   });
 
-  it('backs a quiet repo off to 15 minutes, and keeps an active one at a minute', async () => {
+  it('backs a quiet repo off to 5 minutes, and keeps an active one at a minute', async () => {
     let updatedAt = '2026-10-01T00:00:00Z';
     const { store, clock, poller } = setup((_owner, name) =>
       ok({ open: [issueNode(1, name === 'busy' ? updatedAt : '2026-10-01T00:00:00Z')] }),
@@ -481,7 +524,8 @@ describe('github collector', () => {
     }
     expect(intervals['a/busy']).toEqual([60_000, 60_000, 60_000, 60_000, 60_000, 60_000]);
     // The first poll publishes (new to the store), so it counts as active; then it doubles.
-    expect(intervals['a/quiet']).toEqual([60_000, 120_000, 240_000, 480_000, 900_000, 900_000]);
+    // #268: the quiet wait is 5 minutes now that its checks are free probes; it was 15.
+    expect(intervals['a/quiet']).toEqual([60_000, 120_000, 240_000, 300_000, 300_000, 300_000]);
   });
 
   it('backs off when gh fails, without throwing', async () => {
@@ -1123,7 +1167,7 @@ describe('a refresh after Approve & merge (#228, simulated)', () => {
       await poller.tick();
     }
     const quiet = { ...poller.schedule().get('a/b')! };
-    expect(quiet.intervalMs).toBe(15 * 60_000);
+    expect(quiet.intervalMs).toBe(5 * 60_000);
     const polled = calls.length;
 
     // A PR closed in PR focus that GitHub doesn't show yet: two reads, nothing new.
@@ -1202,6 +1246,337 @@ describe('a refresh after Approve & merge (#228, simulated)', () => {
     } finally {
       await stop();
     }
+  });
+});
+
+describe('asking GitHub first: ETag probes (#268, simulated)', () => {
+  /** PR `n` on main, as the repo query returns it, with GitHub's word on its mergeability. */
+  const pull = (n: number, mergeable: string, mergedAt: string | null = null) => ({
+    number: n,
+    title: `PR ${n}`,
+    url: `https://github.com/a/b/pull/${n}`,
+    body: '',
+    isDraft: false,
+    headRefName: `issue-${n}`,
+    headRefOid: 'b'.repeat(40),
+    baseRefName: 'main',
+    mergeable,
+    mergeStateStatus: mergeable === 'MERGEABLE' ? 'CLEAN' : 'UNKNOWN',
+    additions: 1,
+    deletions: 0,
+    changedFiles: 1,
+    createdAt: '2026-10-20T00:00:00Z',
+    updatedAt: mergedAt ?? '2026-10-20T00:00:00Z',
+    mergedAt,
+    comments: { totalCount: 0 },
+    commits: { nodes: [{ commit: { statusCheckRollup: { state: 'SUCCESS' } } }] },
+    closingIssuesReferences: { nodes: [] },
+  });
+  type Pull = ReturnType<typeof pull>;
+
+  /**
+   * One repo on a fake GitHub: what its GraphQL query says, and a version for each probed list.
+   * A change bumps the list it bumps on GitHub, and that list's ETag with it. Every GraphQL
+   * answer costs 4 points, as a real repo poll does.
+   */
+  function github() {
+    const gh = {
+      repo: { open: [issueNode(1), issueNode(2)] } as RepoFixture,
+      pulls: [] as Pull[],
+      merged: [] as Pull[],
+      lists: { issues: 1, runs: 1 },
+    };
+    const answer = (): RunResult => {
+      const json = body(gh.repo);
+      json.data.rateLimit.cost = 4;
+      Object.assign(json.data.repository, {
+        openPulls: { totalCount: gh.pulls.length, nodes: gh.pulls },
+        mergedPulls: { nodes: gh.merged },
+      });
+      const headers = { 'X-Ratelimit-Remaining': 4000, 'X-Ratelimit-Reset': RESET };
+      return { stdout: http(200, headers, json), stderr: '', exitCode: 0 };
+    };
+    const probes = (_repo: string, list: 'issues' | 'runs', args: string[]) =>
+      probeAnswer(args, `W/"${list}-${gh.lists[list]}"`);
+    return { gh, answer, probes };
+  }
+
+  /** A poller over one repo on the fake GitHub, and a way to run it to a time. */
+  function watching(options: GithubOptions = {}) {
+    const { gh, answer, probes } = github();
+    const t = setup(() => answer(), options, probes);
+    t.store.publish({ kind: 'project.upserted', project: project('a/b') });
+    /** The GraphQL points spent: the sum of the answers' `rateLimit.cost`. */
+    const spent = () => t.calls.length * 4;
+    /** Ticks at each due time until `untilMs`, then leaves the clock there. */
+    const runUntil = async (untilMs: number) => {
+      if (t.poller.schedule().size === 0) await t.poller.tick();
+      for (;;) {
+        const due = t.poller.schedule().get('a/b')!.nextAt;
+        if (due > untilMs) break;
+        t.clock.advance(Math.max(0, due - t.clock.at()));
+        await t.poller.tick();
+      }
+      t.clock.advance(untilMs - t.clock.at());
+    };
+    return { ...t, gh, spent, runUntil };
+  }
+  type Fake = ReturnType<typeof github>['gh'];
+  type Snap = ReturnType<Store['snapshot']>;
+
+  it('costs an untouched repo no GraphQL between its hourly safety reads', async () => {
+    const { poller, calls, probeCalls, spent, runUntil } = watching();
+    await runUntil(T0 + 59 * 60_000);
+    // One read at the start, then only probes, every one a 304.
+    expect(spent()).toBe(4);
+    expect(calls).toHaveLength(1);
+    expect(probeCalls.length).toBeGreaterThanOrEqual(2 * 12);
+    // Quiet: one minute, two, four, then five between probes.
+    expect(poller.schedule().get('a/b')!.intervalMs).toBe(5 * 60_000);
+    // An hour after its last full read, it reads in full whatever the probes say.
+    await runUntil(T0 + 65 * 60_000);
+    expect(calls).toHaveLength(2);
+  });
+
+  it('reads in full the first time after a start, with nothing to compare', async () => {
+    const { calls, probeCalls, poller } = watching();
+    await poller.tick();
+    expect(calls).toHaveLength(1);
+    // Both lists asked plainly, with no ETag yet.
+    expect(probeCalls).toHaveLength(2);
+    expect(probeCalls.flat().some((a) => a.startsWith('If-None-Match'))).toBe(false);
+  });
+
+  const changes: [string, (gh: Fake, at: string) => void, (s: Snap) => unknown][] = [
+    [
+      'a comment',
+      (gh, at) => {
+        gh.repo.open[0] = issueNode(1, at);
+        gh.lists.issues++;
+      },
+      (s) => s.issues[issueKey('a/b', 1)]!.updatedAt,
+    ],
+    [
+      'a label',
+      (gh, at) => {
+        gh.repo.open[1] = issueNode(2, at, ['bug']);
+        gh.lists.issues++;
+      },
+      (s) => s.issues[issueKey('a/b', 2)]!.labels,
+    ],
+    [
+      'a close',
+      (gh, at) => {
+        gh.repo.open = [gh.repo.open[0]!];
+        gh.repo.closed = [{ ...issueNode(2, at), closedAt: at }];
+        gh.lists.issues++;
+      },
+      (s) => s.issues[issueKey('a/b', 2)]!.state,
+    ],
+    [
+      'a merged PR',
+      (gh, at) => {
+        gh.pulls = [];
+        gh.merged = [pull(7, 'MERGEABLE', at)];
+        gh.lists.issues++;
+      },
+      (s) => s.pulls[pullKey('a/b', 7)]?.state,
+    ],
+    [
+      'a finished CI run',
+      (gh, at) => {
+        gh.repo.suites = [{ id: 5, status: 'COMPLETED', conclusion: 'SUCCESS', createdAt: at }];
+        gh.lists.runs++;
+      },
+      (s) => s.ci['a/b']?.[0]?.conclusion ?? null,
+    ],
+  ];
+
+  it.each(changes)('brings %s to the Field at the next probe', async (_what, change, seen) => {
+    const { gh, store, poller, clock, calls, runUntil } = watching();
+    gh.pulls = [pull(7, 'MERGEABLE')];
+    // Quiet for 40 minutes, so the next probe is up to five minutes off.
+    await runUntil(T0 + 40 * 60_000);
+    const reads = calls.length;
+    const before = JSON.stringify(seen(store.snapshot()) ?? null);
+    const next = poller.schedule().get('a/b')!.nextAt;
+
+    change(gh, new Date(clock.at()).toISOString());
+    await runUntil(next);
+    expect(calls).toHaveLength(reads + 1);
+    expect(JSON.stringify(seen(store.snapshot()) ?? null)).not.toBe(before);
+  });
+
+  it('reads a quiet repo within five minutes of a change', async () => {
+    const { gh, store, clock, runUntil } = watching();
+    await runUntil(T0 + 37 * 60_000 + 13_000);
+    const changedAt = clock.at();
+    gh.repo.open[0] = issueNode(1, new Date(changedAt).toISOString());
+    gh.lists.issues++;
+    const moved = () =>
+      store.snapshot().issues[issueKey('a/b', 1)]!.updatedAt !== '2026-10-20T00:00:00Z';
+    while (!moved()) await runUntil(clock.at() + 1_000);
+    expect(clock.at() - changedAt).toBeLessThanOrEqual(5 * 60_000);
+  });
+
+  it("probes a pending CI run's repo every minute, for free, until it finishes", async () => {
+    const { gh, poller, calls, runUntil } = watching();
+    gh.repo.suites = [
+      { id: 5, status: 'IN_PROGRESS', conclusion: null, createdAt: '2026-10-20T00:00:00Z' },
+    ];
+    await runUntil(T0 + 10 * 60_000);
+    expect(calls).toHaveLength(1);
+    expect(poller.schedule().get('a/b')!.intervalMs).toBe(60_000);
+  });
+
+  it('reads a PR left mergeable UNKNOWN on every check until GitHub settles it', async () => {
+    // GitHub works mergeability out without bumping either list, so a 304 can't be trusted.
+    const { gh, store, calls, runUntil } = watching();
+    gh.pulls = [pull(7, 'UNKNOWN')];
+    await runUntil(T0 + 4 * 60_000);
+    // Read at 0, 1, 2, 3 and 4 minutes: a minute's schedule, and every check reads.
+    expect(calls).toHaveLength(5);
+    gh.pulls = [pull(7, 'MERGEABLE')];
+    await runUntil(T0 + 5 * 60_000);
+    expect(store.snapshot().pulls[pullKey('a/b', 7)]!.mergeable).toBe('mergeable');
+    // Settled: the probes are trusted again.
+    await runUntil(T0 + 30 * 60_000);
+    expect(calls).toHaveLength(6);
+  });
+
+  it('keeps the old ETag when the read a probe asked for fails, so the next check reads again', async () => {
+    let failing = false;
+    const { gh, answer, probes } = github();
+    const t = setup(
+      () => (failing ? { stdout: '', stderr: 'connection reset', exitCode: 1 } : answer()),
+      {},
+      probes,
+    );
+    t.store.publish({ kind: 'project.upserted', project: project('a/b') });
+    const next = async () => {
+      t.clock.advance(t.poller.schedule().get('a/b')!.nextAt - t.clock.at());
+      await t.poller.tick();
+    };
+    await t.poller.tick();
+    gh.repo.open[0] = issueNode(1, new Date(t.clock.at()).toISOString());
+    gh.lists.issues++;
+    failing = true;
+    await next();
+    expect(t.calls).toHaveLength(2);
+    failing = false;
+    await next();
+    expect(t.calls).toHaveLength(3);
+    expect(t.store.snapshot().issues[issueKey('a/b', 1)]!.updatedAt).not.toBe(
+      '2026-10-20T00:00:00Z',
+    );
+  });
+
+  it('reads a refresh in full, though both probes say 304 (#228)', async () => {
+    const { poller, clock, calls } = watching();
+    await poller.tick();
+    clock.advance(2_000);
+    poller.refresh('a/b');
+    await poller.tick();
+    expect(calls).toHaveLength(2);
+  });
+
+  it("pauses on a probe's Retry-After, as on a query's", async () => {
+    const { store, poller, calls } = setup(
+      () => ok({ open: [] }),
+      {},
+      () => ({
+        stdout: http(403, { 'Retry-After': 60 }, { message: 'secondary rate limit' }),
+        stderr: 'gh: You have exceeded a secondary rate limit (HTTP 403)',
+        exitCode: 1,
+      }),
+    );
+    store.publish({ kind: 'project.upserted', project: project('a/b') });
+    await poller.tick();
+    expect(poller.pausedUntil()).toBe(T0 + 60_000);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('reads in full when a probe fails, as it did before probes', async () => {
+    const { store, poller, calls, clock } = setup(
+      () => ok({ open: [issueNode(1)] }),
+      {},
+      () => ({ stdout: '', stderr: 'gh: Not Found (HTTP 404)', exitCode: 1 }),
+    );
+    store.publish({ kind: 'project.upserted', project: project('a/b') });
+    for (let i = 0; i < 3; i++) {
+      await poller.tick();
+      clock.advance(poller.schedule().get('a/b')!.nextAt - clock.at());
+    }
+    expect(calls).toHaveLength(3);
+  });
+
+  it('paces on what its reads cost now that most checks are free (#179)', async () => {
+    // A repo whose probes say 304 spends on few of its checks; pacing counts only that share.
+    const { poller, runUntil } = watching();
+    await runUntil(T0 + 30 * 60_000);
+    expect(poller.schedule().get('a/b')!.readShare).toBeLessThan(0.15);
+  });
+
+  it('still stretches to 15 minutes, not the 5-minute quiet wait, when the hour runs short (#265)', async () => {
+    // Ten points above the reserve: pacing at its maximum stretches a minute to fifteen.
+    const { store, poller } = setup(() => paced(1_510, { cost: 20 }));
+    store.publish({ kind: 'project.upserted', project: project('a/b') });
+    await poller.tick();
+    expect(poller.pace()).toBe(15);
+    expect(poller.schedule().get('a/b')!.nextAt).toBe(T0 + 15 * 60_000);
+  });
+
+  it('can be turned off, and then reads every check as before', async () => {
+    const { calls, probeCalls, runUntil } = watching({ probes: false });
+    await runUntil(T0 + 20 * 60_000);
+    expect(probeCalls).toHaveLength(0);
+    expect(calls.length).toBeGreaterThan(4);
+  });
+});
+
+describe('a 304 from gh (#268)', () => {
+  it('reads one printed with no blank line after its headers', () => {
+    const res = parseGhOutput(
+      'HTTP/2.0 304 Not Modified\r\nEtag: "x"\r\nX-Ratelimit-Resource: core',
+    );
+    expect(res).toEqual({
+      status: 304,
+      headers: { etag: '"x"', 'x-ratelimit-resource': 'core' },
+      body: null,
+    });
+  });
+
+  it('reads one printed with the blank line, as gh did on 2026-11-05', () => {
+    const res = parseGhOutput('HTTP/2.0 304 Not Modified\nEtag: "x"\r\n\r\n');
+    expect(res.status).toBe(304);
+    expect(res.headers.etag).toBe('"x"');
+  });
+
+  it('counts gh exiting 1 on a 304 as unchanged, not as a failure', async () => {
+    const answer = await probe(
+      async () => ({
+        stdout: 'HTTP/2.0 304 Not Modified\r\nEtag: "x"',
+        stderr: 'gh: HTTP 304\n',
+        exitCode: 1,
+      }),
+      'repos/a/b/issues',
+      'W/"x"',
+    );
+    expect(answer.kind).toBe('same');
+  });
+
+  it('asks with the ETag of the last 200, weak as GitHub sent it', async () => {
+    const seen: string[][] = [];
+    const answer = await probe(
+      async (args) => {
+        seen.push(args);
+        return { stdout: http(200, { ETag: 'W/"y"' }, []), stderr: '', exitCode: 0 };
+      },
+      'repos/a/b/issues',
+      'W/"x"',
+    );
+    expect(seen[0]).toEqual(['api', '-i', '-H', 'If-None-Match: W/"x"', 'repos/a/b/issues']);
+    expect(answer).toMatchObject({ kind: 'changed', etag: 'W/"y"' });
   });
 });
 
