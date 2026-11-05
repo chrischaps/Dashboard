@@ -3,6 +3,8 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  CLEAN_ON_CLOSE,
+  type CleanOnClose,
   DEFAULT_MERGE_POLICY,
   MERGE_METHODS,
   type MergeMethod,
@@ -83,6 +85,12 @@ export interface ProjectConfig {
   mergeMethod?: MergeMethod;
   /** Whether Approve & merge deletes the PR's branch. Off when unset. */
   deleteBranch?: boolean;
+  /**
+   * What signald cleans when one of this project's issues closes (#277, sweep/cleanup.ts):
+   * `worktrees` (when unset) takes the worktree whole if Sweep calls it safe, else its
+   * `target/`; `targets` only ever the `target/`; `off` nothing.
+   */
+  cleanOnClose?: CleanOnClose;
 }
 
 const PROJECT_KEYS = new Set([
@@ -91,6 +99,7 @@ const PROJECT_KEYS = new Set([
   'retireAfterMinutes',
   'mergeMethod',
   'deleteBranch',
+  'cleanOnClose',
 ]);
 
 /** One file's worth: any subset of the fields. */
@@ -294,6 +303,12 @@ export function validateConfigLayer(input: unknown): Validated {
           if (typeof value.deleteBranch !== 'boolean')
             errors.push(`${path}.deleteBranch must be true or false`);
           else project.deleteBranch = value.deleteBranch;
+        }
+        if (value.cleanOnClose !== undefined) {
+          const m = value.cleanOnClose;
+          if (typeof m !== 'string' || !(CLEAN_ON_CLOSE as readonly string[]).includes(m))
+            errors.push(`${path}.cleanOnClose must be one of ${CLEAN_ON_CLOSE.join(', ')}`);
+          else project.cleanOnClose = m as CleanOnClose;
         }
         layer.projects[repo] = project;
       }

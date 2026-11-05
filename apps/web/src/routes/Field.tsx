@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { KeyboardEvent, PointerEvent } from 'react';
 import { useSignal } from '../store/signal';
 import { BuildNotice } from '../ui/BuildNotice';
+import { DiskNotice } from '../ui/DiskNotice';
 import { SourceBar } from '../ui/Freshness';
 import { Chip } from '../ui/primitives';
 import { PHONE_WIDTH, useMedia } from '../ui/useMedia';
@@ -87,6 +88,7 @@ export function Field() {
           sessions
         </span>
         <BuildNotice where="field" />
+        <DiskNotice now={now} />
         <span className="field-bar-gap" />
         <UsageMeter now={now} />
         <GithubMeter now={now} />

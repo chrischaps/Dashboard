@@ -268,7 +268,7 @@
                   "liveSessions"
                 ],
                 "properties": {
-                  "worktreeVerdict": { "enum": ["review", "keep"] },
+                  "worktreeVerdict": { "enum": ["safe", "review", "keep"] },
                   "trackedCount": { "type": ["integer", "null"] },
                   "hoursSinceWrite": { "type": ["number", "null"] },
                   "liveSessions": { "type": "array", "items": { "type": "object" } }
@@ -282,14 +282,17 @@
             "properties": { "kind": { "const": "worktree-target" }, "verdict": { "const": "safe" } }
           },
           "then": {
-            "description": "The invariant: a safe target/ is git-ignored, holds nothing tracked, isn't a link, hasn't been written for a day, and nothing is using it.",
+            "description": "The invariant: a safe target/ is git-ignored, holds nothing tracked, isn't a link, and nothing is using it; and it hasn't been written for a day, or its worktree is itself safe to remove (#277).",
             "properties": {
               "evidence": {
+                "anyOf": [
+                  { "properties": { "hoursSinceWrite": { "type": "number", "minimum": 24 } } },
+                  { "properties": { "worktreeVerdict": { "const": "safe" } } }
+                ],
                 "properties": {
                   "isLink": { "const": false },
                   "ignored": { "const": true },
                   "trackedCount": { "const": 0 },
-                  "hoursSinceWrite": { "type": "number", "minimum": 24 },
                   "claim": { "const": null },
                   "claimsKnown": { "const": true },
                   "locked": { "const": false },

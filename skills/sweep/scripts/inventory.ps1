@@ -15,7 +15,11 @@ param(
     [string]$Root = (Join-Path $env:USERPROFILE 'dev'),
     [string]$Out,
     [switch]$Json,
-    [int]$Throttle = 8
+    [int]$Throttle = 8,
+    # Worktrees, one path per line, whose target/ is its own item even when the worktree is
+    # safe to remove (#277). Signal's cleanup on close passes the ones a project limits to
+    # their build output, so it can take the target/ and leave the worktree.
+    [string]$TargetsForFile
 )
 
 . (Join-Path $PSScriptRoot 'lib.ps1')
@@ -108,6 +112,11 @@ foreach ($d in @(Get-ChildItem (Join-Path $env:USERPROFILE '.claude\projects') -
     }
 }
 
+$targetsFor = @{}
+if ($TargetsForFile) {
+    foreach ($p in [IO.File]::ReadAllLines($TargetsForFile, [Text.Encoding]::UTF8)) { if ($p.Trim()) { $targetsFor[(ConvertTo-NormPath $p.Trim())] = $true } }
+}
+
 # ---------------------------------------------------------------- assemble items
 
 $sizes = Wait-DirSizes $sizing
@@ -184,7 +193,8 @@ foreach ($w in $worktrees) {
     # A worktree that stays has its target/ decided on its own (#254). A safe one needs no such
     # item: its target/ goes with it. Bytes are counted once, on whichever item owns them, so
     # the worktree's size leaves out a target/ that has an item, and every total still adds up.
-    $target = $(if ($vr[0] -ne 'safe' -and -not $gone) { Get-WorktreeTargetFacts $w.wt.path } else { $null })
+    $targetsOnly = $targetsFor.ContainsKey((ConvertTo-NormPath $w.wt.path))
+    $target = $(if (($vr[0] -ne 'safe' -or $targetsOnly) -and -not $gone) { Get-WorktreeTargetFacts $w.wt.path } else { $null })
     $targetBytes = $(if ($target -and -not $target.isLink) { SizeOf $target.path } else { $null })
     $ownBytes = SizeOf $w.wt.path
     if ($null -ne $ownBytes -and $null -ne $targetBytes) { $ownBytes = [math]::Max([int64]0, [int64]$ownBytes - [int64]$targetBytes) }
@@ -204,6 +214,7 @@ foreach ($w in $worktrees) {
         action = $action
     })
     if ($target) {
+        $e | Add-Member -NotePropertyName worktreeSafe -NotePropertyValue ($vr[0] -eq 'safe')
         $tv = Get-WorktreeTargetVerdict $e $target
         [void]$items.Add([ordered]@{
             id = "worktree-target:$(ConvertTo-NormPath $target.path)"; kind = 'worktree-target'; verdict = $tv[0]; reason = $tv[1]

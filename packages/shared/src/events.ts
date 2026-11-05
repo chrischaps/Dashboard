@@ -14,6 +14,7 @@ import type { Usage, UsageReading } from './usage.ts';
 import type { ServedBuild } from './build.ts';
 import type { SourceHealth, Sources } from './sources.ts';
 import type { GithubQuota } from './quota.ts';
+import type { DiskState } from './cleanup.ts';
 
 /**
  * Everything a collector can tell the store (DESIGN.md §10). Each one is applied to SQLite,
@@ -62,6 +63,8 @@ export type SignalEvent =
   // #181: GitHub's hourly budget began a new window, paused Signal or changed tone (not in the
   // Stream). The readings in between ride the heartbeat.
   | { kind: 'github.quota'; quota: GithubQuota }
+  // #277: the free space on the worktrees' drive moved by a GB, or crossed the low mark (not stored).
+  | { kind: 'disk.checked'; disk: DiskState }
   // #31: a collector started or stopped failing (not stored; the clock rides the heartbeat).
   | { kind: 'source.health'; health: SourceHealth };
 
@@ -97,6 +100,8 @@ export interface Snapshot {
   build: ServedBuild | null;
   /** GitHub's hourly budget and Signal's share of it (#181); null until the first read. */
   github: GithubQuota | null;
+  /** The drive the worktrees are on (#277); null until the first read. */
+  disk: DiskState | null;
   /** How each collector last fared, and when it last read (#31). */
   sources: Sources;
   /** The most recent Stream rows, newest first. */

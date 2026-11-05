@@ -3,7 +3,11 @@ import { basename, join } from 'node:path';
 import { claudeCli } from './actions/claude.js';
 import { retirer } from './actions/retire.js';
 import { endOrphanedSkillRuns, runsOf } from './actions/runs.js';
-import { createApp } from './app.js';
+import { DEFAULT_CLEAN_ON_CLOSE } from '@signal/shared';
+import { configuredVault, createApp } from './app.js';
+import { diskCollector } from './collectors/diskspace.js';
+import { run } from './run.js';
+import { cleanupOnClose } from './sweep/cleanup.js';
 import { buildCollector } from './collectors/build.js';
 import { claimsCollector } from './collectors/claims.js';
 import { fakeCollector, fakeIssueDetails } from './collectors/fake.js';
@@ -116,6 +120,16 @@ const collectors: Collector[] = config.fake
         claude: claudeCli(),
         runs: runsOf(store),
       }),
+      // #277: Sweep on a closed issue's worktree, unless its project turns it off.
+      cleanupOnClose({
+        mode: (projectId) => projectSettings(projectId).cleanOnClose ?? DEFAULT_CLEAN_ON_CLOSE,
+        powershell: (args) => run('powershell.exe', args, { input: '' }),
+        runs: runsOf(store),
+        dir: join(config.home, 'sweep'),
+        vaultDir: () => configuredVault(config),
+      }),
+      // #277: the free space where the worktrees are, for the Field's low-disk warning.
+      diskCollector({ root: registryConfig.roots[0] ?? '~/dev' }),
     ];
 /** A project's settings, keyed in the config by its id or folder as `scan` does. */
 function projectSettings(projectId: string) {
