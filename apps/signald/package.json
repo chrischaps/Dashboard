@@ -19,7 +19,8 @@
     "worktrees": "node --import tsx scripts/worktrees.ts",
     "vault": "node --import tsx scripts/vault.ts",
     "quota": "node --import tsx scripts/quota.ts",
-    "probes": "node --import tsx scripts/probes.ts"
+    "probes": "node --import tsx scripts/probes.ts",
+    "lag-replay": "node --import tsx scripts/lag-replay.ts"
   },
   "dependencies": {
     "@hono/node-server": "^2.1.5",

@@ -1,4 +1,5 @@
 import { mkdirSync } from 'node:fs';
+import { hostname } from 'node:os';
 import { dirname } from 'node:path';
 import Database from 'better-sqlite3';
 import {
@@ -8,6 +9,7 @@ import {
   pullKey,
   quotaMoved,
   type GitState,
+  type GithubLag,
   type GithubQuota,
   type CiRun,
   type DiskState,
@@ -37,6 +39,7 @@ import {
 } from '@signal/shared';
 import { EventBus } from './bus.js';
 import { describe } from './describe.js';
+import { LagMeter, type LagBefore } from './lag.js';
 import { migrate } from './migrations.js';
 
 export interface StoreOptions {
@@ -45,6 +48,11 @@ export interface StoreOptions {
   /** How many events the log keeps for Last-Event-ID resumes. */
   retain?: number;
   now?: () => Date;
+  /**
+   * The lag meter's view of this machine (#275): its name as claims carry it, and when it
+   * started. `startedAt: null` replays a log, whose own quota readings mark its starts.
+   */
+  lag?: { host?: string; startedAt?: number | null };
 }
 
 /**
@@ -65,6 +73,8 @@ export class Store {
   private quota: GithubQuota | null = null;
   /** The worktrees' drive (#277). In memory: the next read is a minute away. */
   private disk: DiskState | null = null;
+  /** How far Signal trails GitHub (#275): an hour and a day of samples, in memory. */
+  private readonly lag: LagMeter;
 
   static open(options: StoreOptions): Store {
     if (options.path !== ':memory:') mkdirSync(dirname(options.path), { recursive: true });
@@ -81,6 +91,20 @@ export class Store {
   ) {
     this.retain = options.retain ?? 10_000;
     this.now = options.now ?? (() => new Date());
+    this.lag = new LagMeter({
+      host: options.lag?.host ?? hostname(),
+      startedAt:
+        options.lag?.startedAt === undefined ? this.now().getTime() : options.lag.startedAt,
+      claimedBy: (projectId, n) =>
+        strOrNull(
+          (
+            this.stmt('SELECT claimed_by FROM issue WHERE project_id = ? AND n = ?').get(
+              projectId,
+              n,
+            ) as Row | undefined
+          )?.claimed_by,
+        ),
+    });
   }
 
   /** Applies one event. Returns the patch that subscribers received. */
@@ -148,10 +172,16 @@ export class Store {
    */
   reportQuota(next: GithubQuota): void {
     if (!quotaMoved(this.quota, next)) {
+      this.lag.quota(next, this.now().getTime());
       this.quota = next;
       return;
     }
     this.publish({ kind: 'github.quota', quota: next });
+  }
+
+  /** How far Signal trails GitHub over the last hour and day, per source (#275). */
+  githubLag(): GithubLag {
+    return this.lag.report(this.now().getTime());
   }
 
   /** The id of the last logged event, 0 if there are none. */
@@ -258,8 +288,11 @@ export class Store {
   }
 
   private write(event: SignalEvent): Patch {
+    const before = this.lagBefore(event);
     this.applyToTables(event);
     const at = this.now().toISOString();
+    if (event.kind === 'github.quota') this.lag.quota(event.quota, Date.parse(at));
+    else this.lag.observe(event, Date.parse(at), before);
     const d = describe(event);
     const id = Number(
       this.stmt(
@@ -267,6 +300,40 @@ export class Store {
       ).run(at, event.kind, d.projectId, d.ref, d.summary, JSON.stringify(event)).lastInsertRowid,
     );
     return { entry: { id, at, kind: event.kind, ...d }, event };
+  }
+
+  /** The rows an event is about to replace, for the lag meter to tell what GitHub changed. */
+  private lagBefore(e: SignalEvent): LagBefore {
+    if (e.kind === 'issue.updated') {
+      const row = this.stmt(
+        'SELECT updated_at, state, labels FROM issue WHERE project_id = ? AND n = ?',
+      ).get(e.issue.projectId, e.issue.n) as Row | undefined;
+      return {
+        issue: row
+          ? {
+              updatedAt: str(row.updated_at),
+              state: str(row.state),
+              labels: JSON.parse(str(row.labels)) as string[],
+            }
+          : null,
+      };
+    }
+    if (e.kind === 'ci.runs') {
+      const rows = this.stmt('SELECT id, status, conclusion FROM ci_run WHERE project_id = ?').all(
+        e.projectId,
+      ) as Row[];
+      return {
+        runs: rows.length
+          ? new Map(
+              rows.map((r) => [
+                r.id as number,
+                { status: str(r.status), conclusion: strOrNull(r.conclusion) },
+              ]),
+            )
+          : null,
+      };
+    }
+    return {};
   }
 
   private applyToTables(e: SignalEvent): void {
