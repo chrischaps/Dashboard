@@ -20,6 +20,8 @@ export * from './skill-runs.ts';
 export * from './launch.ts';
 // #104: pictures and long text for a skill's inputs.
 export * from './uploads.ts';
+// #247: phones paired over the tailnet.
+export * from './devices.ts';
 
 /** signald listens here, on 127.0.0.1 only (DESIGN.md §5). */
 export const SIGNAL_HOST = '127.0.0.1';
