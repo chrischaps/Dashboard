@@ -239,7 +239,7 @@ export function createApp(config: Config, services: Services = {}): Hono {
 }
 
 /** The Vault folder from the registry config, as the Vault collector reads it; null when absent. */
-function configuredVault(config: Config): string | null {
+export function configuredVault(config: Config): string | null {
   const dir = expandRoot(loadRegistryConfig(config.home, config.sharedConfigPath).config.vault);
   return existsSync(dir) ? dir : null;
 }

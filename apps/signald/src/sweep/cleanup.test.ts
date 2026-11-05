@@ -1,0 +1,431 @@
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import {
+  cleanupLine,
+  emptySnapshot,
+  isCleanupResult,
+  reclaimedSince,
+  type CleanOnClose,
+  type CleanupResult,
+  type Snapshot,
+  type SweepItem,
+  type SweepReport,
+  type Worktree,
+} from '@signal/shared';
+import { contextFor, type Stop } from '../collectors/collector.js';
+import { runsOf } from '../actions/runs.js';
+import { validateConfigLayer } from '../registry/config.js';
+import { Store } from '../store/store.js';
+import { describe as describeEvent } from '../store/describe.js';
+import { candidates, cleanupOnClose, idsFor, pick } from './cleanup.js';
+import { sweepPlanHash } from './hash.js';
+
+const P = 'chrischaps/flint';
+const WT = 'C:/Users/chris/dev/Flint/.claude/worktrees';
+const GB = 1024 ** 3;
+
+const worktree = (n: number, extra: Partial<Worktree> = {}): Worktree => ({
+  path: `${WT}/signal-${n}-ab12`,
+  projectId: P,
+  branch: `issue-${n}`,
+  issueN: n,
+  dirtyCount: 0,
+  unmergedCount: 0,
+  onDefault: false,
+  sizeBytes: null,
+  mtime: null,
+  ...extra,
+});
+
+function fixture(
+  issues: Record<number, 'open' | 'closed'>,
+  worktrees: Worktree[] = Object.keys(issues).map((n) => worktree(Number(n))),
+): Snapshot {
+  const s = emptySnapshot();
+  for (const [n, state] of Object.entries(issues))
+    s.issues[`${P}#${n}`] = {
+      projectId: P,
+      n: Number(n),
+      title: `Living Props ${n}`,
+      state,
+      labels: [],
+      updatedAt: '2026-11-05T00:00:00.000Z',
+      claimedBy: null,
+      claimedAt: null,
+    };
+  for (const w of worktrees) s.worktrees[w.path] = w;
+  return s;
+}
+
+/** A plan item as inventory.ps1 writes one, for a worktree or its target/. */
+function item(
+  kind: 'worktree' | 'worktree-target',
+  n: number,
+  verdict: SweepItem['verdict'],
+  reason: string,
+  sizeBytes: number,
+): SweepItem {
+  const wt = `${WT}/signal-${n}-ab12`;
+  const path = kind === 'worktree' ? wt : `${wt}/target`;
+  return {
+    id: `${kind}:${path.toLowerCase()}`,
+    kind,
+    verdict,
+    reason,
+    label: kind === 'worktree' ? `signal-${n}-ab12` : `signal-${n}-ab12/target`,
+    path,
+    repo: P,
+    issue: { number: n, state: 'CLOSED', closed: true },
+    sizeBytes,
+    evidence: kind === 'worktree' ? { targetBytes: null } : { worktreePath: wt },
+    action: {
+      type: kind === 'worktree' ? 'worktree-remove' : 'delete-dir',
+      manual: false,
+      command: [],
+      note: '',
+    },
+  };
+}
+
+const flint = (): CleanOnClose => 'worktrees';
+
+describe('candidates', () => {
+  it('is the worktrees of closed issues, not open ones, and not a project that turned it off', () => {
+    const s = fixture({ 218: 'closed', 219: 'open' });
+    expect(candidates(s, flint).map((c) => c.issueN)).toEqual([218]);
+    expect(candidates(s, () => 'off')).toEqual([]);
+    expect(candidates(s, () => 'targets')[0]!.mode).toBe('targets');
+  });
+
+  it('waits while a PR from its branch is still open', () => {
+    const s = fixture({ 218: 'closed' });
+    s.pulls[`${P}#300`] = { projectId: P, n: 300, state: 'open', headRef: 'issue-218' } as never;
+    expect(candidates(s, flint)).toEqual([]);
+    s.pulls[`${P}#300`] = { projectId: P, n: 300, state: 'merged', headRef: 'issue-218' } as never;
+    expect(candidates(s, flint)).toHaveLength(1);
+  });
+
+  it('leaves a worktree tied to no issue, and one on the default branch', () => {
+    const s = fixture({ 218: 'closed' }, [
+      worktree(218, { issueN: null }),
+      worktree(218, { path: `${WT}/other`, onDefault: true }),
+    ]);
+    expect(candidates(s, flint)).toEqual([]);
+  });
+});
+
+describe('pick', () => {
+  const due = (mode: CleanOnClose, ...ns: number[]) =>
+    candidates(fixture(Object.fromEntries(ns.map((n) => [n, 'closed']))), () => mode);
+
+  it("takes a safe worktree whole, and only by Sweep's verdict", () => {
+    const plan = {
+      items: [
+        item(
+          'worktree',
+          218,
+          'safe',
+          '#218 is closed; clean, nothing unmerged, no claim, no session.',
+          2 * GB,
+        ),
+        item('worktree', 219, 'review', '3 uncommitted file(s).', GB),
+        item('worktree-target', 219, 'safe', 'Git-ignored build output…', 24 * GB),
+        item(
+          'worktree',
+          228,
+          'keep',
+          'A Claude session is open in it: "Living Props (#228)" (idle).',
+          GB,
+        ),
+        item(
+          'worktree-target',
+          228,
+          'keep',
+          'A Claude session is open in it: "Living Props (#228)" (idle).',
+          9 * GB,
+        ),
+      ],
+    };
+    const picks = pick(plan, due('worktrees', 218, 219, 228));
+    expect(picks.map((p) => [p.issueN, p.took])).toEqual([
+      [218, 'worktree'],
+      [219, 'target'],
+      [228, null],
+    ]);
+    expect(picks[2]!.reason).toMatch(/Claude session is open/);
+    expect(idsFor(plan, picks)).toEqual([plan.items[0]!.id, plan.items[2]!.id]);
+  });
+
+  it('never takes the worktree when its project keeps worktrees, and says when there is no target/', () => {
+    const plan = {
+      items: [
+        item('worktree', 218, 'safe', 'safe', 2 * GB),
+        item(
+          'worktree-target',
+          218,
+          'safe',
+          '#218 is closed and its worktree is safe to remove…',
+          20 * GB,
+        ),
+        item('worktree', 219, 'safe', 'safe', GB),
+      ],
+    };
+    const picks = pick(plan, due('targets', 218, 219));
+    expect(picks.map((p) => p.took)).toEqual(['target', null]);
+    expect(picks[1]!.reason).toMatch(/no target\/ to clean/);
+    expect(idsFor(plan, picks)).toEqual([plan.items[1]!.id]);
+  });
+
+  it('keeps a worktree the inventory never listed', () => {
+    const [p] = pick({ items: [] }, due('worktrees', 218));
+    expect(p).toMatchObject({ took: null, verdict: null });
+  });
+});
+
+describe('cleanupOnClose', () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'cleanup-'));
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  /** A sweep skill on disk, and a powershell that answers as its two scripts do. */
+  function setup(items: SweepItem[], state: Snapshot) {
+    const skillDir = join(dir, 'skills', 'sweep');
+    mkdirSync(join(skillDir, 'scripts'), { recursive: true });
+    for (const f of ['inventory.ps1', 'execute.ps1'])
+      writeFileSync(join(skillDir, 'scripts', f), '');
+    state.skills['global:sweep'] = {
+      id: 'global:sweep',
+      name: 'sweep',
+      source: 'global',
+      projectId: null,
+      path: join(skillDir, 'SKILL.md').replace(/\\/g, '/'),
+      description: null,
+      dashboard: null,
+    };
+    const calls: { script: string; args: string[] }[] = [];
+    const arg = (args: readonly string[], name: string) => args[args.indexOf(name) + 1]!;
+    const powershell = (args: readonly string[]) => {
+      const script = args[args.indexOf('-File') + 1]!;
+      calls.push({ script: script.split(/[\\/]/).pop()!, args: [...args] });
+      if (script.endsWith('inventory.ps1')) {
+        const plan = {
+          schema: 'signal.sweep.plan/1',
+          generatedAt: '2026-11-05T21:00:00Z',
+          host: 'MSI',
+          root: dir,
+          planHash: sweepPlanHash(items),
+          disk: { drive: 'C:', freeBytes: GB, usedBytes: 0, totalBytes: 900 * GB },
+          totals: {},
+          items,
+          warnings: [],
+        };
+        // As Windows PowerShell writes it: a byte-order mark first.
+        writeFileSync(arg(args, '-Out'), '\uFEFF' + JSON.stringify(plan));
+      } else {
+        const ids = readFileSync(arg(args, '-IdsFile'), 'utf8').split('\n');
+        const done = items.filter((i) => ids.includes(i.id));
+        const report: SweepReport = {
+          schema: 'signal.sweep.report/1',
+          planHash: arg(args, '-PlanHash'),
+          startedAt: '2026-11-05T21:00:30Z',
+          finishedAt: '2026-11-05T21:01:10Z',
+          durationMs: 40_000,
+          dryRun: false,
+          disk: {
+            before: { drive: 'C:', freeBytes: GB, usedBytes: 0, totalBytes: 900 * GB },
+            after: { drive: 'C:', freeBytes: 27 * GB, usedBytes: 0, totalBytes: 900 * GB },
+          },
+          freedBytes: 26 * GB,
+          plannedBytes: done.reduce((n, i) => n + (i.sizeBytes ?? 0), 0),
+          counts: { done: done.length },
+          results: done.map((i) => ({
+            id: i.id,
+            kind: i.kind,
+            label: i.label,
+            path: i.path,
+            outcome: 'done',
+            reason: 'Deleted.',
+            sizeBytes: i.sizeBytes,
+          })),
+          closeInApp: [],
+        };
+        writeFileSync(arg(args, '-Report'), JSON.stringify(report));
+      }
+      return Promise.resolve({ stdout: '', stderr: '', exitCode: 0 });
+    };
+    return { calls, powershell };
+  }
+
+  async function runFor(ms: number, start: () => Stop | Promise<Stop>) {
+    const stop = await start();
+    await new Promise((r) => setTimeout(r, ms));
+    await stop();
+  }
+
+  it('sweeps a closed issue once, by id, and leaves a note in the Vault', async () => {
+    const store = Store.open({ path: ':memory:' });
+    const state = fixture({ 218: 'closed', 219: 'open' });
+    const items = [
+      item('worktree', 218, 'review', '1 commit(s) not in origin/main.', GB),
+      item(
+        'worktree-target',
+        218,
+        'safe',
+        'Git-ignored build output, last written 2 days ago, with nothing using it. The worktree and its work stay.',
+        26 * GB,
+      ),
+      item('worktree', 219, 'keep', 'Issue #219 is open.', GB),
+    ];
+    const { calls, powershell } = setup(items, state);
+    const vault = join(dir, 'vault');
+    mkdirSync(vault);
+    const collector = cleanupOnClose({
+      mode: flint,
+      powershell,
+      runs: runsOf(store),
+      dir: join(dir, 'sweep'),
+      vaultDir: () => vault,
+      intervalMs: 5,
+      now: () => new Date('2026-11-05T21:00:00'),
+      log: () => {},
+    });
+    await runFor(60, () =>
+      collector.start({ ...contextFor(store, 'cleanup'), snapshot: () => state }),
+    );
+
+    // One inventory and one execution: the second tick finds nothing new to do.
+    expect(calls.map((c) => c.script)).toEqual(['inventory.ps1', 'execute.ps1']);
+    const idsFile = calls[1]!.args[calls[1]!.args.indexOf('-IdsFile') + 1]!;
+    expect(readFileSync(idsFile, 'utf8')).toBe(items[1]!.id);
+
+    const runs = Object.values(store.snapshot().runs);
+    expect(runs).toHaveLength(1);
+    const result = runs[0]!.result as CleanupResult;
+    expect(isCleanupResult(result)).toBe(true);
+    expect(runs[0]).toMatchObject({
+      kind: 'action',
+      status: 'done',
+      projectId: P,
+      issueN: 218,
+      skillId: 'global:sweep',
+    });
+    expect(result.cleanup.picks).toHaveLength(1);
+    expect(result.executed?.report.freedBytes).toBe(26 * GB);
+    expect(result.executed?.note?.title).toBe(
+      'Sweep on close - reclaimed 26.0 GB, kept 1 with work in it - 2026-11-05',
+    );
+    const note = readFileSync(join(vault, readdirSync(vault)[0]!), 'utf8');
+    expect(note).toContain('Signal ran this sweep itself (#277): #218 closed');
+    expect(note).toContain('signal-218-ab12/target');
+    // The kept list is this issue's, not the whole plan's: #219's open worktree isn't in it.
+    expect(note).not.toContain('signal-219');
+
+    expect(reclaimedSince(runs, new Date('2026-11-05T00:00:00'))).toEqual({
+      bytes: 26 * GB,
+      worktrees: 1,
+      runs: 1,
+    });
+    const line = describeEvent({ kind: 'run.updated', run: runs[0]! }).summary;
+    expect(line).toBe(
+      'action global:sweep · cleanup on close · reclaimed 26.0 GB from signal-218-ab12/target · done',
+    );
+    store.close();
+  });
+
+  it('names what it keeps, once, and looks again after the retry wait', async () => {
+    const store = Store.open({ path: ':memory:' });
+    const state = fixture({ 228: 'closed' });
+    const items = [
+      item(
+        'worktree',
+        228,
+        'keep',
+        'A Claude session is open in it: "Living Props (#228)" (idle).',
+        GB,
+      ),
+      item(
+        'worktree-target',
+        228,
+        'keep',
+        'A Claude session is open in it: "Living Props (#228)" (idle).',
+        9 * GB,
+      ),
+    ];
+    const { calls, powershell } = setup(items, state);
+    let clock = new Date('2026-11-05T21:00:00').getTime();
+    const collector = cleanupOnClose({
+      mode: flint,
+      powershell,
+      runs: runsOf(store),
+      dir: join(dir, 'sweep'),
+      vaultDir: () => null,
+      intervalMs: 5,
+      retryMs: 30 * 60_000,
+      now: () => new Date(clock),
+      log: () => {},
+    });
+    const stop = await collector.start({ ...contextFor(store, 'cleanup'), snapshot: () => state });
+    await new Promise((r) => setTimeout(r, 40));
+    expect(calls.map((c) => c.script)).toEqual(['inventory.ps1']);
+    // 31 minutes on, still kept for the same reason: looked at again, and nothing new said.
+    clock += 31 * 60_000;
+    await new Promise((r) => setTimeout(r, 40));
+    await stop();
+    expect(calls.map((c) => c.script)).toEqual(['inventory.ps1', 'inventory.ps1']);
+
+    const runs = Object.values(store.snapshot().runs);
+    expect(runs).toHaveLength(1);
+    const result = runs[0]!.result as CleanupResult;
+    expect(result.executed).toBeNull();
+    expect(result.cleanup.picks[0]).toMatchObject({ took: null, verdict: 'keep' });
+    expect(cleanupLine(result)).toBe(
+      'cleanup on close · kept signal-228-ab12: A Claude session is open in it: "Living Props (#228)" (idle).',
+    );
+    expect(existsSync(join(dir, 'vault'))).toBe(false);
+    store.close();
+  });
+
+  it('asks the inventory for the target/ of a project that keeps its worktrees', async () => {
+    const store = Store.open({ path: ':memory:' });
+    const state = fixture({ 218: 'closed' });
+    const { calls, powershell } = setup([], state);
+    const collector = cleanupOnClose({
+      mode: () => 'targets',
+      powershell,
+      runs: runsOf(store),
+      dir: join(dir, 'sweep'),
+      vaultDir: () => null,
+      intervalMs: 1_000,
+      log: () => {},
+    });
+    await runFor(30, () =>
+      collector.start({ ...contextFor(store, 'cleanup'), snapshot: () => state }),
+    );
+    const args = calls[0]!.args;
+    expect(readFileSync(args[args.indexOf('-TargetsForFile') + 1]!, 'utf8')).toBe(
+      `${WT}/signal-218-ab12`,
+    );
+    store.close();
+  });
+});
+
+describe('cleanOnClose', () => {
+  it('is worktrees, targets or off', () => {
+    const layer = (m: unknown) => validateConfigLayer({ projects: { x: { cleanOnClose: m } } });
+    for (const ok of ['worktrees', 'targets', 'off'])
+      expect(layer(ok)).toEqual({ ok: true, layer: { projects: { x: { cleanOnClose: ok } } } });
+    for (const bad of ['all', true, 1]) expect(layer(bad).ok).toBe(false);
+  });
+});

@@ -111,7 +111,7 @@ try {
 
     $wts = Join-Path $root 'wt'
     $wt = @{}
-    foreach ($n in @(11..16) + 19 + 20 + 22..29 + @(30..44)) {
+    foreach ($n in @(11..16) + 19 + 20 + 22..29 + @(30..45)) {
         $wt[$n] = Join-Path $wts "app-$n"
         G $repo worktree add --quiet -b "issue-$n" $wt[$n] main
     }
@@ -241,6 +241,11 @@ try {
     G $wt[38] commit --quiet -m 'unmerged work in 38'
     New-Item -ItemType Directory -Path (Join-Path $wt[38] 'target\debug') -Force | Out-Null
     Write-Utf8 (Join-Path $wt[38] 'target\debug\new.bin') 'x'
+    # 45 (#277): clean, merged and closed, its target/ built minutes ago. Its project cleans only
+    # build output, so the inventory is asked for the target/ as an item of its own.
+    New-Item -ItemType Directory -Path (Join-Path $wt[45] 'target\debug') -Force | Out-Null
+    Write-Utf8 (Join-Path $wt[45] 'target\debug\fresh.bin') ('x' * 4096)
+    $t45 = Join-Path $wt[45] 'target'
     # 39: locked. 14 (above) has a live claim. 40: safe in the plan, until a session starts in it.
     [void](New-OldTarget $wt[39])
     G $repo worktree lock $wt[39]
@@ -296,7 +301,7 @@ try {
         [ordered]@{ pid = 999995; id = 'e32e32e3'; sessionId = 'e32e32e3-0000-4000-8000-000000000032'; name = 'Target test (#32)'; cwd = $wt[32]; kind = 'background'; status = 'idle'; startedAt = 0 }
     ))
     $issues = Join-Path $root 'issues.json'
-    Write-Utf8 $issues '{ "11": "CLOSED", "19": "CLOSED","12": "CLOSED", "13": "CLOSED", "14": "CLOSED", "15": "CLOSED", "16": "CLOSED", "17": "CLOSED", "18": "CLOSED", "20": "CLOSED", "21": "CLOSED", "30": "CLOSED", "31": "CLOSED", "32": "CLOSED", "33": "CLOSED", "34": "CLOSED", "35": "CLOSED", "36": "CLOSED", "37": "CLOSED", "38": "CLOSED", "39": "OPEN", "40": "CLOSED", "41": "CLOSED", "42": "OPEN", "22": "CLOSED", "23": "CLOSED", "24": "CLOSED", "25": "CLOSED", "26": "CLOSED", "27": "CLOSED", "28": "OPEN", "29": "CLOSED", "44": "CLOSED" }'
+    Write-Utf8 $issues '{ "11": "CLOSED", "19": "CLOSED","12": "CLOSED", "13": "CLOSED", "14": "CLOSED", "15": "CLOSED", "16": "CLOSED", "17": "CLOSED", "18": "CLOSED", "20": "CLOSED", "21": "CLOSED", "30": "CLOSED", "31": "CLOSED", "32": "CLOSED", "33": "CLOSED", "34": "CLOSED", "35": "CLOSED", "36": "CLOSED", "37": "CLOSED", "38": "CLOSED", "39": "OPEN", "40": "CLOSED", "41": "CLOSED", "42": "OPEN", "22": "CLOSED", "23": "CLOSED", "24": "CLOSED", "25": "CLOSED", "26": "CLOSED", "27": "CLOSED", "28": "OPEN", "29": "CLOSED", "44": "CLOSED", "45": "CLOSED" }'
     $env:SWEEP_TEST_AGENTS = $agents
     $env:SWEEP_TEST_ISSUES = $issues
 
@@ -342,7 +347,9 @@ exit 1
     # ------------------------------------------------------------ the honest plan
 
     $planPath = Join-Path $root 'plan.json'
-    $inv = Invoke-Sweep 'inventory.ps1' @('-Root', $root, '-Out', $planPath)
+    $targetsFor = Join-Path $root 'targets-for.txt'
+    Write-Utf8 $targetsFor $wt[45]
+    $inv = Invoke-Sweep 'inventory.ps1' @('-Root', $root, '-Out', $planPath, '-TargetsForFile', $targetsFor)
     Check ($inv.Code -eq 0 -and (Test-Path $planPath)) 'the inventory writes a plan'
     $plan = [IO.File]::ReadAllText($planPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
     $items = @($plan.items | ForEach-Object { $_ })
@@ -451,11 +458,16 @@ exit 1
     }
     Check ($null -eq (Item (TgId 37)).sizeBytes) "  a link's target/ has no size, since what it holds isn't here"
     Check (-not (Item (TgId 11))) 'a safe worktree has no target/ item: its target/ goes with it'
+    # #277: unless Signal asks for one, for a project that cleans only build output.
+    $o = Item (TgId 45)
+    Check ((Item (WtId 45)).verdict -eq 'safe' -and $o.verdict -eq 'safe' -and $o.reason -match 'worktree is safe to remove') "a target/ asked for apart from its safe worktree is safe though built today: $($o.verdict), $($o.reason)"
+    Check ($o.evidence.worktreeVerdict -eq 'safe' -and $o.evidence.hoursSinceWrite -lt 1 -and $o.sizeBytes -ge 4096) "  ...its evidence says why: worktree $($o.evidence.worktreeVerdict), written $($o.evidence.hoursSinceWrite) h ago, $($o.sizeBytes) bytes"
+    Check ((Item (WtId 45)).sizeBytes -lt 4096) "  ...and the worktree's own size leaves it out: $((Item (WtId 45)).sizeBytes) bytes"
     Check (-not (Item "worktree-target:$(ConvertTo-NormPath (Join-Path $repo 'target'))")) "  ...and a main checkout's target/ is still only a repo-target"
 
     # The plan the schema checks: what signald would refuse a whole run over.
     $safeTg = @($items | Where-Object { $_.kind -eq 'worktree-target' -and $_.verdict -eq 'safe' })
-    Check (@($safeTg | Where-Object { $_.evidence.ignored -ne $true -or $_.evidence.isLink -or $_.evidence.trackedCount -ne 0 -or $_.evidence.hoursSinceWrite -lt 24 -or @($_.evidence.usedBy).Count -or @($_.evidence.liveSessions).Count }).Count -eq 0) "the $($safeTg.Count) safe target/ items all carry the evidence the schema requires"
+    Check (@($safeTg | Where-Object { $_.evidence.ignored -ne $true -or $_.evidence.isLink -or $_.evidence.trackedCount -ne 0 -or ($_.evidence.hoursSinceWrite -lt 24 -and $_.evidence.worktreeVerdict -ne 'safe') -or @($_.evidence.usedBy).Count -or @($_.evidence.liveSessions).Count }).Count -eq 0) "the $($safeTg.Count) safe target/ items all carry the evidence the schema requires"
     $tally = $plan.totals.byKind.'worktree-target'
     Check ($tally.safeCount -eq $safeTg.Count -and $tally.safeBytes -eq [int64](($safeTg | ForEach-Object { $_.sizeBytes } | Measure-Object -Sum).Sum)) "  ...and the plan totals them apart: $($tally.safeCount) items, $($tally.safeBytes) bytes"
 
@@ -470,6 +482,7 @@ exit 1
     $state30 = Get-WorktreeState $wt[30]
     $state31 = Get-WorktreeState $wt[31]
     $state50 = Get-WorktreeState $wt[50]
+    $state45 = Get-WorktreeState $wt[45]
 
     # What might happen between the plan and the sweep: a session starts in 40, and 41's HEAD moves.
     $withLate = @(Get-Content -LiteralPath $agents -Raw | ConvertFrom-Json | ForEach-Object { $_ }) + [pscustomobject]@{ pid = 999996; id = 'f40f40f4'; sessionId = 'f40f40f4-0000-4000-8000-000000000040'; name = 'Started late (#40)'; cwd = $wt[40]; kind = 'background'; status = 'busy'; startedAt = 0 }
@@ -479,11 +492,11 @@ exit 1
     G $wt[41] commit --quiet -m 'later in 41'
 
     $tgIds = Join-Path $root 'target-ids.txt'
-    Write-Utf8 $tgIds ((@((TgId 30), (TgId 31), $spikeTarget, (TgId 40), (TgId 41))) -join "`n")
+    Write-Utf8 $tgIds ((@((TgId 30), (TgId 31), $spikeTarget, (TgId 40), (TgId 41), (TgId 45))) -join "`n")
     $tgDryPath = Join-Path $root 'target-dry.json'
     $r = Invoke-Sweep 'execute.ps1' @('-Plan', $planPath, '-PlanHash', $plan.planHash, '-IdsFile', $tgIds, '-DryRun', '-Report', $tgDryPath)
     $tgDry = @(([IO.File]::ReadAllText($tgDryPath, [Text.Encoding]::UTF8) | ConvertFrom-Json).results | ForEach-Object { $_ })
-    Check ($r.Code -eq 0 -and @($tgDry | Where-Object { $_.outcome -eq 'would-run' }).Count -eq 3 -and (Test-Path -LiteralPath $t30)) "the dry run would clear three target/ folders and clears none: $(@($tgDry | ForEach-Object { $_.outcome }) -join ', ')"
+    Check ($r.Code -eq 0 -and @($tgDry | Where-Object { $_.outcome -eq 'would-run' }).Count -eq 4 -and (Test-Path -LiteralPath $t30)) "the dry run would clear four target/ folders and clears none: $(@($tgDry | ForEach-Object { $_.outcome }) -join ', ')"
 
     $tgReportPath = Join-Path $root 'target-report.json'
     $r = Invoke-Sweep 'execute.ps1' @('-Plan', $planPath, '-PlanHash', $plan.planHash, '-IdsFile', $tgIds, '-Report', $tgReportPath)
@@ -505,7 +518,11 @@ exit 1
     Check ((Test-Path -LiteralPath $t40) -and $o.outcome -eq 'skipped' -and $o.reason -match 'Claude session is open') "a session that starts after the plan stops the delete: $($o.outcome), $($o.reason)"
     $o = TgOutcome (TgId 41)
     Check ((Test-Path -LiteralPath $t41) -and $o.outcome -eq 'skipped' -and $o.reason -match 'HEAD moved') "a HEAD that moved after the plan stops the delete: $($o.outcome), $($o.reason)"
-    Check ($tgReport.counts.done -eq 3 -and $tgReport.counts.failed -eq 0) "the report counts 3 done and none failed (got $($tgReport.counts.done) and $($tgReport.counts.failed))"
+    $o = TgOutcome (TgId 45)
+    $now45 = Get-WorktreeState $wt[45]
+    Check ((-not (Test-Path -LiteralPath $t45)) -and $o.outcome -eq 'done') "the closed, merged worktree loses its fresh target/: $($o.outcome), $($o.reason)"
+    Check ((Test-Path -LiteralPath $wt[45]) -and $now45.Head -eq $state45.Head -and $now45.Branch -eq $state45.Branch -and $now45.Status -eq $state45.Status) "  ...and the worktree stays as it was: $($now45.Branch) $($now45.Head.Substring(0, 8)) [$($now45.Status)]"
+    Check ($tgReport.counts.done -eq 4 -and $tgReport.counts.failed -eq 0) "the report counts 4 done and none failed (got $($tgReport.counts.done) and $($tgReport.counts.failed))"
     Write-Utf8 $agents (ConvertTo-Json -Depth 4 -InputObject @($withLate | Where-Object { $_.id -ne 'f40f40f4' }))
 
     # The dry run shows the same command.

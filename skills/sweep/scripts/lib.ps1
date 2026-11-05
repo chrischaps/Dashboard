@@ -565,6 +565,10 @@ function Get-WorktreeTargetVerdict($E, $T) {
     # would cost them. So it waits for a yes, and so does an issue that can't be read.
     if ($E.issueNumber -and -not $E.issue) { return @('review', "Couldn't read the state of #$($E.issueNumber).") }
     if ($E.issueNumber -and -not $E.issue.closed) { return @('review', "Issue #$($E.issueNumber) is open, so a rebuild may cost whoever comes back to it.") }
+    # The worktree itself is safe to remove (#277): closed, clean, every commit merged, and no
+    # claim, session or process. Nobody is working here, and Sweep would take the whole folder,
+    # so how recently it built doesn't hold back its build output alone.
+    if ($E.worktreeSafe) { return @('safe', "#$($E.issueNumber) is closed and its worktree is safe to remove; only the build output goes, and the worktree stays.") }
     if ($T.hoursSinceWrite -lt 24) { return @('review', ('Written {0:N0} h ago; a rebuild would cost whoever is working here.' -f $T.hoursSinceWrite)) }
     return @('safe', ('Git-ignored build output, last written {0:N0} days ago, with nothing using it. The worktree and its work stay.' -f ($T.hoursSinceWrite / 24)))
 }

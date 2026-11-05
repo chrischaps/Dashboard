@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import {
   SWEEP_EXECUTES,
@@ -16,6 +16,7 @@ import type { Runs } from '../actions/runs.js';
 import type { RunResult } from '../run.js';
 import { sweepPlanHash } from '../sweep/hash.js';
 import { sweepNote, writeSweepNote } from '../sweep/note.js';
+import { readSweepReport } from '../sweep/report.js';
 import type { RouteModule } from './index.js';
 
 /** How a sweep runs its executor and where it writes its note. */
@@ -157,12 +158,7 @@ async function execute(
     const out = await deps.powershell(args);
     let report: SweepReport;
     try {
-      report = JSON.parse(
-        (await readFile(reportPath, 'utf8')).replace(/^\uFEFF/, ''),
-      ) as SweepReport;
-      // Windows PowerShell writes a one-item array as the item itself.
-      report.results = [report.results ?? []].flat();
-      report.closeInApp = [report.closeInApp ?? []].flat();
+      report = await readSweepReport(reportPath);
     } catch {
       const said = (out.stderr || out.stdout).trim();
       const stale = /PlanHash|IdsFile/.test(said)

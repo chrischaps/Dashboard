@@ -164,6 +164,14 @@ function Test-WorktreeTargetStillSafe($Item, [switch]$Quick) {
         liveSessions = @(Get-SessionsIn $wt.path $script:sessions)
         usedBy = @(Get-ProcessesUsing (Get-ProcessTable) $wt.path)
     }
+    # Whether the worktree itself is still safe to remove, read live as Test-WorktreeStillSafe
+    # reads it (#277): only then may a target/ written in the last day go.
+    $whole = [pscustomobject]@{
+        locked = $wt.locked; lock = (Get-WorktreeLock $wt (Get-ProcessTable)); prunable = $wt.prunable; git = (Get-WorktreeGit $wt $repoCache[$k].defaultRef)
+        issueNumber = $n; issue = $e.issue; claimsKnown = $e.claimsKnown; claim = $e.claim
+        liveSessions = $e.liveSessions; defaultRef = $repoCache[$k].defaultRef; usedBy = $e.usedBy
+    }
+    $e | Add-Member -NotePropertyName worktreeSafe -NotePropertyValue ((Get-WorktreeVerdict $whole)[0] -eq 'safe')
     $vr = Get-WorktreeTargetVerdict $e $t
     if ($vr[0] -ne 'safe') { return "Now $($vr[0]): $($vr[1])" }
     if ($wt.head -ne $ev.head) { return "HEAD moved since the plan, so someone is working here ($("$($ev.head)".Substring(0,8)) -> $($wt.head.Substring(0,8)))." }
