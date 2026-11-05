@@ -63,10 +63,15 @@ export interface ReportSummary {
   ramFreedBytes: number;
   /** Bytes the dry run would free, from the plan's sizes. */
   wouldFreeBytes: number;
+  /** The worktrees that stayed and lost only their target/ (#254), or would on a dry run. */
+  targets: { count: number; bytes: number };
 }
 
 export function summaryOf(report: SweepReport): ReportSummary {
   const n = (o: string) => report.results.filter((r) => r.outcome === o).length;
+  const targets = report.results.filter(
+    (r) => r.kind === 'worktree-target' && (r.outcome === 'done' || r.outcome === 'would-run'),
+  );
   return {
     done: n('done'),
     skipped: n('skipped'),
@@ -78,5 +83,9 @@ export function summaryOf(report: SweepReport): ReportSummary {
     wouldFreeBytes: report.results
       .filter((r) => r.outcome === 'would-run')
       .reduce((s, r) => s + (r.sizeBytes ?? 0), 0),
+    targets: {
+      count: targets.length,
+      bytes: targets.reduce((s, r) => s + (r.sizeBytes ?? 0), 0),
+    },
   };
 }

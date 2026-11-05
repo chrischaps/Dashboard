@@ -142,8 +142,20 @@
       "type": "object",
       "required": ["id", "kind", "verdict", "reason", "label", "path", "evidence", "action"],
       "properties": {
-        "id": { "type": "string", "pattern": "^(session|worktree|cache|repo-target|claude-data):" },
-        "kind": { "enum": ["session", "worktree", "cargo-cache", "repo-target", "claude-data"] },
+        "id": {
+          "type": "string",
+          "pattern": "^(session|worktree|worktree-target|cache|repo-target|claude-data):"
+        },
+        "kind": {
+          "enum": [
+            "session",
+            "worktree",
+            "worktree-target",
+            "cargo-cache",
+            "repo-target",
+            "claude-data"
+          ]
+        },
         "verdict": { "enum": ["safe", "review", "keep"] },
         "reason": { "type": "string", "description": "One sentence on why it got its verdict." },
         "label": { "type": "string" },
@@ -228,6 +240,62 @@
                     }
                   }
                 ]
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "worktree-target" } } },
+          "then": {
+            "description": "The target/ of a worktree that stays (#254). sizeBytes is on this item, and the worktree's own leaves it out.",
+            "properties": {
+              "action": { "properties": { "type": { "const": "delete-dir" } } },
+              "evidence": {
+                "required": [
+                  "repoPath",
+                  "worktreePath",
+                  "worktreeVerdict",
+                  "head",
+                  "isLink",
+                  "ignored",
+                  "trackedCount",
+                  "lastWriteAt",
+                  "hoursSinceWrite",
+                  "locked",
+                  "claimsKnown",
+                  "claim",
+                  "usedBy",
+                  "liveSessions"
+                ],
+                "properties": {
+                  "worktreeVerdict": { "enum": ["review", "keep"] },
+                  "trackedCount": { "type": ["integer", "null"] },
+                  "hoursSinceWrite": { "type": ["number", "null"] },
+                  "liveSessions": { "type": "array", "items": { "type": "object" } }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "kind": { "const": "worktree-target" }, "verdict": { "const": "safe" } }
+          },
+          "then": {
+            "description": "The invariant: a safe target/ is git-ignored, holds nothing tracked, isn't a link, hasn't been written for a day, and nothing is using it.",
+            "properties": {
+              "evidence": {
+                "properties": {
+                  "isLink": { "const": false },
+                  "ignored": { "const": true },
+                  "trackedCount": { "const": 0 },
+                  "hoursSinceWrite": { "type": "number", "minimum": 24 },
+                  "claim": { "const": null },
+                  "claimsKnown": { "const": true },
+                  "locked": { "const": false },
+                  "usedBy": { "maxItems": 0 },
+                  "liveSessions": { "maxItems": 0 }
+                }
               }
             }
           }
