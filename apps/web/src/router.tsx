@@ -1,5 +1,6 @@
 import type { RouteObject } from 'react-router';
 import { Shell } from './Shell';
+import { Alerts } from './routes/alerts/Alerts';
 import { Kitchen } from './routes/Kitchen';
 import { NotFound } from './routes/NotFound';
 import { FieldStage } from './routes/project/Stage';
@@ -19,6 +20,7 @@ export const routes: RouteObject[] = [
         children: [{ index: true }, { path: `${PROJECT_ROOT}/*` }],
       },
       { path: 'kitchen', element: <Kitchen /> },
+      { path: 'alerts', element: <Alerts /> },
       { path: '*', element: <NotFound /> },
     ],
   },

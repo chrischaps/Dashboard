@@ -19,7 +19,10 @@ const MAX_NAME = 40;
  *                                 tailnet name, 400 for a name that isn't one.
  *   POST /api/devices/:id/revoke  locks that device out from its next request. 404 if unknown.
  */
-export const deviceRoutes: RouteModule = (api, { config, devices, remoteHosts, requireToken }) => {
+export const deviceRoutes: RouteModule = (
+  api,
+  { alerts, config, devices, remoteHosts, requireToken },
+) => {
   api.get(under(DEVICES_PATH), requireToken, (c) =>
     c.json<DevicesStatus>({
       hosts: [...remoteHosts],
@@ -43,9 +46,11 @@ export const deviceRoutes: RouteModule = (api, { config, devices, remoteHosts, r
     });
   });
 
-  api.post(`${under(DEVICES_PATH)}/:id/revoke`, (c) =>
-    devices.revoke(c.req.param('id'))
-      ? c.json({ ok: true })
-      : c.json({ error: 'no such device' }, 404),
-  );
+  api.post(`${under(DEVICES_PATH)}/:id/revoke`, (c) => {
+    const id = c.req.param('id');
+    if (!devices.revoke(id)) return c.json({ error: 'no such device' }, 404);
+    // #250: a revoked phone stops hearing from this machine at once.
+    alerts.unsubscribe(id);
+    return c.json({ ok: true });
+  });
 };

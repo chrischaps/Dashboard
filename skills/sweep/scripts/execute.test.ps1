@@ -29,6 +29,10 @@
   of a real entry, and an idle one with no kind or no id at all, still make a whole plan.
   Each is kept, and none is stopped, even by a plan forged to call it safe.
 
+  Nested targets (#255): a git-ignored engine/target is listed with its own size and a reason
+  that says to clean it in engine/, and is never executed, even by a forged plan. A tracked
+  folder called target beside a manifest isn't listed.
+
   Exits 0 when every check passes, 1 otherwise. Removes its temp root either way.
 
 .EXAMPLE
@@ -74,7 +78,17 @@ try {
     G $repo config user.name 'Sweep test'
     G $repo config commit.gpgsign false
     Write-Utf8 (Join-Path $repo 'README.md') "app`n"
-    Write-Utf8 (Join-Path $repo '.gitignore') "target/`nnode_modules/`n"
+    # Anchored, as a game repo's is: only engine/'s own .gitignore covers engine/target (#255).
+    Write-Utf8 (Join-Path $repo '.gitignore') "/target/`nnode_modules/`n"
+    Write-Utf8 (Join-Path $repo 'Cargo.toml') "[workspace]`n"
+    # The engine subtree, which builds in its own engine/target.
+    New-Item -ItemType Directory -Path (Join-Path $repo 'engine') | Out-Null
+    Write-Utf8 (Join-Path $repo 'engine\Cargo.toml') "[workspace]`n"
+    Write-Utf8 (Join-Path $repo 'engine\.gitignore') "/target/`n"
+    # A folder called target beside a manifest, which git tracks: source, not build output.
+    New-Item -ItemType Directory -Path (Join-Path $repo 'tools\target') -Force | Out-Null
+    Write-Utf8 (Join-Path $repo 'tools\Cargo.toml') "[package]`n"
+    Write-Utf8 (Join-Path $repo 'tools\target\triple.json') "{}`n"
     G $repo add -A
     G $repo commit --quiet -m 'start'
     G $repo push --quiet origin main
@@ -131,6 +145,15 @@ try {
     Write-Utf8 (Join-Path $cache 'debug\lib.rlib') 'x'
     $old = (Get-Date).AddDays(-7)
     foreach ($p in @((Join-Path $cache 'debug\lib.rlib'), (Join-Path $cache 'debug'), $cache)) { (Get-Item -LiteralPath $p).LastWriteTime = $old }
+
+    # The main checkout's build output, at the root and in the engine (#255).
+    $rootTarget = Join-Path $repo 'target'
+    $engineTarget = Join-Path $repo 'engine\target'
+    foreach ($d in @($rootTarget, $engineTarget)) {
+        New-Item -ItemType Directory -Path (Join-Path $d 'debug') | Out-Null
+    }
+    Write-Utf8 (Join-Path $rootTarget 'debug\app.bin') ('r' * 512)
+    Write-Utf8 (Join-Path $engineTarget 'debug\engine.bin') ('e' * 2048)
 
     # ------------------------------------------------------------ the seams
 
@@ -198,6 +221,18 @@ exit 1
     $idle = Item 'session:a17a17a1-0000-4000-8000-000000000017'
     Check ($idle.verdict -eq 'safe') 'the inventory calls the idle session on a closed issue safe'
     Check ((@($idle.action.command) -join ' ') -eq 'claude stop a17a17a1') "  ...and its command stops it by the short id: $(@($idle.action.command) -join ' ')"
+
+    # #255: a game repo builds in engine/target, which the plan didn't see.
+    $engineId = "repo-target:$(ConvertTo-NormPath $engineTarget)"
+    $e = Item $engineId
+    Check ($e -and $e.kind -eq 'repo-target' -and $e.verdict -eq 'keep') 'a nested engine/target is listed as a repo-target to keep'
+    Check ($e.label -eq 'app/engine/target') "  ...labelled by where it is: $($e.label)"
+    Check ($e.sizeBytes -eq 2048 -and $e.evidence.files -eq 1) "  ...with its own size: $($e.sizeBytes) bytes in $($e.evidence.files) file"
+    Check ($e.reason -match 'cargo clean.+ in engine/.+not in the repo root') "  ...and its reason says where to clean it: $($e.reason)"
+    Check ($e.action.manual -and (@($e.action.command) -join ' ') -eq "cargo clean --manifest-path $(Join-Path $repo 'engine\Cargo.toml')") "  ...its manual command is the engine's: $(@($e.action.command) -join ' ')"
+    $r0 = Item "repo-target:$(ConvertTo-NormPath $rootTarget)"
+    Check ($r0 -and $r0.label -eq 'app/target' -and $r0.sizeBytes -eq 512 -and $r0.reason -notmatch 'engine') "the root target/ is still its own item, its size apart: $($r0.label), $($r0.sizeBytes) bytes"
+    Check (-not (Item "repo-target:$(ConvertTo-NormPath (Join-Path $repo 'tools\target'))")) 'a tracked folder called target beside a manifest is not listed'
 
     # #241: what the schema requires of a session is there whatever the entry left out. One
     # null here fails the run, and the whole plan goes with it.
@@ -274,7 +309,7 @@ exit 1
     $ids = Join-Path $root 'ids.txt'
     $idle17 = 'session:a17a17a1-0000-4000-8000-000000000017'
     $gone18 = 'session:b18b18b1-0000-4000-8000-000000000018'
-    Write-Utf8 $ids ((@((WtId 11), (WtId 19),(WtId 12), (WtId 13), (WtId 14), (WtId 15), (WtId 16), (WtId 20), 'session:sess-busy-15', $idle17, $gone18, $unread20, $noKind21, $bare.id, $cacheId)) -join "`n")
+    Write-Utf8 $ids ((@((WtId 11), (WtId 19),(WtId 12), (WtId 13), (WtId 14), (WtId 15), (WtId 16), (WtId 20), 'session:sess-busy-15', $idle17, $gone18, $unread20, $noKind21, $bare.id, $cacheId, $engineId)) -join "`n")
     $reportPath = Join-Path $root 'report.json'
     $r = Invoke-Sweep 'execute.ps1' @('-Plan', $forgedPath, '-PlanHash', $forged.planHash, '-IdsFile', $ids, '-Report', $reportPath)
     Check ($r.Code -eq 0 -and (Test-Path $reportPath)) 'the executor runs the forged plan and writes a report'
@@ -331,7 +366,11 @@ exit 1
     $o = Outcome $bare.id
     Check ($o.outcome -eq 'skipped' -and $handed.Count -eq 2) "a session with no id is skipped, and only the two stops above ran: $($o.outcome), $($o.reason); calls: $($handed -join '; ')"
 
-    Check ($report.counts.done -eq 4 -and $report.counts.skipped -eq 11 -and $report.counts.failed -eq 0) "the report counts 4 done, 11 skipped and none failed (got $($report.counts.done), $($report.counts.skipped) and $($report.counts.failed))"
+    $o = Outcome $engineId
+    Check ($o.outcome -eq 'skipped' -and $o.reason -match "doesn't execute repo-target") "a nested target is never executed, even forged safe and not manual: $($o.outcome), $($o.reason)"
+    Check (Test-Path -LiteralPath (Join-Path $engineTarget 'debug\engine.bin')) '  ...and what it holds is still there'
+
+    Check ($report.counts.done -eq 4 -and $report.counts.skipped -eq 12 -and $report.counts.failed -eq 0) "the report counts 4 done, 12 skipped and none failed (got $($report.counts.done), $($report.counts.skipped) and $($report.counts.failed))"
     Check ($report.planHash -eq $forged.planHash) 'the report names the plan it ran by its hash'
 }
 finally {

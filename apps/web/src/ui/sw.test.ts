@@ -22,7 +22,7 @@ function worker(network: () => Promise<Response>, search = '') {
     });
     return answer as Promise<Response> | null;
   };
-  return { send };
+  return { send, handlers };
 }
 
 afterEach(() => vi.unstubAllGlobals());
@@ -71,6 +71,31 @@ describe('the offline page (#249)', () => {
     expect(send('cors')).toBeNull();
     expect(send('same-origin')).toBeNull();
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  // One worker per origin: the alerts (#250) and this page share it, so neither may lose the other.
+  it('keeps the alerts worker in the same file', () => {
+    const { handlers } = worker(() => Promise.resolve(new Response('shell')));
+    for (const name of ['push', 'notificationclick', 'notificationclose', 'pushsubscriptionchange'])
+      expect(handlers[name], name).toBeTypeOf('function');
+  });
+
+  it('names an alert with the label the page registered it with', async () => {
+    const shown: string[] = [];
+    const handlers: Record<string, (e: unknown) => void> = {};
+    const self = {
+      location: { hostname: 'msi.tail1234.ts.net', search: '?machine=laptop' },
+      registration: { showNotification: async (title: string) => void shown.push(title) },
+      addEventListener: (name: string, fn: (e: unknown) => void) => (handlers[name] = fn),
+    };
+    new Function('self', SOURCE)(self);
+    let done: Promise<unknown> = Promise.resolve();
+    handlers.push!({
+      data: { json: () => ({ body: '1 needs you', seq: 1 }) },
+      waitUntil: (p: Promise<unknown>) => (done = p),
+    });
+    await done;
+    expect(shown).toEqual(['Signal · laptop']);
   });
 
   it('caches nothing, so nothing private can stay on the phone', () => {

@@ -1,35 +1,48 @@
 /*
- * Signal's service worker (#249), for a paired phone. It has one job: when the machine can't
- * answer a page load, say so, instead of leaving the browser's error page or a blank screen.
+ * Signal's service worker, for a paired phone. One worker per origin, so it has two jobs:
+ *
+ *  - Alerts (#250): show a phone's alerts when Signal isn't open, and say when one has been dealt
+ *    with. A push says only how many; what's waiting is read over the tailnet after a tap.
+ *  - Out of reach (#249): when the machine can't answer a page load, say so, instead of leaving
+ *    the browser's error page or a blank screen.
  *
  * It caches nothing and stores nothing. Every request still goes to the network, so a revoked
- * phone gets the pairing page from the gate, never an old shell, and no private data ever sits
- * on the phone. The page below is built here, so it needs no fetch from a machine that is gone.
- * Only a navigation that failed, or that Tailscale answered for a Signal that isn't running, gets
- * it. Everything else, a 401 included, passes through untouched.
+ * phone gets the pairing page from the gate, never an old shell, and no private data sits on the
+ * phone. Only a navigation that failed, or that Tailscale answered for a Signal that isn't running,
+ * gets the page below, which is built here so it needs no fetch from a machine that is gone.
+ * Everything else, a 401 included, passes through untouched.
+ *
+ * Which machine: the label the page's switcher shows (#248), which the page registers this worker
+ * with as `?machine=`, or else this origin's first label.
  */
 
 /* global self, fetch, Response, URLSearchParams */
 
+const TAG = 'signal-alerts';
 const GONE = new Set([502, 503, 504]);
+
+function machineName() {
+  const label = new URLSearchParams(self.location.search).get('machine');
+  return label || self.location.hostname.split('.')[0] || self.location.hostname;
+}
 
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()));
+
+// --- Out of reach (#249) -----------------------------------------------------------------------
 
 self.addEventListener('fetch', (event) => {
   if (event.request.mode !== 'navigate') return;
   event.respondWith(
     fetch(event.request).then(
-      (res) => (GONE.has(res.status) ? offline(self.location, 'stopped') : res),
-      () => offline(self.location, 'asleep'),
+      (res) => (GONE.has(res.status) ? offline('stopped') : res),
+      () => offline('asleep'),
     ),
   );
 });
 
-function offline(location, why) {
-  // The label the page's switcher shows, which it registered this worker with (#248).
-  const label = new URLSearchParams(location.search).get('machine');
-  const machine = escapeHtml(label || location.hostname.split('.')[0] || location.hostname);
+function offline(why) {
+  const machine = escapeHtml(machineName());
   const lines =
     why === 'stopped'
       ? [
@@ -113,3 +126,76 @@ function page(machine, lines) {
 </body>
 </html>`;
 }
+
+// --- Alerts (#250) -----------------------------------------------------------------------------
+
+self.addEventListener('push', (event) => {
+  let payload = {};
+  try {
+    payload = event.data?.json() ?? {};
+  } catch {
+    // Something we can't read still has to show something: Chrome insists on it.
+  }
+  event.waitUntil(
+    self.registration.showNotification(`Signal · ${machineName()}`, {
+      body: payload.body ?? 'Something needs you.',
+      // One per machine: a new count replaces the last, so a burst doesn't stack up.
+      tag: TAG,
+      renotify: true,
+      icon: '/alert-icon.png',
+      badge: '/alert-badge.png',
+      data: { seq: payload.seq },
+    }),
+  );
+});
+
+/** Tells this machine the phone has seen up to this send. Off the tailnet this just fails. */
+const dismissed = (notification) => {
+  const through = notification.data?.seq;
+  if (typeof through !== 'number') return Promise.resolve();
+  return fetch('/api/alerts/dismiss', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ through }),
+  }).catch(() => {});
+};
+
+self.addEventListener('notificationclose', (event) => {
+  event.waitUntil(dismissed(event.notification));
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  event.waitUntil(
+    (async () => {
+      await dismissed(event.notification);
+      const target = '/alerts?from=alert';
+      const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+      const open = windows[0];
+      try {
+        // A window this worker doesn't control yet can't be steered, and refuses by throwing.
+        await open.focus();
+        await open.navigate(target);
+      } catch {
+        await self.clients.openWindow(target);
+      }
+    })(),
+  );
+});
+
+// The browser replaced the subscription by itself. Carry the new one over, or alerts go quiet.
+self.addEventListener('pushsubscriptionchange', (event) => {
+  event.waitUntil(
+    (async () => {
+      const options = event.oldSubscription?.options;
+      if (!options) return;
+      const next =
+        event.newSubscription ?? (await self.registration.pushManager.subscribe(options));
+      await fetch('/api/alerts/subscribe', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(next.toJSON()),
+      });
+    })().catch(() => {}),
+  );
+});

@@ -12,7 +12,7 @@ import { reviewCommands } from '../command/reviewCommands';
 import { skillRunCommands } from './runs/commands';
 import { requestCommands } from './request/commands';
 import { hideCommands } from './hide/hide';
-import { deviceCommands } from './devices/devices';
+import { alertCommands, deviceCommands } from './devices/devices';
 import { HaikuPanel } from './runs/HaikuPanel';
 import { SweepPanel } from './runs/sweep/SweepPanel';
 import { ProposalPanel } from './runs/proposal/ProposalPanel';
@@ -78,6 +78,7 @@ export const COMMAND_SOURCES: CommandSource[] = [
   hideCommands,
   /** #247: "Pair a phone", on the machine itself. */
   deviceCommands,
+  alertCommands,
 ];
 
 /** Every command for this context, in COMMAND_SOURCES order. The bar (#25) ranks them. */

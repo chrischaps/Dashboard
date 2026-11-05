@@ -203,8 +203,14 @@
     padding: 4px 16px 8px;
     padding-top: calc(4px + env(safe-area-inset-top));
   }
-  .shell-bar .cmdbar-open {
+  .shell-bar .cmdbar-open:not(.shell-alerts) {
     display: none;
+  }
+  /* #250's way to a phone's alerts stays, at a thumb's size. */
+  .shell-alerts {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
   }
 
   /* --- The Field: what's waiting first, then what's running, then every project ------- */

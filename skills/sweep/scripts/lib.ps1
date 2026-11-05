@@ -192,6 +192,25 @@ function Get-MainRepos([string]$Root) {
     } | ForEach-Object { $_.FullName })
 }
 
+# A repo's build output: its root target/, and the target/ beside any Cargo.toml git tracks
+# deeper in, as a game repo has in engine/ from the engine subtree (#255). Git's own list
+# means no walk, and leaves out node_modules and what's inside another target/. A nested
+# one counts only if git ignores it, since a folder that happens to be called target beside
+# a manifest can be source. `dir` is where its Cargo.toml is, relative to the repo.
+function Get-RepoTargets([string]$RepoPath) {
+    $root = Join-Path $RepoPath 'target'
+    if (Test-Path -LiteralPath $root -PathType Container) { [pscustomobject]@{ path = $root; dir = $null } }
+    $manifests = Invoke-Git $RepoPath @('-c', 'core.quotepath=off', 'ls-files', '--', '*Cargo.toml')
+    foreach ($m in $manifests.Out) {
+        if ($m -notmatch '^(.+)/Cargo\.toml$') { continue }
+        $dir = $Matches[1]
+        $path = Join-Path $RepoPath (($dir -replace '/', '\') + '\target')
+        if (-not (Test-Path -LiteralPath $path -PathType Container)) { continue }
+        if ((Invoke-Git $RepoPath @('check-ignore', '-q', '--', "$dir/target")).Code -ne 0) { continue }
+        [pscustomobject]@{ path = $path; dir = $dir }
+    }
+}
+
 function Get-RepoInfo([string]$RepoPath) {
     $url = (Invoke-Git $RepoPath @('remote', 'get-url', 'origin')).Out | Select-Object -First 1
     $owner = $null; $name = $null
