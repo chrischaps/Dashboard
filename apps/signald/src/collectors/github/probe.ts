@@ -40,3 +40,26 @@ export async function probe(
     return { kind: 'changed', etag: res.headers['etag'] ?? null, res };
   return { kind: 'failed', res, stderr: result.stderr };
 }
+
+/**
+ * #274: how often GitHub asks to be polled, from an answer's `X-Poll-Interval` (seconds), in ms;
+ * null when it didn't say. The spike saw 60 on `repos/{r}/events`.
+ */
+export function pollIntervalMs(res: GhResponse): number | null {
+  const s = Number(res.headers['x-poll-interval'] ?? NaN);
+  return Number.isFinite(s) && s > 0 ? s * 1000 : null;
+}
+
+/**
+ * #274: a probe refused by a secondary rate limit: a 429, or a 403 that says so, while the core
+ * hour still has points (a spent hour, `x-ratelimit-remaining: 0`, costs probes, not GraphQL).
+ * GitHub's docs ask a client to wait at least a minute, then back off exponentially.
+ */
+export function secondaryLimited(answer: ProbeAnswer): boolean {
+  if (answer.kind !== 'failed') return false;
+  const { res } = answer;
+  if (res.headers['x-ratelimit-remaining'] === '0') return false;
+  if (res.status === 429) return true;
+  const said = `${answer.stderr} ${JSON.stringify(res.body ?? '')}`;
+  return (res.status === 403 || res.status === null) && /secondary rate limit|abuse/i.test(said);
+}
