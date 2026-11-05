@@ -290,7 +290,7 @@ function AlertSettings({
               disabled={busy || !status.publicKey}
               onClick={() => void act(() => turnOn(status.publicKey!))}
             >
-              Turn on alerts
+              {busy ? 'Turning on, this can take a minute…' : 'Turn on alerts'}
             </button>
           </div>
         </>
