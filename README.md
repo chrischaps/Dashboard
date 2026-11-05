@@ -64,6 +64,10 @@ Restart Signal. Each page then shows which machine it is, and a link to the othe
 
 A paired phone can do what the desktop can, including launching agents and merging, except manage devices. A machine that's asleep can't answer, and its agents aren't running either.
 
+**Alerts (#250).** On the phone, open Signal on a machine, tap **alerts**, then **Turn on alerts**, and allow notifications. **Send a test** proves the path. Do this for each machine: each alert says which machine it's from, and a tap opens that machine's Signal. Only sessions waiting on you alert at first; PRs ready, runs failed and epics stalled are choices on the same page.
+
+An alert goes through your browser's push service (Google's, on Android), sealed so only the phone can read it. It holds a count, and no machine name, project or issue. [DESIGN.md](docs/DESIGN.md#telling-the-phone-250) says exactly what leaves the machine, and why it's this and not a relay.
+
 ### Claude usage on the Field
 
 The usage meter (#88) reads the `rate_limits` block Claude Code passes to its status line, through `scripts/usage-hook.sh`. signald keeps a copy of the hook at `~/.signal/usage-hook.sh`, refreshed on each start. On each machine, click **wire the status line** on the Field's empty meter (#158). It backs up `~/.claude/settings.json` to `~/.signal/backups/`, then sets `statusLine` to call the hook, wrapping any status line you have whole, so it runs and prints as before:

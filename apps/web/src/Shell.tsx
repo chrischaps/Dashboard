@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { Link, Outlet } from 'react-router';
+import { ALERTS_PAGE_PATH } from '@signal/shared';
 import { LaunchSlot } from './actions/seams';
 import { CommandBar, openCommandBar } from './command/CommandBar';
 import { SkillRunSlot } from './actions/runs/SkillRunSlot';
@@ -10,6 +11,7 @@ import { openKeysHelp } from './keys/help';
 import { HelpOverlay } from './keys/HelpOverlay';
 import { HideToastSlot } from './actions/hide/HideToast';
 import { DevicesSlot } from './actions/devices/DevicesPanel';
+import { onLoopback } from './actions/devices/devices';
 import { MachineBar } from './machine/MachineBar';
 
 export function Shell() {
@@ -32,6 +34,12 @@ export function Shell() {
         <button type="button" className="cmdbar-open" onClick={openKeysHelp}>
           keys <kbd>?</kbd>
         </button>
+        {/* #250: a phone has no Ctrl K to find its alerts with. The desktop's bar doesn't change. */}
+        {!onLoopback() && (
+          <Link to={ALERTS_PAGE_PATH} className="cmdbar-open shell-alerts">
+            alerts
+          </Link>
+        )}
       </header>
       <main className="shell-main">
         <Outlet />

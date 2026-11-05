@@ -82,5 +82,7 @@ export * from './claims-kit.ts';
 export * from './decision-memo.ts';
 // Epics (#134): tracking issues, and when one is ready to close out.
 export * from './epics.ts';
+// #250: what tells a phone, and what it may say.
+export * from './alerts.ts';
 // #154: hiding a project from the UI, and bringing it back.
 export * from './hidden.ts';

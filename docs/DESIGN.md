@@ -22,7 +22,7 @@ The data moves quickly: claims changed twice while the mock-ups were being drawn
 - **Size means work, depth means time, light means activity.** The visual encodings are few and the same everywhere.
 - **Every action is safe by default.** Destructive actions show a dry-run plan first, re-check before they act, and log what they did.
 - **Use the tools you already have.** Signal calls `git`, `gh` and `claude` with your existing sign-ins. It doesn't add OAuth apps or tokens of its own.
-- **Local first.** Signal binds to `127.0.0.1` only, keeps its cache on this machine and syncs nothing.
+- **Local first.** Signal binds to `127.0.0.1` only, keeps its cache on this machine and syncs nothing. One exception, opt-in per phone: a sealed alert through the phone's push service, which [§5](#telling-the-phone-250) says exactly.
 
 ### Non-goals (v1)
 
@@ -154,6 +154,50 @@ Signal can start agents and delete worktrees, so it is locked down:
 - **Moving between machines (#248).** Each machine's `peers` in `config.local.json` names the others: a label and a tailnet name, and nothing else, which the validator enforces. It's a list and not discovery from `tailscale status` because it is also an allowlist, and because the tailnet can't say which of its nodes run Signal. The phone's browser asks each machine directly, at `GET /peer` on the remote listener, every 3 seconds while the page is on screen, and gives up on a request after 3. No Signal talks to another, so none needs another's token. The device cookie has no `Domain`, so it goes only to the machine that set it, and because `ts.net` is on the public suffix list, two names on one tailnet are the same site and that `SameSite=Lax` cookie does go along on the cross-origin read. `/peer` is the only path open across origins, it only reads, and only a named peer's exact `https://` origin gets CORS headers. An unpaired asker learns the machine's label and `paired: false`, no more than the pairing page says. A paired one also gets `working` and `waiting`, counted by the Field bar's own `fieldCounts`, moved to `packages/shared` so the two can't disagree. A request the browser can't read is followed by a `no-cors` one, whose answer is opaque but still comes: that's how `awake` (its Signal is off, too old, or doesn't list this machine) differs from `asleep` (nothing answers). A look at `/peer` doesn't move a device's `lastSeenAt`.
 - **Each device has its own credential.** Its random token lives in a `Secure; HttpOnly; SameSite=Lax` cookie, and `<home>/devices.json` holds only the hash. Pairing starts from the loopback UI: a QR code for `https://<host>/pair#<code>`, single use, five minutes, held in memory. The code is in the fragment so it isn't in any URL a server sees, and only a POST spends it so a link preview can't. A device can't list, make or revoke devices.
 - Destructive actions require a plan hash: the UI can only execute a plan the daemon generated and the user saw.
+
+### Telling the phone (#250)
+
+A phone with Signal closed can't be reached over the tailnet: nothing on Android keeps a connection open for a closed web page. So an alert has to go through something that holds one, and that means something leaves the machine. This section is what, and why that route.
+
+**Web Push, not a relay.**
+
+| | Web Push from Signal's own page | ntfy.sh, hosted | ntfy, self-hosted |
+|---|---|---|---|
+| Who can read the message | Only the phone. It's encrypted to a key the browser made (RFC 8291) | ntfy.sh: it holds the text in the clear | Whoever runs it, so you |
+| What the carrier learns | That this subscription got something, when, and that it's a fixed size | The text, the topic, the tap link | Nothing beyond you, until Android delivery brings FCM back |
+| New things to run or install | None. The service worker comes with Signal, the HTTPS with the tailnet | An app, and a topic that works as a shared secret | An app and a server that stays up, when both machines sleep |
+| Waking a sleeping phone | FCM, which Android gives priority | FCM, through ntfy.sh | ntfy.sh's FCM relay, or a permanent connection that costs battery |
+| Two machines | Separate by construction: each origin has its own subscription, and a tap opens that origin | One topic per machine, by convention | The same |
+| Knowing it was dismissed | Yes: the worker tells the machine | No | No |
+| Lost phone | Revoke on the machine, and its subscription goes with it | Change the topic everywhere | Change the topic everywhere |
+
+A relay's appeal is not touching Google, but on a stock Pixel it only gets there by running a server that stays up and holding a connection open. Web Push sends Google less than hosted ntfy would send anyone: ciphertext, not text.
+
+**What leaves the machine, in full.** Only after you turn alerts on, on that phone, for that machine. One HTTPS POST per alert to the endpoint the browser was given, which signald checks is a real browser push service (`isPushEndpoint`), so a paired phone can't aim it at anything on the machine or the network:
+
+| What | Holds | Who can read it |
+|---|---|---|
+| Body | 359 bytes, always the same size. Inside: "2 sessions waiting · 1 PR ready", and a sequence number | Only the phone |
+| Endpoint | An opaque id for that phone's browser | Google |
+| `TTL`, `Urgency`, `Topic` | `21600`, `high`, `signal-alerts`, the same on every push | Google |
+| VAPID token | This machine's public key, an expiry, the push service's origin, and `https://signal.invalid/` as the contact, which names nobody | Google |
+| The connection | This machine's public IP, and when | Google, and the network between |
+
+So Google can see that a phone got an alert from a key at a time, how often, and from where. It can't see what about, and it isn't told a machine name, tailnet name, project, issue, PR, session or path. **The machine's name isn't in the push at all**: the service worker reads it from its own origin. Tapping opens that origin over the tailnet, and only there does the phone learn what's waiting. So a tap without Tailscale on fails, and tells nobody anything.
+
+**What's kept.** Per machine, in `<home>`, like its devices: `alerts.json` holds each phone's subscription, its choices and which items it's been told about, and `vapid.json` holds this machine's private key. Neither leaves the machine. Revoking a device deletes its subscription.
+
+**What counts, and when.** `alertItems` in `@signal/shared`, built on the same selectors as the Field's counts, so a phone and Needs you can't disagree:
+
+- **Sessions waiting** is `claude agents` reporting `waiting` (`blocked` on a permission prompt or a question). A session that finished its turn by asking something in plain words reads as `idle` and doesn't count: there's no way to tell it from one that's simply done.
+- **PRs ready** is the Review lane's `ready`, once per head commit.
+- **Runs failed** is a workflow whose newest finished run on the default branch failed, or an agent or skill run Signal started that nothing later has answered, within a day.
+- **Epics stalled** is the Field's `stalls`, once per stall.
+- **Quiet by default.** Nothing is sent until a phone turns alerts on, and then only sessions waiting. The rest are per-phone, per-machine choices. What's already true when alerts or a kind are turned on counts as known, so turning something on is never a flood.
+- **Bursts group.** A first item waits 15 s for others, and pushes stay 45 s apart, which keeps the worst case under a minute. One notification per machine, replaced by the next, and a newer push replaces an undelivered one at the push service. A session answered inside the hold never buzzes.
+- **Nothing repeats.** Every item told is written down per phone, across restarts. Dismissing or opening an alert takes its items out of later counts. Each item's key is one occurrence: a new commit on a PR is new, the same commit going grey and green isn't. A session that stops waiting is forgotten after two minutes, so its next question is news and a collector's hiccup isn't.
+- **A machine that's asleep says nothing**, and its agents aren't running either.
+- **A stale count stays until it's replaced.** An alert for a session answered at the desk stays on the phone. Clearing it would take a push with nothing to show, which Chrome rations and answers with its own notification. A tap on it says what's true now.
 
 ## 6. Data sources
 
