@@ -73,6 +73,10 @@
   gap: 14px;
 }
 
+.field-side-item {
+  display: contents;
+}
+
 .field-empty {
   flex: 1;
   display: grid;

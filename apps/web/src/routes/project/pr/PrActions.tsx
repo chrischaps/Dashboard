@@ -379,7 +379,9 @@ export function PrActions({
                   : METHOD_LABEL[chosen]}
             </Button>
             <Button variant="ghost" onClick={() => setStep(null)}>
-              cancel · esc
+              <span>
+                cancel<span className="key-hint"> · esc</span>
+              </span>
             </Button>
           </div>
         </div>
@@ -452,7 +454,9 @@ export function PrActions({
               Close PR
             </Button>
             <Button variant="ghost" onClick={() => setStep(null)}>
-              cancel · esc
+              <span>
+                cancel<span className="key-hint"> · esc</span>
+              </span>
             </Button>
           </div>
         </div>

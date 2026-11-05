@@ -7,12 +7,11 @@ import {
   type AlertKind,
   type AlertsStatus,
 } from '@signal/shared';
+import { serviceWorkerUrl } from '../../ui/remote';
 
 // The browser's half of a phone's alerts (#250): the service worker, the permission, and the
 // subscription. Each of these belongs to this machine's origin, so the laptop's and the desktop's
 // Signal each ask once, and neither can see the other's.
-
-const SW_PATH = '/sw.js';
 
 /** Why this browser can't take alerts; null when it can. */
 export function pushProblem(global: typeof globalThis = globalThis): string | null {
@@ -67,7 +66,8 @@ export async function turnOn(publicKey: string): Promise<AlertsStatus> {
         : 'Notifications weren’t allowed, so alerts are still off.',
     );
   }
-  await navigator.serviceWorker.register(SW_PATH);
+  // The worker the offline page shares (#249): one URL, or each would replace the other.
+  await navigator.serviceWorker.register(serviceWorkerUrl(), { updateViaCache: 'none' });
   const registration = await navigator.serviceWorker.ready;
   const subscription =
     (await registration.pushManager.getSubscription()) ??

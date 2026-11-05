@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useLocation, useSearchParams } from 'react-router';
 import { isTyping, within } from '../../../keys/typing';
 import { ISSUE_PARAM, PR_PARAM } from '../route';
@@ -9,7 +9,7 @@ import './tables.css';
 // its glyph, an issue that opens Issue focus, and a clock for ages.
 
 /**
- * A table that scrolls sideways in its own box at phone width, never the page. j / k (and the
+ * A table whose rows stack as cards at phone width, so nothing is off to the side. j / k (and the
  * arrows) walk a cursor down its rows, as on the Issues tab (#30); the cursor is the focused
  * row, so Tab goes on into that row's actions and Enter follows its first link.
  */
@@ -60,6 +60,16 @@ export function Table({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [covered]);
+
+  // #249: at phone width each row stacks as a card, and a cell says which column it was.
+  const headKey = head.join('\n');
+  useLayoutEffect(() => {
+    const names = headKey.split('\n');
+    for (const row of body.current?.rows ?? [])
+      [...row.cells].forEach((cell, i) => {
+        if (names[i]) cell.dataset.label = names[i];
+      });
+  });
 
   return (
     <div className="ptable-wrap">

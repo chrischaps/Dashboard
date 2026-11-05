@@ -11,6 +11,8 @@ import { openKeysHelp } from './keys/help';
 import { HelpOverlay } from './keys/HelpOverlay';
 import { HideToastSlot } from './actions/hide/HideToast';
 import { DevicesSlot } from './actions/devices/DevicesPanel';
+import { LinkNotice } from './ui/LinkNotice';
+import { PhoneDock } from './ui/PhoneDock';
 import { onLoopback } from './actions/devices/devices';
 import { MachineBar } from './machine/MachineBar';
 
@@ -31,7 +33,7 @@ export function Shell() {
         <button type="button" className="cmdbar-open" onClick={openCommandBar}>
           go anywhere <kbd>ctrl k</kbd>
         </button>
-        <button type="button" className="cmdbar-open" onClick={openKeysHelp}>
+        <button type="button" className="cmdbar-open shell-keys" onClick={openKeysHelp}>
           keys <kbd>?</kbd>
         </button>
         {/* #250: a phone has no Ctrl K to find its alerts with. The desktop's bar doesn't change. */}
@@ -58,6 +60,9 @@ export function Shell() {
       <HideToastSlot />
       {/* #247: pair a phone with this machine, list and revoke devices. */}
       <DevicesSlot />
+      {/* #249: on a phone, the thumb bar, and which machine can't be reached when it can't. */}
+      <PhoneDock />
+      <LinkNotice />
     </div>
   );
 }

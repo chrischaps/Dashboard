@@ -25,6 +25,7 @@ import { vaultQuery, type VaultQuery } from './vault/query.js';
 import { Alerts } from './remote/alerts.js';
 import { Devices } from './remote/devices.js';
 import { localPortOf, remoteGate } from './remote/gate.js';
+import { MANIFEST_PATH, manifestFor } from './remote/manifest.js';
 import { machineOf, peerCounts } from './remote/machine.js';
 import {
   guardHostAndOrigin,
@@ -127,6 +128,13 @@ export function createApp(config: Config, services: Services = {}): Hono {
       : loopback(c, next),
   );
   app.use('*', requireTokenToAct(config.token));
+
+  // #249: what makes Signal installable, named for this machine when a phone is asking.
+  app.get(MANIFEST_PATH, (c) => {
+    const overTailnet = remoteHosts.length > 0 && localPortOf(c) === config.remotePort;
+    c.header('Content-Type', 'application/manifest+json');
+    return c.body(JSON.stringify(manifestFor(overTailnet ? machine.label : null)));
+  });
 
   // 2. API routes.
   const api = new Hono();

@@ -47,6 +47,8 @@ A paired phone can open the Signal on a machine over [Tailscale](https://tailsca
 4. Run `tailscale serve --bg 4318`. Tailscale keeps this across restarts. **Point it at 4318, never 4317, and never use Funnel.** Signal refuses both.
 5. In Signal on that machine, press `Ctrl K` and choose **Pair a phone**. Name the device, then scan the code with the phone's camera. A code works once, for five minutes.
 
+**On the home screen:** with Signal open on the phone, open Chrome's menu and choose **Install**. It opens without browser chrome, named for its machine (`Signal msi`). The bar along the bottom has what's waiting, what's running, and **Go**, the command bar. If the machine can't be reached, Signal says which one and tries again by itself.
+
 **With two machines,** do all of this on each. Each has its own address, and the phone pairs with each one separately. Revoking on one leaves the other paired.
 
 **To move between them,** list the machines in `peers` in each machine's `config.local.json`. The same list works on all of them, since each finds itself in it by name:
