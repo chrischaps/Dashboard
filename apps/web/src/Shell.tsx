@@ -10,6 +10,7 @@ import { openKeysHelp } from './keys/help';
 import { HelpOverlay } from './keys/HelpOverlay';
 import { HideToastSlot } from './actions/hide/HideToast';
 import { DevicesSlot } from './actions/devices/DevicesPanel';
+import { MachineBar } from './machine/MachineBar';
 
 export function Shell() {
   // One live line to signald for the whole app; every screen reads the store.
@@ -23,6 +24,8 @@ export function Shell() {
         <Link to="/" className="wordmark">
           SIGNAL
         </Link>
+        {/* #248: which Signal this is, and one tap to the other machine's. */}
+        <MachineBar />
         <button type="button" className="cmdbar-open" onClick={openCommandBar}>
           go anywhere <kbd>ctrl k</kbd>
         </button>

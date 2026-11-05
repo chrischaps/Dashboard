@@ -347,6 +347,7 @@ describe('signal.config.json and config.local.json', () => {
       agentBudget: null,
       githubReserve: BUILT_IN_CONFIG.githubReserve,
       remoteHosts: [],
+      peers: [],
     });
     expect(sources).toEqual({
       roots: 'local',
@@ -359,6 +360,7 @@ describe('signal.config.json and config.local.json', () => {
       agentBudget: 'built-in',
       githubReserve: 'built-in',
       remoteHosts: 'built-in',
+      peers: 'built-in',
     });
   });
 
@@ -385,6 +387,7 @@ describe('signal.config.json and config.local.json', () => {
         'agentBudget ← built-in default',
         'githubReserve ← built-in default',
         'remoteHosts ← built-in default',
+        'peers    ← built-in default',
       ]);
 
       writeFileSync(join(home, 'config.local.json'), '{ "roots": [1] }');
