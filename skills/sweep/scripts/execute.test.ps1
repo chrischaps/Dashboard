@@ -29,6 +29,12 @@
   of a real entry, and an idle one with no kind or no id at all, still make a whole plan.
   Each is kept, and none is stopped, even by a plan forged to call it safe.
 
+  Locks (#256): a lock naming a dead pid, or a pid now another program's, no longer holds a
+  worktree: clean and closed it is unlocked and removed, its folder gone it is unlocked and
+  pruned, and with unmerged work or an open issue the other rules still hold it, locked. A
+  lock naming a running claude (a real process of that name), a lock with no pid and a lock
+  that only resembles the form all stay, and so does a lock taken since the plan.
+
   Exits 0 when every check passes, 1 otherwise. Removes its temp root either way.
 
 .EXAMPLE
@@ -82,7 +88,7 @@ try {
 
     $wts = Join-Path $root 'wt'
     $wt = @{}
-    foreach ($n in @(11..16) + 19 + 20) {
+    foreach ($n in @(11..16) + 19 + 20 + 22..30) {
         $wt[$n] = Join-Path $wts "app-$n"
         G $repo worktree add --quiet -b "issue-$n" $wt[$n] main
     }
@@ -125,6 +131,44 @@ try {
     [void][IO.Directory]::CreateDirectory($deep)
     [IO.File]::WriteAllText("$deep\deep.js", 'x')
 
+    # Locks (#256), held by real processes: a claude.exe that runs, another program that runs,
+    # and a pid whose process has exited.
+    $claudeExe = Join-Path $root 'claude.exe'
+    Copy-Item -LiteralPath (Join-Path $env:SystemRoot 'System32\PING.EXE') -Destination $claudeExe
+    $liveClaude = Start-Process -FilePath $claudeExe -ArgumentList '-n', '600', '127.0.0.1' -WindowStyle Hidden -PassThru
+    $otherProgram = Start-Process -FilePath 'PING.EXE' -ArgumentList '-n', '600', '127.0.0.1' -WindowStyle Hidden -PassThru
+    $exited = Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', 'exit' -WindowStyle Hidden -PassThru
+    $exited.WaitForExit()
+    $deadPid = $exited.Id
+    function Lock-Worktree([int]$N, [string]$Reason) { G $repo worktree lock --reason $Reason $wt[$N] }
+    function Get-LockLine([int]$N) {
+        $at = $false
+        foreach ($l in @(& git -C $repo worktree list --porcelain)) {
+            if ($l -like 'worktree *') { $at = ((ConvertTo-NormPath $l.Substring(9)) -eq (ConvertTo-NormPath $wt[$N])) }
+            elseif ($at -and $l -like 'locked*') { return $l }
+        }
+        return $null
+    }
+    # 22: clean and closed, its session long gone. Removed.
+    Lock-Worktree 22 "claude session app-22 (pid $deadPid)"
+    # 23: a claude process still holds it.
+    Lock-Worktree 23 "claude session app-23 (pid $($liveClaude.Id))"
+    # 24: locked by hand, with no pid. 30: resembles the form, but somebody wrote more.
+    Lock-Worktree 24 'keeping this one for the demo'
+    Lock-Worktree 30 "claude session app-30 (pid $deadPid) do not touch"
+    # 25: its pid is alive, but it is another program now. Removed.
+    Lock-Worktree 25 "claude session app-25 (pid $($otherProgram.Id))"
+    # 26: its session is gone, and so is its folder. git won't prune a locked record.
+    Lock-Worktree 26 "claude session app-26 (pid $deadPid)"
+    & cmd.exe /c rd /s /q "$($wt[26])" 2>$null | Out-Null
+    # 27: dead lock, unmerged work. 28: dead lock, issue still open. The other rules hold both.
+    Lock-Worktree 27 "claude session app-27 (pid $deadPid)"
+    Write-Utf8 (Join-Path $wt[27] 'feature.txt') "more work`n"
+    G $wt[27] add -A
+    G $wt[27] commit --quiet -m 'unmerged behind a dead lock'
+    Lock-Worktree 28 "claude session app-28 (pid $deadPid)"
+    # 29: no lock when planned; one is taken after the plan, below.
+
     # A week-old cache (safe) beside the repos.
     $cache = Join-Path $root 'target-old'
     New-Item -ItemType Directory -Path (Join-Path $cache 'debug') | Out-Null
@@ -152,7 +196,7 @@ try {
         [ordered]@{ status = 'idle'; startedAt = 0 }
     ))
     $issues = Join-Path $root 'issues.json'
-    Write-Utf8 $issues '{ "11": "CLOSED", "19": "CLOSED","12": "CLOSED", "13": "CLOSED", "14": "CLOSED", "15": "CLOSED", "16": "CLOSED", "17": "CLOSED", "18": "CLOSED", "20": "CLOSED", "21": "CLOSED" }'
+    Write-Utf8 $issues '{ "11": "CLOSED", "19": "CLOSED","12": "CLOSED", "13": "CLOSED", "14": "CLOSED", "15": "CLOSED", "16": "CLOSED", "17": "CLOSED", "18": "CLOSED", "20": "CLOSED", "21": "CLOSED", "22": "CLOSED", "23": "CLOSED", "24": "CLOSED", "25": "CLOSED", "26": "CLOSED", "27": "CLOSED", "28": "OPEN", "29": "CLOSED", "30": "CLOSED" }'
     $env:SWEEP_TEST_AGENTS = $agents
     $env:SWEEP_TEST_ISSUES = $issues
 
@@ -219,6 +263,35 @@ exit 1
     $bare = $sessionItems | Where-Object { $_.label -eq 'unnamed session' } | Select-Object -First 1
     Check ($bare -and $bare.verdict -eq 'keep' -and $bare.action.manual) "an entry with nothing but a status is kept: $($bare.verdict), $($bare.reason)"
 
+    # #256: what the plan says of each lock, and why.
+    $i22 = Item (WtId 22)
+    Check ($i22.verdict -eq 'safe' -and $i22.reason -match "pid $deadPid") "a clean closed worktree whose lock names a dead pid is safe: $($i22.verdict), $($i22.reason)"
+    Check ($i22.evidence.locked -and $i22.evidence.lockReason -eq "claude session app-22 (pid $deadPid)" -and $i22.evidence.lockPid -eq $deadPid -and $i22.evidence.lockPidAlive -eq $false) '  ...and its evidence holds the reason, the pid and that the pid is dead'
+    Check ($i22.action.note -match 'unlock') "  ...and its action says the lock goes first: $($i22.action.note)"
+    $i23 = Item (WtId 23)
+    Check ($i23.verdict -eq 'keep' -and $i23.reason -match 'running Claude session' -and $i23.evidence.lockPidAlive -eq $true) "a lock naming a live claude pid stays keep: $($i23.verdict), $($i23.reason)"
+    $i24 = Item (WtId 24)
+    Check ($i24.verdict -eq 'keep' -and $i24.reason -match 'keeping this one' -and $null -eq $i24.evidence.lockPid -and $null -eq $i24.evidence.lockPidAlive) "a lock with no pid stays keep: $($i24.verdict), $($i24.reason)"
+    $i30 = Item (WtId 30)
+    Check ($i30.verdict -eq 'keep' -and $null -eq $i30.evidence.lockPid) "a lock that only resembles the form stays keep: $($i30.verdict), $($i30.reason)"
+    $i25 = Item (WtId 25)
+    Check ($i25.verdict -eq 'safe' -and $i25.evidence.lockPidAlive -eq $false) "a lock whose pid is now another program's counts as dead: $($i25.verdict), $($i25.reason)"
+    $i26 = Item (WtId 26)
+    Check ($i26.verdict -eq 'safe' -and $i26.action.type -eq 'worktree-prune') "a dead lock on a folder that is gone is safe to prune: $($i26.verdict), $($i26.action.type)"
+    $i27 = Item (WtId 27)
+    Check ($i27.verdict -eq 'review' -and $i27.reason -match 'not in') "a dead lock with unmerged work goes to review: $($i27.verdict), $($i27.reason)"
+    $i28 = Item (WtId 28)
+    Check ($i28.verdict -eq 'keep' -and $i28.reason -match 'open') "a dead lock on an open issue stays keep: $($i28.verdict), $($i28.reason)"
+    Check ((Item (WtId 29)).evidence.locked -eq $false -and $null -eq (Item (WtId 29)).evidence.lockReason) 'a worktree with no lock has no lock evidence'
+
+    # A dry run names the unlock, and clears nothing.
+    $lockIds = Join-Path $root 'dry-lock-ids.txt'
+    Write-Utf8 $lockIds $i22.id
+    $r = Invoke-Sweep 'execute.ps1' @('-Plan', $planPath, '-PlanHash', $plan.planHash, '-IdsFile', $lockIds, '-DryRun', '-Report', (Join-Path $root 'dry-lock-report.json'))
+    $dry = @(([IO.File]::ReadAllText((Join-Path $root 'dry-lock-report.json'), [Text.Encoding]::UTF8) | ConvertFrom-Json).results | ForEach-Object { $_ })
+    Check ($r.Code -eq 0 -and $dry[0].outcome -eq 'would-run' -and $dry[0].reason -match 'worktree unlock') "the dry run of a dead lock names the unlock: $($dry[0].reason)"
+    Check ((Get-LockLine 22) -and (Test-Path -LiteralPath $wt[22])) '  ...and the lock is still there'
+
     # The dry run shows the same command.
     $dryIds = Join-Path $root 'dry-ids.txt'
     Write-Utf8 $dryIds $idle.id
@@ -274,7 +347,9 @@ exit 1
     $ids = Join-Path $root 'ids.txt'
     $idle17 = 'session:a17a17a1-0000-4000-8000-000000000017'
     $gone18 = 'session:b18b18b1-0000-4000-8000-000000000018'
-    Write-Utf8 $ids ((@((WtId 11), (WtId 19),(WtId 12), (WtId 13), (WtId 14), (WtId 15), (WtId 16), (WtId 20), 'session:sess-busy-15', $idle17, $gone18, $unread20, $noKind21, $bare.id, $cacheId)) -join "`n")
+    # 29: locked after the plan, naming a dead pid. Dead or not, the plan never showed this lock.
+    Lock-Worktree 29 "claude session app-29 (pid $deadPid)"
+    Write-Utf8 $ids ((@((WtId 11), (WtId 19),(WtId 12), (WtId 13), (WtId 14), (WtId 15), (WtId 16), (WtId 20), (WtId 22), (WtId 23), (WtId 24), (WtId 25), (WtId 26), (WtId 27), (WtId 28), (WtId 29), (WtId 30), 'session:sess-busy-15', $idle17, $gone18, $unread20, $noKind21, $bare.id, $cacheId)) -join "`n")
     $reportPath = Join-Path $root 'report.json'
     $r = Invoke-Sweep 'execute.ps1' @('-Plan', $forgedPath, '-PlanHash', $forged.planHash, '-IdsFile', $ids, '-Report', $reportPath)
     Check ($r.Code -eq 0 -and (Test-Path $reportPath)) 'the executor runs the forged plan and writes a report'
@@ -331,10 +406,32 @@ exit 1
     $o = Outcome $bare.id
     Check ($o.outcome -eq 'skipped' -and $handed.Count -eq 2) "a session with no id is skipped, and only the two stops above ran: $($o.outcome), $($o.reason); calls: $($handed -join '; ')"
 
-    Check ($report.counts.done -eq 4 -and $report.counts.skipped -eq 11 -and $report.counts.failed -eq 0) "the report counts 4 done, 11 skipped and none failed (got $($report.counts.done), $($report.counts.skipped) and $($report.counts.failed))"
+    # #256: the dead locks are cleared and their worktrees go; every other lock stays, held.
+    $o = Outcome (WtId 22)
+    Check ((-not (Test-Path -LiteralPath $wt[22])) -and $o.outcome -eq 'done' -and $o.reason -match 'unlock') "the worktree with a dead lock is unlocked and removed: $($o.outcome), $($o.reason)"
+    Check ((& git -C $repo branch --list 'issue-22') -match 'issue-22') '  ...and its branch is kept'
+    $o = Outcome (WtId 25)
+    Check ((-not (Test-Path -LiteralPath $wt[25])) -and $o.outcome -eq 'done') "the worktree whose lock pid is now another program's is removed: $($o.outcome), $($o.reason)"
+    $o = Outcome (WtId 26)
+    Check ($o.outcome -eq 'done' -and -not (@(& git -C $repo worktree list --porcelain) -match 'app-26')) "the dead lock on a gone folder is unlocked, and its record pruned: $($o.outcome), $($o.reason)"
+    foreach ($case in @(
+        @{ n = 23; what = 'a lock naming a live claude'; why = 'running Claude session' },
+        @{ n = 24; what = 'a lock with no pid'; why = 'keeping this one' },
+        @{ n = 30; what = 'a lock that only resembles the form'; why = 'do not touch' },
+        @{ n = 27; what = 'a dead lock with unmerged work'; why = 'not in' },
+        @{ n = 28; what = 'a dead lock on an open issue'; why = 'open' },
+        @{ n = 29; what = 'a lock taken since the plan'; why = 'locked since the plan' }
+    )) {
+        $o = Outcome (WtId $case.n)
+        Check ((Test-Path -LiteralPath $wt[$case.n]) -and (Get-LockLine $case.n)) "$($case.what) keeps its worktree and its lock, even marked safe"
+        Check ($o.outcome -eq 'skipped' -and $o.reason -match $case.why) "  ...it is skipped, because: $($o.reason)"
+    }
+
+    Check ($report.counts.done -eq 7 -and $report.counts.skipped -eq 17 -and $report.counts.failed -eq 0) "the report counts 7 done, 17 skipped and none failed (got $($report.counts.done), $($report.counts.skipped) and $($report.counts.failed))"
     Check ($report.planHash -eq $forged.planHash) 'the report names the plan it ran by its hash'
 }
 finally {
+    foreach ($p in @($liveClaude, $otherProgram)) { if ($p -and -not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue; $p.WaitForExit() } }
     Remove-Item Env:SWEEP_TEST_AGENTS -ErrorAction SilentlyContinue
     Remove-Item Env:SWEEP_TEST_ISSUES -ErrorAction SilentlyContinue
     Remove-Item Env:SWEEP_TEST_CLAUDE -ErrorAction SilentlyContinue

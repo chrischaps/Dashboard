@@ -188,7 +188,12 @@ export function chipsFor(item: SweepItem): EvidenceChip[] {
 
   if (item.kind === 'worktree') {
     if (e.exists === false) out.push({ text: 'folder gone', tone: 'ok' });
-    if (e.locked === true) out.push({ text: 'locked', tone: 'plain' });
+    if (e.locked === true)
+      out.push(
+        e.lockPidAlive === false
+          ? { text: `lock of dead pid ${String(e.lockPid)}`, tone: 'ok' }
+          : { text: 'locked', tone: 'plain' },
+      );
     const dirty = num(e.dirtyCount);
     if (dirty === null && e.exists !== false) out.push({ text: 'git status unread', tone: 'warn' });
     else if (dirty === 0) out.push({ text: 'clean', tone: 'ok' });

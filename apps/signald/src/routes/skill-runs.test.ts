@@ -113,6 +113,9 @@ describe('checkSchema', () => {
       head: 'ab12',
       detached: false,
       locked: false,
+      lockReason: null,
+      lockPid: null,
+      lockPidAlive: null,
       prunable: false,
       exists: true,
       issueNumber: 469,
@@ -143,6 +146,18 @@ describe('checkSchema', () => {
       expect(checkSchema(worktree({ exists: false, dirtyCount: null }), item)).toEqual([]);
     });
 
+    // #256: the one lock that holds nothing, a session's whose pid is no longer a claude.
+    it('passes with a lock naming a dead pid', () => {
+      const dead = {
+        locked: true,
+        lockReason: 'claude session signal-5-9d87 (pid 57312)',
+        lockPid: 57312,
+        lockPidAlive: false,
+      };
+      expect(checkSchema(worktree(dead), item)).toEqual([]);
+      expect(checkSchema(worktree({ ...dead, exists: false, dirtyCount: null }), item)).toEqual([]);
+    });
+
     it.each([
       ['uncommitted files', { dirtyCount: 1 }],
       ['unmerged commits', { unmergedCount: 2 }],
@@ -150,6 +165,9 @@ describe('checkSchema', () => {
       ['a live claim', { claim: 'c0ffee' }],
       ['claims it could not check', { claimsKnown: false }],
       ['a lock', { locked: true }],
+      ['a lock with no pid', { locked: true, lockReason: 'for the demo' }],
+      ['a lock naming a live pid', { locked: true, lockPid: 57312, lockPidAlive: true }],
+      ['a lock it could not check', { locked: true, lockPid: 57312, lockPidAlive: null }],
       ['a process in it', { usedBy: ['rustc (4242)'] }],
       ['a session in it', { liveSessions: [{ name: '#469' }] }],
       ['a claim, though its folder is gone', { exists: false, claim: 'c0ffee' }],

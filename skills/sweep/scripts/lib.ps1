@@ -281,11 +281,11 @@ function Get-Worktrees([string]$RepoPath) {
         $parts = $l -split ' ', 2
         $k = $parts[0]; $v = $(if ($parts.Count -gt 1) { $parts[1] } else { $null })
         switch ($k) {
-            'worktree' { $cur = [ordered]@{ path = $v; head = $null; branch = $null; detached = $false; locked = $false; prunable = $false; bare = $false } }
+            'worktree' { $cur = [ordered]@{ path = $v; head = $null; branch = $null; detached = $false; locked = $false; lockReason = $null; prunable = $false; bare = $false } }
             'HEAD'     { $cur.head = $v }
             'branch'   { $cur.branch = $v -replace '^refs/heads/', '' }
             'detached' { $cur.detached = $true }
-            'locked'   { $cur.locked = $true }
+            'locked'   { $cur.locked = $true; $cur.lockReason = $v }
             'prunable' { $cur.prunable = $true }
             'bare'     { $cur.bare = $true }
         }
@@ -351,10 +351,35 @@ function Get-SessionsIn([string]$Path, $Sessions) {
     @($Sessions | Where-Object { (Test-PathWithin $_.cwd $Path) -or ($_.sessionId -and $p.Contains($_.sessionId.ToLowerInvariant())) })
 }
 
+# What a worktree's lock says about who holds it (#256). Claude Code locks the worktree of a
+# session with exactly `claude session <name> (pid N)`, and the lock outlives the session.
+# Only that form can be stale: any other lock is somebody's intent, and stays. A pid still
+# held by a claude process keeps its lock; one gone, or now another program's, doesn't. With
+# no process table to read, nothing can be called dead.
+function Get-WorktreeLock($Wt, $Table) {
+    $lock = [pscustomobject]@{ reason = $Wt.lockReason; pid = $null; pidAlive = $null; stale = $false }
+    if (-not $Wt.locked -or -not $Wt.lockReason) { return $lock }
+    if ($Wt.lockReason -cnotmatch '^claude session \S+ \(pid ([1-9]\d{0,8})\)$') { return $lock }
+    $lock.pid = [int]$Matches[1]
+    if (-not $Table -or -not $Table.ById -or -not $Table.ById.Count) { return $lock }
+    $proc = $Table.ById[$lock.pid]
+    $lock.pidAlive = [bool]($proc -and ($proc.Name -match '^claude(\.exe)?$' -or $proc.CommandLine -match 'claude-code'))
+    $lock.stale = -not $lock.pidAlive
+    return $lock
+}
+
 # The verdict rules. Order matters: anything that holds work or might be in use is
-# decided before the issue state is even looked at.
+# decided before the issue state is even looked at. A stale lock holds nothing, so the
+# rules after it decide, and a session that might be resumed is still kept by them
+# when its issue is open, its claim is live, or its work is unmerged.
 function Get-WorktreeVerdict($E) {
-    if ($E.locked) { return @('keep', 'The worktree is locked.') }
+    $stale = ($E.locked -and $E.lock -and $E.lock.stale)
+    if ($E.locked -and -not $stale) {
+        if ($E.lock -and $E.lock.pidAlive) { return @('keep', "The worktree is locked by a running Claude session (pid $($E.lock.pid)).") }
+        if ($E.lock -and $E.lock.reason) { return @('keep', "The worktree is locked: $($E.lock.reason)") }
+        return @('keep', 'The worktree is locked.')
+    }
+    $staleNote = $(if ($stale) { " Its lock names pid $($E.lock.pid), which is no longer a Claude session." } else { '' })
     if ($E.usedBy -and $E.usedBy.Count -gt 0) { return @('keep', "In use by $($E.usedBy -join ', ').") }
     if ($E.liveSessions.Count -gt 0) {
         $names = ($E.liveSessions | ForEach-Object { '"{0}" ({1})' -f $_.name, $_.status }) -join ', '
@@ -362,7 +387,7 @@ function Get-WorktreeVerdict($E) {
     }
     if ($null -eq $E.claimsKnown -or -not $E.claimsKnown) { return @('review', "Couldn't reach origin to check for claim branches.") }
     if ($E.claim) { return @('keep', "Issue #$($E.issueNumber) has a live claim (claim/issue-$($E.issueNumber)).") }
-    if ($E.prunable -or -not $E.git.exists) { return @('safe', 'The directory is gone; only its worktree record is left to prune.') }
+    if ($E.prunable -or -not $E.git.exists) { return @('safe', "The directory is gone; only its worktree record is left to prune.$staleNote") }
     if ($null -eq $E.issueNumber) { return @('keep', 'Not tied to one issue (no issue-N branch, and no issue number in its name).') }
     if (-not $E.issue) { return @('review', "Couldn't read the state of #$($E.issueNumber).") }
     if (-not $E.issue.closed) { return @('keep', "Issue #$($E.issueNumber) is $($E.issue.state.ToLower()).") }
@@ -370,7 +395,7 @@ function Get-WorktreeVerdict($E) {
     if ($null -eq $E.git.unmergedCount) { return @('review', "Couldn't compare with $($E.defaultRef).") }
     if ($E.git.dirtyCount -gt 0) { return @('review', "$($E.git.dirtyCount) uncommitted file(s).") }
     if ($E.git.unmergedCount -gt 0) { return @('review', "$($E.git.unmergedCount) commit(s) not in $($E.defaultRef).") }
-    return @('safe', "#$($E.issueNumber) is closed; clean, nothing unmerged, no claim, no session.")
+    return @('safe', "#$($E.issueNumber) is closed; clean, nothing unmerged, no claim, no session.$staleNote")
 }
 
 # ---------------------------------------------------------------- caches
