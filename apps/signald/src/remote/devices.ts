@@ -74,11 +74,14 @@ export class Devices {
     return { device: this.list().at(-1)!, token };
   }
 
+  /** Whether this token is a paired device's. Unlike `authenticate`, it notes nothing. */
+  recognises(token: string | undefined): boolean {
+    return this.find(token) !== undefined;
+  }
+
   /** The device this token belongs to, or null. Notes when it was last seen. */
   authenticate(token: string | undefined): Device | null {
-    if (!token) return null;
-    const given = sha256(token);
-    const found = this.devices.find((d) => timingSafeEqual(given, Buffer.from(d.hash, 'hex')));
+    const found = this.find(token);
     if (!found) return null;
     const now = this.now();
     found.lastSeenAt = new Date(now).toISOString();
@@ -87,6 +90,12 @@ export class Devices {
       this.save();
     }
     return found;
+  }
+
+  private find(token: string | undefined): StoredDevice | undefined {
+    if (!token) return undefined;
+    const given = sha256(token);
+    return this.devices.find((d) => timingSafeEqual(given, Buffer.from(d.hash, 'hex')));
   }
 
   /** Notes a connection this device is using, until it closes. */

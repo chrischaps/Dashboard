@@ -77,6 +77,7 @@ const app = createApp(config, {
   uploads,
   mergePolicy: (projectId) => mergePolicyFor(projectSettings(projectId)),
   remoteHosts: registryConfig.remoteHosts,
+  peers: registryConfig.peers,
 });
 
 // #126: buildCollector says which commit this is against origin/main, so a stale checkout shows.

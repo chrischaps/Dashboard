@@ -22,6 +22,8 @@ export * from './launch.ts';
 export * from './uploads.ts';
 // #247: phones paired over the tailnet.
 export * from './devices.ts';
+// #248: which Signal this is, and the other machines' from a phone.
+export * from './peers.ts';
 
 /** signald listens here, on 127.0.0.1 only (DESIGN.md §5). */
 export const SIGNAL_HOST = '127.0.0.1';
