@@ -10,8 +10,8 @@ import type {
 import {
   branchIssue,
   dependsOnIssues,
-  findPresentations,
   isChangesRequest,
+  pullPresentations,
   saysDependsOn,
 } from '@signal/shared';
 import type { PullReview } from '@signal/shared';
@@ -31,6 +31,9 @@ const ACTIONS_APP_ID = 15368;
  * filter PRs by date). Each brings its head commit's check rollup and the issues it closes.
  *
  * It costs 3 points (measured 2026-10-29 on Dashboard, TheCapitol and Soba; 2 before PRs).
+ * Each PR's newest 10 comments (#270), for a presentation linked after it opened, cost nothing:
+ * Dashboard read 4 points with and without them, the answer 115 KB to 119 KB (2026-11-05).
+ * The comments of the issues each PR closes would cost 7, so PR focus asks for those itself.
  * Points follow the page sizes, not the PRs a repo has: 50 open and 30 merged cost 4.
  * Each issue's sub-issue counts (#134) cost nothing: Dashboard read 4 with and without them
  * (2026-10-29, after #81's reviews). Nor does the default branch's name (#200), a scalar on a
@@ -97,7 +100,7 @@ function pullFragment(): string {
 fragment Pull on PullRequest {
   number title url body isDraft headRefName headRefOid baseRefName mergeable mergeStateStatus
   additions deletions changedFiles createdAt updatedAt mergedAt
-  comments { totalCount }
+  comments(last: 10) { totalCount nodes { body createdAt url } }
   commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
   closingIssuesReferences(first: 5) { nodes { number repository { nameWithOwner } } }
   reviews(last: 5) { nodes { body submittedAt url commit { oid } } }
@@ -237,7 +240,11 @@ export interface PullNode {
   createdAt: string;
   updatedAt: string;
   mergedAt: string | null;
-  comments: { totalCount: number };
+  /** The newest 10 comments, read for a presentation posted after the PR opened (#270). */
+  comments: {
+    totalCount: number;
+    nodes?: { body: string; createdAt: string; url: string }[] | null;
+  };
   commits: { nodes: { commit: { statusCheckRollup: { state: string } | null } }[] };
   closingIssuesReferences: {
     nodes: { number: number; repository: { nameWithOwner: string } }[];
@@ -306,8 +313,9 @@ export function subIssues(
 
 /**
  * A PR as GitHub reports it. Its issue is the first one it closes in its own repo, else the
- * `issue-<n>` its branch is named for. Its presentation is the first page its body links to,
- * read by the parser Issue focus uses, which skips a link on a line about another issue.
+ * `issue-<n>` its branch is named for. Its presentation is the first page its body links to, else
+ * the first its newest 10 comments link to (#270), read by the parser Issue focus uses, which
+ * skips a link on a line about another issue.
  * `defaultRef` is the repo's default branch, from the same poll (#199).
  */
 export function toPullRequest(
@@ -341,7 +349,9 @@ export function toPullRequest(
     comments: node.comments.totalCount,
     closes,
     issueN,
-    presentation: findPresentations(node.body ?? '', issueN ?? undefined)[0]?.url ?? null,
+    presentation:
+      pullPresentations({ ...node, comments: node.comments.nodes ?? [] }, issueN ?? undefined)[0]
+        ?.url ?? null,
     createdAt: node.createdAt,
     updatedAt: node.updatedAt,
     mergedAt: node.mergedAt,
