@@ -111,14 +111,18 @@ function Test-WorktreeStillSafe($Item, [switch]$Quick) {
     $git = Get-WorktreeGit $wt $info.defaultRef
     $n = Get-WorktreeIssueNumber $wt
     $claims = $claimCache[$k]
+    # Read last, so the pid is checked as close to the unlock in phase 3 as it can be (#256).
+    $liveTable = Get-ProcessTable
     $e = [pscustomobject]@{
-        locked = $wt.locked; prunable = $wt.prunable; git = $git; issueNumber = $n; issue = (Get-LiveIssue $k $info $n)
+        locked = $wt.locked; lock = (Get-WorktreeLock $wt $liveTable); prunable = $wt.prunable; git = $git; issueNumber = $n; issue = (Get-LiveIssue $k $info $n)
         claimsKnown = ($null -ne $claims); claim = $(if ($claims -and $n -and $claims.ContainsKey($n)) { $claims[$n] } else { $null })
         liveSessions = @(Get-SessionsIn $wt.path $script:sessions); defaultRef = $info.defaultRef
-        usedBy = @(Get-ProcessesUsing (Get-ProcessTable) $wt.path)
+        usedBy = @(Get-ProcessesUsing $liveTable $wt.path)
     }
     $vr = Get-WorktreeVerdict $e
     if ($vr[0] -ne 'safe') { return "Now $($vr[0]): $($vr[1])" }
+    # Only the lock the plan showed, and called dead, is ever cleared.
+    if ($wt.locked -and $wt.lockReason -cne $ev.lockReason) { return "It was locked since the plan: $($wt.lockReason)" }
     if ($Item.kind -eq 'worktree' -and $git.exists -and $wt.head -ne $ev.head) { return "HEAD moved since the plan ($($ev.head.Substring(0,8)) -> $($wt.head.Substring(0,8)))." }
     return $null
 }
@@ -252,7 +256,8 @@ if ($DryRun) {
         # A session stops by the live short id (phase 4), whatever a plan from before #170 holds:
         # the dry run names what would run, not the full uuid that failed (#205).
         if ($i.kind -eq 'session') { $live = Find-Live $i.evidence.sessionId; if ($live -and $live.stopId) { $cmd = @('claude', 'stop', $live.stopId) } }
-        Add-Result $i 'would-run' (($cmd | ForEach-Object { if ($_ -match '\s') { "'$_'" } else { $_ } }) -join ' ')
+        $unlock = $(if ($i.kind -eq 'worktree' -and $i.evidence.locked) { "git -C '$($i.evidence.repoPath)' worktree unlock '$($i.path)', then " } else { '' })
+        Add-Result $i 'would-run' ($unlock + (($cmd | ForEach-Object { if ($_ -match '\s') { "'$_'" } else { $_ } }) -join ' '))
     }
 }
 else {
@@ -331,8 +336,17 @@ else {
         $why = Test-WorktreeStillSafe $i -Quick
         if ($why) { Add-Result $i 'skipped' $why $sw.ElapsedMilliseconds; Say "  skip  $($i.label): $why" 'Yellow'; continue }
         $repoPath = $i.evidence.repoPath
+        # The re-check above just found this lock dead, and the one the plan showed (#256).
+        # git refuses to remove or prune a locked worktree, and there is no --force here.
+        $liveWt = $wtCache[(ConvertTo-NormPath $repoPath)] | Where-Object { (ConvertTo-NormPath $_.path) -eq (ConvertTo-NormPath $i.path) } | Select-Object -First 1
+        $unlocked = ''
+        if ($liveWt.locked) {
+            $u = Invoke-Git $repoPath @('worktree', 'unlock', $i.path)
+            if ($u.Code -ne 0) { $msg = "git worktree unlock: $(@($u.Out) -join ' ')"; Add-Result $i 'failed' $msg $sw.ElapsedMilliseconds; Say "  FAILED  $($i.label): $msg" 'Red'; continue }
+            $unlocked = 'git worktree unlock, '
+        }
         $touched[(ConvertTo-NormPath $repoPath)] = $repoPath
-        if ($i.action.type -eq 'worktree-prune') { Add-Result $i 'done' 'Pruned.' $sw.ElapsedMilliseconds; continue }
+        if ($i.action.type -eq 'worktree-prune') { Add-Result $i 'done' "$($unlocked)Pruned." $sw.ElapsedMilliseconds; continue }
         $why = Remove-IgnoredLinks $i.path
         if ($why) { Add-Result $i 'failed' $why $sw.ElapsedMilliseconds; Say "  FAILED  $($i.label): $why" 'Red'; continue }
         $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
@@ -340,7 +354,7 @@ else {
         $msg = (& git -c core.longpaths=true -C $repoPath worktree remove $i.path 2>&1 | ForEach-Object { "$_" }) -join ' '
         $code = $LASTEXITCODE
         $ErrorActionPreference = $prev
-        if ($code -eq 0 -and -not (Test-Path -LiteralPath $i.path)) { Add-Result $i 'done' 'git worktree remove' $sw.ElapsedMilliseconds; Say "  removed $($i.label)" 'Green' }
+        if ($code -eq 0 -and -not (Test-Path -LiteralPath $i.path)) { Add-Result $i 'done' "$($unlocked)git worktree remove" $sw.ElapsedMilliseconds; Say "  removed $($i.label)" 'Green' }
         else { $msg += Get-Leftovers $i.path; Add-Result $i 'failed' "git worktree remove: $msg" $sw.ElapsedMilliseconds; Say "  FAILED  $($i.label): $msg" 'Red' }
     }
     foreach ($rp in $touched.Values) { [void](Invoke-Git $rp @('worktree', 'prune')) }

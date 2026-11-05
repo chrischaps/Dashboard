@@ -169,17 +169,19 @@ foreach ($w in $worktrees) {
     $issue = $null
     if ($w.issueNumber -and $issuesByRepo.ContainsKey($rk) -and $issuesByRepo[$rk].ContainsKey($w.issueNumber)) { $issue = $issuesByRepo[$rk][$w.issueNumber] }
     $live = @(Get-SessionsIn $w.wt.path $sessions)
+    $lock = Get-WorktreeLock $w.wt $table
     $e = [pscustomobject]@{
-        locked = $w.wt.locked; prunable = $w.wt.prunable; git = $w.git; issueNumber = $w.issueNumber; issue = $issue
+        locked = $w.wt.locked; lock = $lock; prunable = $w.wt.prunable; git = $w.git; issueNumber = $w.issueNumber; issue = $issue
         claimsKnown = ($null -ne $claims); claim = $(if ($claims -and $w.issueNumber -and $claims.ContainsKey($w.issueNumber)) { $claims[$w.issueNumber] } else { $null })
         liveSessions = $live; defaultRef = $w.repo.defaultRef; usedBy = @(Get-ProcessesUsing $table $w.wt.path)
     }
     $vr = Get-WorktreeVerdict $e
     $gone = ($w.wt.prunable -or -not $w.git.exists)
+    $lockNote = $(if ($lock.stale) { 'git worktree unlock clears the dead lock first; git refuses a locked worktree. ' } else { '' })
     $action = $(if ($gone) {
-        [ordered]@{ type = 'worktree-prune'; manual = $false; command = @('git', '-C', $w.repo.path, 'worktree', 'prune'); note = 'Drops the record of a worktree whose folder is gone.' }
+        [ordered]@{ type = 'worktree-prune'; manual = $false; command = @('git', '-C', $w.repo.path, 'worktree', 'prune'); note = "$($lockNote)Drops the record of a worktree whose folder is gone." }
     } else {
-        [ordered]@{ type = 'worktree-remove'; manual = $false; command = @('git', '-C', $w.repo.path, 'worktree', 'remove', $w.wt.path); note = 'git refuses if anything is uncommitted; the branch is kept.' }
+        [ordered]@{ type = 'worktree-remove'; manual = $false; command = @('git', '-C', $w.repo.path, 'worktree', 'remove', $w.wt.path); note = "$($lockNote)git refuses if anything is uncommitted; the branch is kept." }
     })
     # A worktree that stays has its target/ decided on its own (#254). A safe one needs no such
     # item: its target/ goes with it. Bytes are counted once, on whichever item owns them, so
@@ -193,7 +195,7 @@ foreach ($w in $worktrees) {
         label = (Split-Path -Leaf $w.wt.path); path = $w.wt.path; repo = "$($w.repo.owner)/$($w.repo.name)"
         issue = $issue; sizeBytes = $ownBytes; ramBytes = $null
         evidence = [ordered]@{
-            repoPath = $w.repo.path; branch = $w.wt.branch; head = $w.wt.head; detached = $w.wt.detached; locked = $w.wt.locked; prunable = $w.wt.prunable
+            repoPath = $w.repo.path; branch = $w.wt.branch; head = $w.wt.head; detached = $w.wt.detached; locked = $w.wt.locked; lockReason = $lock.reason; lockPid = $lock.pid; lockPidAlive = $lock.pidAlive; prunable = $w.wt.prunable
             exists = $w.git.exists; issueNumber = $w.issueNumber; defaultRef = $w.repo.defaultRef
             dirtyCount = $w.git.dirtyCount; dirtySample = $w.git.dirtySample
             aheadCount = $w.git.aheadCount; unmergedCount = $w.git.unmergedCount; onDefault = $w.git.onDefault
