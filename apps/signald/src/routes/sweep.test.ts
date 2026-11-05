@@ -447,4 +447,22 @@ describe.skipIf(process.platform !== 'win32')('execute.ps1', () => {
     expect(out.stdout).toMatch(/\d+ passed\s*$/);
     expect(out.exitCode).toBe(0);
   }, 300_000);
+
+  // A failed issue-state read names its cause, retries, and never makes a worktree safe
+  // (skills/sweep/scripts/issue-states.test.ps1, #257).
+  it('says why it could not read an issue state, and retries', async () => {
+    const test = join(SCRIPTS, 'issue-states.test.ps1');
+    expect(existsSync(test)).toBe(true);
+    const out = await spawn('powershell.exe', [
+      '-NoProfile',
+      '-NonInteractive',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-File',
+      test,
+    ]);
+    if (out.exitCode !== 0) console.log(out.stdout, out.stderr);
+    expect(out.stdout).toMatch(/\d+ passed\s*$/);
+    expect(out.exitCode).toBe(0);
+  }, 300_000);
 });

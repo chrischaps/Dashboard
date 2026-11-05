@@ -44,6 +44,8 @@ export interface SweepPlan {
   host: string;
   root: string;
   durationMs?: number;
+  /** How long each phase of the inventory took, in order; absent from plans before #257. */
+  phases?: { name: string; ms: number }[];
   planHash: string;
   disk: SweepDisk;
   totals: { sessionRamBytes: number; executable: { count: number; bytes: number } };

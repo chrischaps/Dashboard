@@ -24,11 +24,11 @@ Sweep finds stale work and what it costs, shows it with evidence, and cleans up 
 
 It runs on Windows (it uses `robocopy`, `Get-CimInstance` and Windows PowerShell 5.1). The scripts are in this skill's folder, next to this file:
 
-| Script                  | Does                                                                                                                                             |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `scripts/inventory.ps1` | Builds the `SweepPlan` (see `result.schema.json`) and prints a summary. Read-only: no `git fetch`, no writes except the `-Out` file. About 20 s. |
-| `scripts/execute.ps1`   | Takes a plan and runs only its `safe`, non-manual items, after re-checking each. Writes a `SweepReport`.                                         |
-| `scripts/lib.ps1`       | The probes and verdict rules both share.                                                                                                         |
+| Script                  | Does                                                                                                                                                                               |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `scripts/inventory.ps1` | Builds the `SweepPlan` (see `result.schema.json`) and prints a summary. Read-only: no `git fetch`, no writes except the `-Out` file. About 3 minutes at 150 worktrees (see below). |
+| `scripts/execute.ps1`   | Takes a plan and runs only its `safe`, non-manual items, after re-checking each. Writes a `SweepReport`.                                                                           |
+| `scripts/lib.ps1`       | The probes and verdict rules both share.                                                                                                                                           |
 
 Run them with the **Bash tool**, as `powershell -NoProfile -ExecutionPolicy Bypass -File "<this folder>\scripts\<script>.ps1" ...`, with the full path. The skill's `allowed-tools` grants exactly that command for `inventory.ps1`, so the inventory runs without a prompt, even under `claude -p`. Anything else, `execute.ps1` included, still asks.
 
@@ -41,6 +41,10 @@ Run them with the **Bash tool**, as `powershell -NoProfile -ExecutionPolicy Bypa
 - **Claude data for deleted paths**: `claude purge <path> --dry-run` for project paths that no longer exist. These are for review only.
 
 Folders are sized with parallel `robocopy <dir> NULL /L /S /BYTES /NFL /NDL /NJH` in a runspace pool. `du` takes more than 20 minutes on these folders, and robocopy takes seconds.
+
+**How long it takes** depends on how much is on the machine, and the plan's `phases` says where each run's time went (#257). Measured on 149 worktrees and 75 deleted project paths with nothing else running, a run took 185 s: about 0.5 s per worktree for its git state and about 0.9 s per deleted path for `claude purge --dry-run`, which together are three quarters of it. A busy machine takes longer: the same inventory took 325 s beside another job. The issue states were 5 s of the 185.
+
+**Reading issue states.** One GraphQL call per repo. A failed read tries twice more, 1 s and then 3 s later, asking only for the numbers still unread. A read that then still fails puts the reason `gh` or GitHub gave in the plan's `warnings`. A number that doesn't exist is an answer, not a failure: it isn't retried, it gets a warning of its own, and it costs the rest of the repo's answer nothing. Whatever names an unread number stays out of `safe`. `scripts/issue-states.test.ps1` proves all of this with a stand-in `gh`.
 
 ## The verdicts
 
@@ -85,7 +89,7 @@ Read the plan JSON and tell the user, in this order:
 3. **Every `review` item**, with its evidence: the uncommitted files (`evidence.dirtySample`), or the unmerged commits (run `git -C <path> log --oneline <defaultRef>..HEAD` to show them). These hold work, so the user decides what happens to them.
 4. `keep` items grouped by reason, in a line each (for example "3 with live claims: TheCapitol-302, -410, -520").
 5. The desktop sessions to close in the Claude app, by name.
-6. Any `warnings`.
+6. Any `warnings`, in the words the plan gives them: they say why a read failed, and which worktrees that held back.
 
 ### 3. Offer
 

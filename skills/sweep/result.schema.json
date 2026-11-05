@@ -24,6 +24,18 @@
       "description": "The folder scanned for repos and target-* caches, e.g. C:\\Users\\chris\\dev."
     },
     "durationMs": { "type": "integer", "minimum": 0 },
+    "phases": {
+      "type": "array",
+      "description": "How long each phase of the inventory took, in order. They add up to about durationMs. Folder sizing runs in the background from 'starting folder sizes' on, so 'waiting for folder sizes' is only what was left of it by then.",
+      "items": {
+        "type": "object",
+        "required": ["name", "ms"],
+        "properties": {
+          "name": { "type": "string" },
+          "ms": { "type": "integer", "minimum": 0 }
+        }
+      }
+    },
     "planHash": {
       "type": "string",
       "pattern": "^sha256:[0-9a-f]{64}$",
