@@ -306,6 +306,13 @@ function Swept({ executed, dryRun }: { executed: SweepExecuted; dryRun: boolean 
           : `${sum.done} removed · ${sum.skipped} skipped · ${sum.failed} failed`}
         {workCount > 0 && ` · ${workCount} kept because they hold work`}
       </p>
+      {sum.targets.count > 0 && (
+        <p className="label sweep-noted">
+          {dryRun ? 'would clear' : 'cleared'} the target/ of {sum.targets.count}{' '}
+          {sum.targets.count === 1 ? 'worktree' : 'worktrees'} · {formatBytes(sum.targets.bytes)} ·
+          each worktree, its branch and its files stay
+        </p>
+      )}
       <ul className="sweep-outcomes">
         {shown.map((r) => (
           <li key={r.id} data-outcome={r.outcome}>
@@ -595,13 +602,15 @@ function Row({
   const id = `sweep-${item.id}`;
   const size = item.sizeBytes ?? item.ramBytes ?? null;
   const why =
-    item.verdict === 'review'
+    item.verdict === 'review' && (item.kind === 'worktree' || item.kind === 'session')
       ? 'Holds work, so Sweep never removes it. You decide.'
-      : item.action.manual
-        ? item.action.note
-        : item.verdict === 'keep'
-          ? item.reason
-          : undefined;
+      : item.verdict === 'review'
+        ? item.reason
+        : item.action.manual
+          ? item.action.note
+          : item.verdict === 'keep'
+            ? item.reason
+            : undefined;
   return (
     <li
       className="sweep-item"

@@ -29,6 +29,15 @@
   of a real entry, and an idle one with no kind or no id at all, still make a whole plan.
   Each is kept, and none is stopped, even by a plan forged to call it safe.
 
+  A kept worktree's target/ (#254): a worktree with unmerged commits, one with uncommitted
+  files and one tied to no issue each stay as they are, with a separate safe item for the
+  target/, whose deletion leaves HEAD, branch, status and work unchanged and follows no
+  junction out. A live session, a running process (named on its command line, or only by its
+  image, as `cargo run` leaves it), a lock, a claim, a tracked file, a target/ git doesn't
+  ignore, a link, an open or unreadable issue, or a write in the last day each mean no safe
+  item, and a plan forged to call any of them safe still deletes nothing. Nor can a forged path reach a main checkout or
+  another folder, and a session that starts after the plan stops the delete.
+
   Nested targets (#255): a git-ignored engine/target is listed with its own size and a reason
   that says to clean it in engine/, and is never executed, even by a forged plan. A tracked
   folder called target beside a manifest isn't listed.
@@ -96,10 +105,13 @@ try {
 
     $wts = Join-Path $root 'wt'
     $wt = @{}
-    foreach ($n in @(11..16) + 19 + 20) {
+    foreach ($n in @(11..16) + 19 + 20 + @(30..43)) {
         $wt[$n] = Join-Path $wts "app-$n"
         G $repo worktree add --quiet -b "issue-$n" $wt[$n] main
     }
+    # A worktree tied to no issue: its branch and folder name no number.
+    $wt[50] = Join-Path $wts 'app-spike'
+    G $repo worktree add --quiet -b 'spike/an-idea' $wt[50] main
     # 11: clean, closed, nothing else; the control that must go. Its ignored target/ goes too.
     New-Item -ItemType Directory -Path (Join-Path $wt[11] 'target') | Out-Null
     Write-Utf8 (Join-Path $wt[11] 'target\build.bin') 'x'
@@ -139,6 +151,69 @@ try {
     [void][IO.Directory]::CreateDirectory($deep)
     [IO.File]::WriteAllText("$deep\deep.js", 'x')
 
+    # #254: a target/ of old build output, the kind a kept worktree should give up.
+    function New-OldTarget([string]$Worktree) {
+        $t = Join-Path $Worktree 'target'
+        New-Item -ItemType Directory -Path (Join-Path $t 'debug\deps') -Force | Out-Null
+        Write-Utf8 (Join-Path $t 'debug\deps\lib.rlib') ('x' * 2048)
+        $week = (Get-Date).AddDays(-7)
+        foreach ($p in @((Join-Path $t 'debug\deps\lib.rlib'), (Join-Path $t 'debug\deps'), (Join-Path $t 'debug'), $t)) { (Get-Item -LiteralPath $p).LastWriteTime = $week }
+        return $t
+    }
+    # 30: an unmerged commit, and a target/ with a junction in it that points outside.
+    Write-Utf8 (Join-Path $wt[30] 'feature.txt') "a feature`n"
+    G $wt[30] add -A
+    G $wt[30] commit --quiet -m 'unmerged work in 30'
+    $t30 = New-OldTarget $wt[30]
+    New-Junction (Join-Path $t30 'debug\deps\linked') $outside
+    (Get-Item -LiteralPath (Join-Path $t30 'debug\deps')).LastWriteTime = (Get-Date).AddDays(-7)
+    # 31: an uncommitted file. 50: tied to no issue.
+    Write-Utf8 (Join-Path $wt[31] 'notes.txt') "work in progress`n"
+    [void](New-OldTarget $wt[31])
+    [void](New-OldTarget $wt[50])
+    # 32: a Claude session is in it (agents.json). 33: a process names its target/ on its command
+    # line. 34: a process runs from its target/, with a command line that doesn't say so.
+    [void](New-OldTarget $wt[32])
+    $t33 = New-OldTarget $wt[33]
+    $t34 = New-OldTarget $wt[34]
+    # 35: a tracked file inside a target/ that .gitignore covers.
+    $t35 = New-OldTarget $wt[35]
+    Write-Utf8 (Join-Path $t35 'tracked.txt') "checked in on purpose`n"
+    G $wt[35] add -f 'target/tracked.txt'
+    G $wt[35] commit --quiet -m 'a tracked file in target'
+    (Get-Item -LiteralPath $t35).LastWriteTime = (Get-Date).AddDays(-7)
+    # 36: git doesn't ignore its target/.
+    Write-Utf8 (Join-Path $wt[36] '.gitignore') "node_modules/`n"
+    $t36 = New-OldTarget $wt[36]
+    # 37: its target/ is a junction to a folder outside the worktree. It holds a commit, or the
+    # worktree would be safe, and a safe worktree's target/ has no item of its own.
+    Write-Utf8 (Join-Path $wt[37] 'feature.txt') "a feature`n"
+    G $wt[37] add -A
+    G $wt[37] commit --quiet -m 'unmerged work in 37'
+    New-Junction (Join-Path $wt[37] 'target') $outside
+    # 38: written today, so it may be someone's build. It has an unmerged commit too.
+    Write-Utf8 (Join-Path $wt[38] 'feature.txt') "a feature`n"
+    G $wt[38] add -A
+    G $wt[38] commit --quiet -m 'unmerged work in 38'
+    New-Item -ItemType Directory -Path (Join-Path $wt[38] 'target\debug') -Force | Out-Null
+    Write-Utf8 (Join-Path $wt[38] 'target\debug\new.bin') 'x'
+    # 39: locked. 14 (above) has a live claim. 40: safe in the plan, until a session starts in it.
+    [void](New-OldTarget $wt[39])
+    G $repo worktree lock $wt[39]
+    [void](New-OldTarget $wt[14])
+    Write-Utf8 (Join-Path $wt[40] 'feature.txt') "a feature`n"
+    G $wt[40] add -A
+    G $wt[40] commit --quiet -m 'unmerged work in 40'
+    $t40 = New-OldTarget $wt[40]
+    # 41: the same, until its HEAD moves. 42: its issue is open. 43: its issue can't be read.
+    Write-Utf8 (Join-Path $wt[41] 'feature.txt') "a feature`n"
+    G $wt[41] add -A
+    G $wt[41] commit --quiet -m 'unmerged work in 41'
+    $t41 = New-OldTarget $wt[41]
+    [void](New-OldTarget $wt[42])
+    [void](New-OldTarget $wt[43])
+    # The main checkout's own target/ is made below, with #255's engine/target.
+
     # A week-old cache (safe) beside the repos.
     $cache = Join-Path $root 'target-old'
     New-Item -ItemType Directory -Path (Join-Path $cache 'debug') | Out-Null
@@ -172,10 +247,12 @@ try {
         # 21: idle on a closed issue, but nothing says whether it is a desktop session.
         [ordered]@{ pid = 999994; id = 'd21d21d1'; sessionId = 'd21d21d1-0000-4000-8000-000000000021'; name = '#21 No kind'; cwd = $repo; status = 'idle'; startedAt = 0 },
         # The least an entry can say: no name, no folder, no id.
-        [ordered]@{ status = 'idle'; startedAt = 0 }
+        [ordered]@{ status = 'idle'; startedAt = 0 },
+        # 32: idle, but a session in a worktree can start building at any moment.
+        [ordered]@{ pid = 999995; id = 'e32e32e3'; sessionId = 'e32e32e3-0000-4000-8000-000000000032'; name = 'Target test (#32)'; cwd = $wt[32]; kind = 'background'; status = 'idle'; startedAt = 0 }
     ))
     $issues = Join-Path $root 'issues.json'
-    Write-Utf8 $issues '{ "11": "CLOSED", "19": "CLOSED","12": "CLOSED", "13": "CLOSED", "14": "CLOSED", "15": "CLOSED", "16": "CLOSED", "17": "CLOSED", "18": "CLOSED", "20": "CLOSED", "21": "CLOSED" }'
+    Write-Utf8 $issues '{ "11": "CLOSED", "19": "CLOSED","12": "CLOSED", "13": "CLOSED", "14": "CLOSED", "15": "CLOSED", "16": "CLOSED", "17": "CLOSED", "18": "CLOSED", "20": "CLOSED", "21": "CLOSED", "30": "CLOSED", "31": "CLOSED", "32": "CLOSED", "33": "CLOSED", "34": "CLOSED", "35": "CLOSED", "36": "CLOSED", "37": "CLOSED", "38": "CLOSED", "39": "OPEN", "40": "CLOSED", "41": "CLOSED", "42": "OPEN" }'
     $env:SWEEP_TEST_AGENTS = $agents
     $env:SWEEP_TEST_ISSUES = $issues
 
@@ -198,6 +275,25 @@ exit 1
 '@
     $env:SWEEP_TEST_CLAUDE = $fake
     $env:SWEEP_TEST_CALLS = $calls
+
+    # #254: two processes in worktrees' target/. One is named on its command line and runs from
+    # elsewhere. The other is ping, copied in so that it can run from there, with only a relative
+    # path on its command line, as `cargo run` leaves a game.
+    $byName = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-Command', "`"Start-Sleep -Seconds 600 # $(Join-Path $t33 'debug')`"") -WindowStyle Hidden -PassThru
+    # Until its command line is there to be read, it can't be seen.
+    for ($w = 0; $w -lt 50 -and -not (Get-CimInstance Win32_Process -Filter "ProcessId = $($byName.Id)").CommandLine; $w++) { Start-Sleep -Milliseconds 100 }
+    $ping = Join-Path $env:WINDIR 'System32\PING.EXE'
+    Copy-Item -LiteralPath $ping -Destination (Join-Path $t34 'debug\game.exe')
+    (Get-Item -LiteralPath (Join-Path $t34 'debug')).LastWriteTime = (Get-Date).AddDays(-7)
+    $here = [Environment]::CurrentDirectory
+    [Environment]::CurrentDirectory = $wt[34]
+    $start = New-Object Diagnostics.ProcessStartInfo
+    $start.FileName = 'target\debug\game.exe'
+    $start.Arguments = '-n 600 -w 1000 127.0.0.1'
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $byImage = [Diagnostics.Process]::Start($start)
+    [Environment]::CurrentDirectory = $here
 
     # ------------------------------------------------------------ the honest plan
 
@@ -253,6 +349,91 @@ exit 1
     Check ($n.verdict -eq 'keep' -and $n.reason -match 'kind is unknown') "a session with no kind is kept, not stopped as a background one: $($n.verdict), $($n.reason)"
     $bare = $sessionItems | Where-Object { $_.label -eq 'unnamed session' } | Select-Object -First 1
     Check ($bare -and $bare.verdict -eq 'keep' -and $bare.action.manual) "an entry with nothing but a status is kept: $($bare.verdict), $($bare.reason)"
+
+    # #254: each worktree keeps its verdict, and its target/ gets one of its own.
+    function TgId([int]$N) { "worktree-target:$(ConvertTo-NormPath (Join-Path $wt[$N] 'target'))" }
+    $tg = Item (TgId 30)
+    Check ((Item (WtId 30)).verdict -eq 'review' -and (Item (WtId 30)).reason -match 'not in origin/main') 'a worktree with an unmerged commit is held for review'
+    Check ($tg.kind -eq 'worktree-target' -and $tg.verdict -eq 'safe') "  ...with a separate safe item for its target/: $($tg.verdict), $($tg.reason)"
+    Check ($tg.sizeBytes -ge 2048) "  ...and that item's size: $($tg.sizeBytes) bytes"
+    Check ((Item (WtId 30)).evidence.targetBytes -eq $tg.sizeBytes -and (Item (WtId 30)).sizeBytes -lt 2048) "  ...which the worktree's own size leaves out, so it counts once: $((Item (WtId 30)).sizeBytes) bytes"
+    Check ((Item (WtId 31)).verdict -eq 'review' -and (Item (TgId 31)).verdict -eq 'safe') 'a worktree with uncommitted files is reviewed, and its target/ is safe'
+    $spikeTarget = "worktree-target:$(ConvertTo-NormPath (Join-Path $wt[50] 'target'))"
+    Check ((Item (WtId 50)).verdict -eq 'keep' -and (Item (WtId 50)).reason -match 'Not tied' -and (Item $spikeTarget).verdict -eq 'safe') 'a worktree tied to no issue is kept, and its target/ is safe'
+    foreach ($case in @(
+        @{ n = 32; v = 'keep'; why = 'Claude session is open'; what = 'a live session' },
+        @{ n = 33; v = 'keep'; why = 'In use by'; what = 'a process naming it on its command line' },
+        @{ n = 34; v = 'keep'; why = 'In use by'; what = 'a process running from it, named only by its image' },
+        @{ n = 35; v = 'keep'; why = 'file\(s\) git tracks'; what = 'a tracked file, inside a folder .gitignore covers' },
+        @{ n = 36; v = 'keep'; why = "doesn't ignore"; what = 'a target/ git does not ignore' },
+        @{ n = 37; v = 'keep'; why = 'is a link'; what = 'a target/ that is a link' },
+        @{ n = 39; v = 'keep'; why = 'locked'; what = 'a locked worktree' },
+        @{ n = 14; v = 'keep'; why = 'live claim'; what = 'a live claim' },
+        @{ n = 38; v = 'review'; why = 'Written'; what = 'a target/ written today' },
+        @{ n = 42; v = 'review'; why = 'is open'; what = 'an open issue' },
+        @{ n = 43; v = 'review'; why = "Couldn't read the state"; what = 'an issue that cannot be read' }
+    )) {
+        $o = Item (TgId $case.n)
+        Check ($o -and $o.verdict -eq $case.v -and $o.reason -match $case.why) "$($case.what) means no safe target/ item: $($o.verdict), $($o.reason)"
+    }
+    Check ($null -eq (Item (TgId 37)).sizeBytes) "  a link's target/ has no size, since what it holds isn't here"
+    Check (-not (Item (TgId 11))) 'a safe worktree has no target/ item: its target/ goes with it'
+    Check (-not (Item "worktree-target:$(ConvertTo-NormPath (Join-Path $repo 'target'))")) "  ...and a main checkout's target/ is still only a repo-target"
+
+    # The plan the schema checks: what signald would refuse a whole run over.
+    $safeTg = @($items | Where-Object { $_.kind -eq 'worktree-target' -and $_.verdict -eq 'safe' })
+    Check (@($safeTg | Where-Object { $_.evidence.ignored -ne $true -or $_.evidence.isLink -or $_.evidence.trackedCount -ne 0 -or $_.evidence.hoursSinceWrite -lt 24 -or @($_.evidence.usedBy).Count -or @($_.evidence.liveSessions).Count }).Count -eq 0) "the $($safeTg.Count) safe target/ items all carry the evidence the schema requires"
+    $tally = $plan.totals.byKind.'worktree-target'
+    Check ($tally.safeCount -eq $safeTg.Count -and $tally.safeBytes -eq [int64](($safeTg | ForEach-Object { $_.sizeBytes } | Measure-Object -Sum).Sum)) "  ...and the plan totals them apart: $($tally.safeCount) items, $($tally.safeBytes) bytes"
+
+    # A real run of an honest plan: only target/ goes.
+    function Get-WorktreeState([string]$Dir) {
+        [pscustomobject]@{
+            Head = (& git -C $Dir rev-parse HEAD)
+            Branch = (& git -C $Dir symbolic-ref --short HEAD)
+            Status = (@(& git -C $Dir status --porcelain --untracked-files=normal) -join '|')
+        }
+    }
+    $state30 = Get-WorktreeState $wt[30]
+    $state31 = Get-WorktreeState $wt[31]
+    $state50 = Get-WorktreeState $wt[50]
+
+    # What might happen between the plan and the sweep: a session starts in 40, and 41's HEAD moves.
+    $withLate = @(Get-Content -LiteralPath $agents -Raw | ConvertFrom-Json | ForEach-Object { $_ }) + [pscustomobject]@{ pid = 999996; id = 'f40f40f4'; sessionId = 'f40f40f4-0000-4000-8000-000000000040'; name = 'Started late (#40)'; cwd = $wt[40]; kind = 'background'; status = 'busy'; startedAt = 0 }
+    Write-Utf8 $agents (ConvertTo-Json -Depth 4 -InputObject @($withLate))
+    Write-Utf8 (Join-Path $wt[41] 'later.txt') "later`n"
+    G $wt[41] add -A
+    G $wt[41] commit --quiet -m 'later in 41'
+
+    $tgIds = Join-Path $root 'target-ids.txt'
+    Write-Utf8 $tgIds ((@((TgId 30), (TgId 31), $spikeTarget, (TgId 40), (TgId 41))) -join "`n")
+    $tgDryPath = Join-Path $root 'target-dry.json'
+    $r = Invoke-Sweep 'execute.ps1' @('-Plan', $planPath, '-PlanHash', $plan.planHash, '-IdsFile', $tgIds, '-DryRun', '-Report', $tgDryPath)
+    $tgDry = @(([IO.File]::ReadAllText($tgDryPath, [Text.Encoding]::UTF8) | ConvertFrom-Json).results | ForEach-Object { $_ })
+    Check ($r.Code -eq 0 -and @($tgDry | Where-Object { $_.outcome -eq 'would-run' }).Count -eq 3 -and (Test-Path -LiteralPath $t30)) "the dry run would clear three target/ folders and clears none: $(@($tgDry | ForEach-Object { $_.outcome }) -join ', ')"
+
+    $tgReportPath = Join-Path $root 'target-report.json'
+    $r = Invoke-Sweep 'execute.ps1' @('-Plan', $planPath, '-PlanHash', $plan.planHash, '-IdsFile', $tgIds, '-Report', $tgReportPath)
+    if ($r.Code -ne 0) { Write-Host $r.Out -ForegroundColor DarkGray }
+    $tgReport = [IO.File]::ReadAllText($tgReportPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
+    $tgResults = @($tgReport.results | ForEach-Object { $_ })
+    function TgOutcome([string]$Id) { $tgResults | Where-Object { $_.id -eq $Id } | Select-Object -First 1 }
+    Check ((-not (Test-Path -LiteralPath $t30)) -and (TgOutcome (TgId 30)).outcome -eq 'done') "executing the item removes target/: $((TgOutcome (TgId 30)).outcome), $((TgOutcome (TgId 30)).reason)"
+    Check ((Test-Path -LiteralPath $wt[30]) -and (Test-Path -LiteralPath (Join-Path $wt[30] 'feature.txt'))) '  ...and the worktree and its work are still there'
+    foreach ($pair in @(@($wt[30], $state30, 'unmerged'), @($wt[31], $state31, 'uncommitted'), @($wt[50], $state50, 'no-issue'))) {
+        $now30 = Get-WorktreeState $pair[0]
+        Check ($now30.Head -eq $pair[1].Head -and $now30.Branch -eq $pair[1].Branch -and $now30.Status -eq $pair[1].Status) "  ...the $($pair[2]) worktree's HEAD, branch and status are unchanged: $($now30.Branch) $($now30.Head.Substring(0, 8)) [$($now30.Status)]"
+        Check (-not (Test-Path -LiteralPath (Join-Path $pair[0] 'target'))) "  ...and its target/ is gone"
+    }
+    Check (Test-Path -LiteralPath (Join-Path $wt[31] 'notes.txt')) '  ...and the uncommitted file is still there'
+    Check ((& git -C $wt[30] log -1 --format=%s) -eq 'unmerged work in 30') '  ...and the unmerged commit'
+    Check (Test-Path -LiteralPath (Join-Path $outside 'precious.txt')) "  ...and the folder a junction inside that target/ pointed at"
+    $o = TgOutcome (TgId 40)
+    Check ((Test-Path -LiteralPath $t40) -and $o.outcome -eq 'skipped' -and $o.reason -match 'Claude session is open') "a session that starts after the plan stops the delete: $($o.outcome), $($o.reason)"
+    $o = TgOutcome (TgId 41)
+    Check ((Test-Path -LiteralPath $t41) -and $o.outcome -eq 'skipped' -and $o.reason -match 'HEAD moved') "a HEAD that moved after the plan stops the delete: $($o.outcome), $($o.reason)"
+    Check ($tgReport.counts.done -eq 3 -and $tgReport.counts.failed -eq 0) "the report counts 3 done and none failed (got $($tgReport.counts.done) and $($tgReport.counts.failed))"
+    Write-Utf8 $agents (ConvertTo-Json -Depth 4 -InputObject @($withLate | Where-Object { $_.id -ne 'f40f40f4' }))
 
     # The dry run shows the same command.
     $dryIds = Join-Path $root 'dry-ids.txt'
@@ -372,8 +553,57 @@ exit 1
 
     Check ($report.counts.done -eq 4 -and $report.counts.skipped -eq 12 -and $report.counts.failed -eq 0) "the report counts 4 done, 12 skipped and none failed (got $($report.counts.done), $($report.counts.skipped) and $($report.counts.failed))"
     Check ($report.planHash -eq $forged.planHash) 'the report names the plan it ran by its hash'
+
+    # #254: the same forged plan, on the target/ of each worktree that must keep it.
+    $forgedTg = Join-Path $root 'forged-target-ids.txt'
+    $tgCases = @(
+        @{ n = 32; why = 'Claude session is open'; what = 'a live session' },
+        @{ n = 33; why = 'In use by'; what = 'a process naming it' },
+        @{ n = 34; why = 'In use by'; what = 'a process running from it' },
+        @{ n = 35; why = 'file\(s\) git tracks'; what = 'a tracked file' },
+        @{ n = 36; why = "doesn't ignore"; what = 'not git-ignored' },
+        @{ n = 37; why = 'is a link'; what = 'a link' },
+        @{ n = 39; why = 'locked'; what = 'a locked worktree' },
+        @{ n = 14; why = 'live claim'; what = 'a live claim' },
+        @{ n = 38; why = 'Written'; what = 'written today' },
+        @{ n = 42; why = 'is open'; what = 'an open issue' },
+        @{ n = 43; why = "Couldn't read the state"; what = 'an unreadable issue' }
+    )
+    Write-Utf8 $forgedTg (($tgCases | ForEach-Object { TgId $_.n }) -join "`n")
+    $forgedTgReport = Join-Path $root 'forged-target-report.json'
+    $r = Invoke-Sweep 'execute.ps1' @('-Plan', $forgedPath, '-PlanHash', $forged.planHash, '-IdsFile', $forgedTg, '-Report', $forgedTgReport)
+    if ($r.Code -ne 0) { Write-Host $r.Out -ForegroundColor DarkGray }
+    $fr = @(([IO.File]::ReadAllText($forgedTgReport, [Text.Encoding]::UTF8) | ConvertFrom-Json).results | ForEach-Object { $_ })
+    foreach ($case in $tgCases) {
+        $o = $fr | Where-Object { $_.id -eq (TgId $case.n) } | Select-Object -First 1
+        Check ((Test-Path -LiteralPath (Join-Path $wt[$case.n] 'target')) -and $o.outcome -eq 'skipped' -and $o.reason -match $case.why) "a target/ with $($case.what) is never deleted, even marked safe: $($o.outcome), $($o.reason)"
+    }
+    Check (Test-Path -LiteralPath (Join-Path $t35 'tracked.txt')) '  the tracked file is still there'
+    Check (Test-Path -LiteralPath (Join-Path $outside 'precious.txt')) "  and the folder the linked target/ points at"
+
+    # A forged path: the plan names a main checkout's target/, or any folder at all. The hash
+    # matches, and the executor still goes by what git says is a worktree.
+    $aimed = [IO.File]::ReadAllText($forgedPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
+    $spare = @($aimed.items | Where-Object { $_.kind -eq 'worktree-target' })
+    $spare[0].path = Join-Path $repo 'target'
+    $spare[1].path = $outside
+    $spare[2].path = Join-Path $outside 'target'
+    New-Item -ItemType Directory -Path (Join-Path $outside 'target') -Force | Out-Null
+    $aimed.planHash = Get-PlanHash @($aimed.items | ForEach-Object { $_ })
+    $aimedPath = Join-Path $root 'aimed.json'
+    Write-Utf8 $aimedPath (ConvertTo-Json -InputObject $aimed -Depth 20)
+    $aimedIds = Join-Path $root 'aimed-ids.txt'
+    Write-Utf8 $aimedIds (@($spare[0].id, $spare[1].id, $spare[2].id) -join "`n")
+    $aimedReport = Join-Path $root 'aimed-report.json'
+    $r = Invoke-Sweep 'execute.ps1' @('-Plan', $aimedPath, '-PlanHash', $aimed.planHash, '-IdsFile', $aimedIds, '-Report', $aimedReport)
+    $ar = @(([IO.File]::ReadAllText($aimedReport, [Text.Encoding]::UTF8) | ConvertFrom-Json).results | ForEach-Object { $_ })
+    Check (Test-Path -LiteralPath (Join-Path $rootTarget 'debug\app.bin')) "a plan aimed at a main checkout's target/ deletes nothing: $($ar[0].outcome), $($ar[0].reason)"
+    Check (Test-Path -LiteralPath (Join-Path $outside 'precious.txt')) "a plan aimed at another folder deletes nothing: $($ar[1].outcome), $($ar[1].reason)"
+    Check (Test-Path -LiteralPath (Join-Path $outside 'target')) "a plan aimed at a target/ outside any worktree deletes nothing: $($ar[2].outcome), $($ar[2].reason)"
+    Check (@($ar | Where-Object { $_.outcome -ne 'skipped' }).Count -eq 0) '  ...and all three are skipped'
 }
 finally {
+    foreach ($p in @($byName, $byImage)) { if ($p -and -not $p.HasExited) { $p.Kill(); $p.WaitForExit(5000) | Out-Null } }
     Remove-Item Env:SWEEP_TEST_AGENTS -ErrorAction SilentlyContinue
     Remove-Item Env:SWEEP_TEST_ISSUES -ErrorAction SilentlyContinue
     Remove-Item Env:SWEEP_TEST_CLAUDE -ErrorAction SilentlyContinue

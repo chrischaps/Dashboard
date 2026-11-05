@@ -80,6 +80,7 @@ export function driveBar(plan: SweepPlan, ticked: ReadonlySet<string>): DriveBar
 
 export const KIND_LABEL: Record<Kind, string> = {
   worktree: 'Worktrees',
+  'worktree-target': 'Worktree target/ dirs',
   'cargo-cache': 'Cargo caches',
   session: 'Sessions',
   'repo-target': 'Repo target/ dirs',
@@ -203,6 +204,24 @@ export function chipsFor(item: SweepItem): EvidenceChip[] {
     const used = Array.isArray(e.usedBy) ? e.usedBy.length : 0;
     if (used) out.push({ text: many(used, 'process', 'processes') + ' in it', tone: 'plain' });
     if (!issue && e.issueNumber == null) out.push({ text: 'no issue', tone: 'plain' });
+  } else if (item.kind === 'worktree-target') {
+    // What decided it first, and then what the worktree it belongs to does.
+    if (e.isLink === true) out.push({ text: 'a link', tone: 'plain' });
+    const tracked = num(e.trackedCount);
+    if (tracked) out.push({ text: many(tracked, 'tracked file'), tone: 'warn' });
+    if (e.ignored === false) out.push({ text: 'not git-ignored', tone: 'warn' });
+    if (e.ignored === true && !tracked && e.isLink !== true)
+      out.push({ text: 'build output', tone: 'ok' });
+    const h = num(e.hoursSinceWrite);
+    if (h !== null) out.push({ text: ageText(h), tone: h < 24 ? 'warn' : 'plain' });
+    if (e.locked === true) out.push({ text: 'locked', tone: 'plain' });
+    if (typeof e.claim === 'string') out.push({ text: 'claim held', tone: 'plain' });
+    else if (e.claimsKnown === false) out.push({ text: 'claims unread', tone: 'warn' });
+    const live = Array.isArray(e.liveSessions) ? e.liveSessions.length : 0;
+    if (live) out.push({ text: many(live, 'session') + ' in it', tone: 'plain' });
+    const used = Array.isArray(e.usedBy) ? e.usedBy.length : 0;
+    if (used) out.push({ text: many(used, 'process', 'processes') + ' in it', tone: 'plain' });
+    out.push({ text: 'worktree stays', tone: 'plain' });
   } else if (item.kind === 'cargo-cache') {
     out.push({ text: 'cargo cache', tone: 'ok' });
     const h = num(e.hoursSinceWrite);

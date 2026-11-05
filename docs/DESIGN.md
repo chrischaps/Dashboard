@@ -425,9 +425,27 @@ Request Work, Sweep and the decision memo each run a skill that lives in this re
 
 Interactive desktop sessions can't be stopped from outside safely. For those, Sweep lists them with "close in the Claude app" and doesn't act on them itself.
 
+### A kept worktree's build output (#254)
+
+A worktree is decided as a whole, so one unmerged commit used to keep all of its `target/`. On 2026-11-05 C: had 2.1 GB free and the safe list held 0 bytes; deleting only `target/` in 12 idle Flint worktrees, by hand, freed 127.8 GB and risked no commit. So the plan now has a `worktree-target` item for the `target/` of any worktree that isn't `safe`. `Get-WorktreeVerdict` hasn't changed: the worktree keeps its verdict, and the folder gets its own from `Get-WorktreeTargetVerdict`.
+
+| `target/` verdict | When |
+|---|---|
+| `keep` | It's a link, holds tracked files, or isn't git-ignored. A process or Claude session is in the worktree. The worktree is locked, or its issue has a live claim |
+| `review` | It was written in the last 24 h, the rule cargo caches follow, since a rebuild costs whoever is working there. Its issue is open, so someone may come back to it. Or the issue's state or the claims can't be read |
+| `safe` | Otherwise. The worktree stays only for what it holds (uncommitted files, unmerged commits, no issue tie), all of it outside the folder |
+
+Measured on 2026-11-05, with 128 GB free on C:, the inventory found 69 such folders across 125 kept worktrees. 35 were `safe`, for 234.3 GB, against 265.5 GB in everything else that was safe. Those 35 were held by unmerged commits (167.0 GB), uncommitted files (47.5 GB) and no issue tie (19.8 GB).
+
+- **Two questions to git.** `check-ignore -q target` says no for a folder that isn't ignored or that holds a tracked file. `ls-files -- target` tells those apart, so the plan can say which it was.
+- **A running process is read from its image too.** `cargo run` starts `target\debug\game.exe` by a relative path, so no command line names the worktree. `Get-ProcessesUsing` now also reads `ExecutablePath`, which makes every kind's check stricter.
+- **Bytes are counted once.** The worktree's `sizeBytes` leaves out a `target/` that has its own item (`evidence.targetBytes` says how much), so the drive bar, the totals and the kept groups still add up. A `safe` worktree has no such item: its `target/` goes with it, and its size is whole.
+- **Execution reuses phase 2's remover**, in its parallel pool. Each item is re-checked once a slot is free, so sessions, processes, claims and the lock are read as its delete starts, not when it was queued. Its path has to be the `target/` directly inside a linked worktree that git lists for its repo, so a plan forged to name a main checkout, or any other folder, deletes nothing. Its HEAD must not have moved since the plan.
+- **The panel and the note show these apart.** They have their own strip group and kind filter (`Worktree target/ dirs`), and a line in the report. The note lists them under *Build output cleared, worktrees kept*, not under *Removed*.
+
 ### Executing a plan (#29)
 
-- **By its hash, from the daemon's copy.** `POST /api/sweep/execute { runId, planHash, ids, dryRun? }`. signald takes the plan from the finished `sweep` run in its store, never from the request. It recomputes `Get-PlanHash` (sha256 of each item's `id|verdict|reason`, `apps/signald/src/sweep/hash.ts`) and refuses the plan when its items don't hash to the hash it carries, or to the hash the panel showed. This matters because the plan comes back retyped by the model (#28's finding): a changed verdict with the old hash kept is refused whole. Every id must be a safe, non-manual worktree, cache or session item. `execute.ps1` checks the hash a second time, and it now requires `-PlanHash`.
+- **By its hash, from the daemon's copy.** `POST /api/sweep/execute { runId, planHash, ids, dryRun? }`. signald takes the plan from the finished `sweep` run in its store, never from the request. It recomputes `Get-PlanHash` (sha256 of each item's `id|verdict|reason`, `apps/signald/src/sweep/hash.ts`) and refuses the plan when its items don't hash to the hash it carries, or to the hash the panel showed. This matters because the plan comes back retyped by the model (#28's finding): a changed verdict with the old hash kept is refused whole. Every id must be a safe, non-manual worktree, worktree `target/`, cache or session item. `execute.ps1` checks the hash a second time, and it now requires `-PlanHash`.
 - **Live state decides.** Whatever the plan says, the executor re-derives each verdict from live state just before acting. The guarantee holds even for a plan that hashes correctly and is still wrong. `skills/sweep/scripts/execute.test.ps1` shows it against a throwaway repo (vitest runs it on Windows and in CI): an inventory, then a plan forged to call everything safe with a matching hash. The dirty worktree, the unmerged commit, the live claim and the busy session are all skipped. The clean worktree and the old cache, the controls, go.
 - **Sessions are stopped, not removed.** `claude stop` frees the RAM and keeps the conversation resumable, as the retirer does (#86). `claude rm` would also delete the session's worktree, which is a worktree decision, and those go through `git worktree remove`.
 - **The report is a note.** The run's result is `SweepExecuted`: the report, what was kept grouped by reason (`sweepKept`), and the note. The note, "Sweep - reclaimed 58.1 GB, kept 44 with work in them - 2026-10-29", goes into the configured Vault folder, and the Vault collector announces it as `note.added` in the Stream. A dry run writes no note.
