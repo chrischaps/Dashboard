@@ -15,7 +15,11 @@ param(
     [string]$Root = (Join-Path $env:USERPROFILE 'dev'),
     [string]$Out,
     [switch]$Json,
-    [int]$Throttle = 8
+    [int]$Throttle = 8,
+    # Worktrees, one path per line, whose target/ is its own item even when the worktree is
+    # safe to remove (#277). Signal's cleanup on close passes the ones a project limits to
+    # their build output, so it can take the target/ and leave the worktree.
+    [string]$TargetsForFile
 )
 
 . (Join-Path $PSScriptRoot 'lib.ps1')
@@ -23,12 +27,26 @@ $clock = [Diagnostics.Stopwatch]::StartNew()
 $warnings = New-Object System.Collections.ArrayList
 function Note([string]$m) { if (-not $Json) { Write-Host "  - $m" -ForegroundColor DarkGray } }
 
-Note 'disk, processes and sessions'
+# Each phase's time goes in the plan (#257). A new phase ends the one before it, so the
+# phases add up to the whole run. $Detail is for the console: the name stays the same from
+# run to run, so that two plans can be compared.
+$phases = New-Object System.Collections.ArrayList
+$phaseName = $null
+$phaseStartMs = 0
+function Phase([string]$Name, [string]$Detail) {
+    $at = $clock.ElapsedMilliseconds
+    if ($script:phaseName) { [void]$phases.Add([ordered]@{ name = $script:phaseName; ms = [int64]($at - $script:phaseStartMs) }) }
+    $script:phaseName = $Name
+    $script:phaseStartMs = $at
+    if ($Name) { Note $(if ($Detail) { $Detail } else { $Name }) }
+}
+
+Phase 'disk, processes and sessions'
 $disk = Get-DiskInfo $Root
 $table = Get-ProcessTable
 $sessions = @(Get-ClaudeSessions $table)
 
-Note 'repos and worktrees'
+Phase 'repos and worktrees'
 $repos = @{}
 $worktrees = New-Object System.Collections.ArrayList
 foreach ($rp in (Get-MainRepos $Root)) {
@@ -49,10 +67,10 @@ $repoTargets = @($repos.Values | ForEach-Object {
 $liveWorktrees = @($worktrees | Where-Object { Test-Path -LiteralPath $_.wt.path -PathType Container })
 $worktreeTargets = @($liveWorktrees | ForEach-Object { Join-Path $_.wt.path 'target' } | Where-Object { Test-Path -LiteralPath $_ -PathType Container })
 $sizeTargets = @($liveWorktrees | ForEach-Object { $_.wt.path }) + $worktreeTargets + $caches + @($repoTargets | ForEach-Object { $_.path })
-Note ("sizing {0} folders with robocopy (x{1})" -f $sizeTargets.Count, $Throttle)
+Phase 'starting folder sizes' ("sizing {0} folders with robocopy (x{1})" -f $sizeTargets.Count, $Throttle)
 $sizing = Start-DirSizes $sizeTargets $Throttle
 
-Note 'claims'
+Phase 'claims'
 $claimsByRepo = @{}
 foreach ($rk in @($worktrees | ForEach-Object { ConvertTo-NormPath $_.repo.path } | Select-Object -Unique)) {
     $c = Get-Claims $repos[$rk].path
@@ -60,7 +78,7 @@ foreach ($rk in @($worktrees | ForEach-Object { ConvertTo-NormPath $_.repo.path 
     if ($null -eq $c) { [void]$warnings.Add("Couldn't list claims on origin for $($repos[$rk].path).") }
 }
 
-Note ("git state of {0} worktrees" -f $worktrees.Count)
+Phase 'git state of worktrees' ("git state of {0} worktrees" -f $worktrees.Count)
 foreach ($w in $worktrees) {
     $w | Add-Member -NotePropertyName git -NotePropertyValue (Get-WorktreeGit $w.wt $w.repo.defaultRef)
     $w | Add-Member -NotePropertyName issueNumber -NotePropertyValue (Get-WorktreeIssueNumber $w.wt)
@@ -76,7 +94,7 @@ foreach ($s in $sessions) {
     $s | Add-Member -NotePropertyName inLinkedWorktree -NotePropertyValue ([bool]($best -and $best.linked))
 }
 
-Note 'issue states'
+Phase 'issue states'
 $issuesByRepo = @{}
 foreach ($rk in $repos.Keys) {
     $info = $repos[$rk]
@@ -84,11 +102,20 @@ foreach ($rk in $repos.Keys) {
             @($sessions | Where-Object { $_.repo -and (ConvertTo-NormPath $_.repo.path) -eq $rk } | ForEach-Object { $_.issueNumber })
     $nums = @($nums | Where-Object { $_ })
     if ($nums.Count -eq 0) { continue }
-    $issuesByRepo[$rk] = Get-IssueStates $info.owner $info.name $nums
-    if ($issuesByRepo[$rk].Count -eq 0) { [void]$warnings.Add("Couldn't read issue states for $($info.owner)/$($info.name).") }
+    $read = Read-IssueStates $info.owner $info.name $nums
+    $issuesByRepo[$rk] = $read.States
+    $where = $(if ($info.owner) { "$($info.owner)/$($info.name)" } else { $info.path })
+    foreach ($n in $read.Unresolved.Keys) {
+        [void]$warnings.Add("#$n isn't an issue in ${where}, so nothing that names it can be called safe: $($read.Unresolved[$n])")
+    }
+    if ($read.Failure) {
+        $unread = @($nums | Select-Object -Unique | Where-Object { -not $read.States.ContainsKey([int]$_) -and -not $read.Unresolved.ContainsKey([int]$_) })
+        $tries = $(if ($read.Attempts -gt 1) { " after $($read.Attempts) tries" } else { '' })
+        [void]$warnings.Add("Couldn't read issue states for ${where}${tries}, so nothing that names its $($unread.Count) unread number(s) can be called safe: $($read.Failure)")
+    }
 }
 
-Note 'Claude data for missing paths'
+Phase 'Claude data for missing paths'
 $missing = @{}
 try {
     $cfg = Get-Content (Join-Path $env:USERPROFILE '.claude.json') -Raw | ConvertFrom-Json
@@ -108,8 +135,14 @@ foreach ($d in @(Get-ChildItem (Join-Path $env:USERPROFILE '.claude\projects') -
     }
 }
 
+$targetsFor = @{}
+if ($TargetsForFile) {
+    foreach ($p in [IO.File]::ReadAllLines($TargetsForFile, [Text.Encoding]::UTF8)) { if ($p.Trim()) { $targetsFor[(ConvertTo-NormPath $p.Trim())] = $true } }
+}
+
 # ---------------------------------------------------------------- assemble items
 
+Phase 'waiting for folder sizes'
 $sizes = Wait-DirSizes $sizing
 function SizeOf([string]$p) { $r = $sizes[(ConvertTo-NormPath $p)]; if ($r) { return $r.Bytes } else { return $null } }
 function FilesOf([string]$p) { $r = $sizes[(ConvertTo-NormPath $p)]; if ($r) { return $r.Files } else { return $null } }
@@ -117,6 +150,7 @@ $now = Get-Date
 $nowMs = [DateTimeOffset]::Now.ToUnixTimeMilliseconds()
 $items = New-Object System.Collections.ArrayList
 
+Phase 'session verdicts'
 foreach ($s in $sessions) {
     $rk = $(if ($s.repo) { ConvertTo-NormPath $s.repo.path } else { $null })
     $issue = $null
@@ -163,28 +197,32 @@ foreach ($s in $sessions) {
     })
 }
 
+Phase 'worktree verdicts'
 foreach ($w in $worktrees) {
     $rk = ConvertTo-NormPath $w.repo.path
     $claims = $claimsByRepo[$rk]
     $issue = $null
     if ($w.issueNumber -and $issuesByRepo.ContainsKey($rk) -and $issuesByRepo[$rk].ContainsKey($w.issueNumber)) { $issue = $issuesByRepo[$rk][$w.issueNumber] }
     $live = @(Get-SessionsIn $w.wt.path $sessions)
+    $lock = Get-WorktreeLock $w.wt $table
     $e = [pscustomobject]@{
-        locked = $w.wt.locked; prunable = $w.wt.prunable; git = $w.git; issueNumber = $w.issueNumber; issue = $issue
+        locked = $w.wt.locked; lock = $lock; prunable = $w.wt.prunable; git = $w.git; issueNumber = $w.issueNumber; issue = $issue
         claimsKnown = ($null -ne $claims); claim = $(if ($claims -and $w.issueNumber -and $claims.ContainsKey($w.issueNumber)) { $claims[$w.issueNumber] } else { $null })
         liveSessions = $live; defaultRef = $w.repo.defaultRef; usedBy = @(Get-ProcessesUsing $table $w.wt.path)
     }
     $vr = Get-WorktreeVerdict $e
     $gone = ($w.wt.prunable -or -not $w.git.exists)
+    $lockNote = $(if ($lock.stale) { 'git worktree unlock clears the dead lock first; git refuses a locked worktree. ' } else { '' })
     $action = $(if ($gone) {
-        [ordered]@{ type = 'worktree-prune'; manual = $false; command = @('git', '-C', $w.repo.path, 'worktree', 'prune'); note = 'Drops the record of a worktree whose folder is gone.' }
+        [ordered]@{ type = 'worktree-prune'; manual = $false; command = @('git', '-C', $w.repo.path, 'worktree', 'prune'); note = "$($lockNote)Drops the record of a worktree whose folder is gone." }
     } else {
-        [ordered]@{ type = 'worktree-remove'; manual = $false; command = @('git', '-C', $w.repo.path, 'worktree', 'remove', $w.wt.path); note = 'git refuses if anything is uncommitted; the branch is kept.' }
+        [ordered]@{ type = 'worktree-remove'; manual = $false; command = @('git', '-C', $w.repo.path, 'worktree', 'remove', $w.wt.path); note = "$($lockNote)git refuses if anything is uncommitted; the branch is kept." }
     })
     # A worktree that stays has its target/ decided on its own (#254). A safe one needs no such
     # item: its target/ goes with it. Bytes are counted once, on whichever item owns them, so
     # the worktree's size leaves out a target/ that has an item, and every total still adds up.
-    $target = $(if ($vr[0] -ne 'safe' -and -not $gone) { Get-WorktreeTargetFacts $w.wt.path } else { $null })
+    $targetsOnly = $targetsFor.ContainsKey((ConvertTo-NormPath $w.wt.path))
+    $target = $(if (($vr[0] -ne 'safe' -or $targetsOnly) -and -not $gone) { Get-WorktreeTargetFacts $w.wt.path } else { $null })
     $targetBytes = $(if ($target -and -not $target.isLink) { SizeOf $target.path } else { $null })
     $ownBytes = SizeOf $w.wt.path
     if ($null -ne $ownBytes -and $null -ne $targetBytes) { $ownBytes = [math]::Max([int64]0, [int64]$ownBytes - [int64]$targetBytes) }
@@ -193,7 +231,7 @@ foreach ($w in $worktrees) {
         label = (Split-Path -Leaf $w.wt.path); path = $w.wt.path; repo = "$($w.repo.owner)/$($w.repo.name)"
         issue = $issue; sizeBytes = $ownBytes; ramBytes = $null
         evidence = [ordered]@{
-            repoPath = $w.repo.path; branch = $w.wt.branch; head = $w.wt.head; detached = $w.wt.detached; locked = $w.wt.locked; prunable = $w.wt.prunable
+            repoPath = $w.repo.path; branch = $w.wt.branch; head = $w.wt.head; detached = $w.wt.detached; locked = $w.wt.locked; lockReason = $lock.reason; lockPid = $lock.pid; lockPidAlive = $lock.pidAlive; prunable = $w.wt.prunable
             exists = $w.git.exists; issueNumber = $w.issueNumber; defaultRef = $w.repo.defaultRef
             dirtyCount = $w.git.dirtyCount; dirtySample = $w.git.dirtySample
             aheadCount = $w.git.aheadCount; unmergedCount = $w.git.unmergedCount; onDefault = $w.git.onDefault
@@ -204,6 +242,7 @@ foreach ($w in $worktrees) {
         action = $action
     })
     if ($target) {
+        $e | Add-Member -NotePropertyName worktreeSafe -NotePropertyValue ($vr[0] -eq 'safe')
         $tv = Get-WorktreeTargetVerdict $e $target
         [void]$items.Add([ordered]@{
             id = "worktree-target:$(ConvertTo-NormPath $target.path)"; kind = 'worktree-target'; verdict = $tv[0]; reason = $tv[1]
@@ -224,6 +263,7 @@ foreach ($w in $worktrees) {
     }
 }
 
+Phase 'cargo caches and repo targets'
 foreach ($c in $caches) {
     $last = Get-LastWrite $c
     $e = [pscustomobject]@{ usedBy = @(Get-ProcessesUsing $table $c); hoursSinceWrite = ($now - $last).TotalHours }
@@ -261,6 +301,7 @@ foreach ($rt in $repoTargets) {
 # `claude purge <path>` resolves a path to the project that contains it, so a deleted
 # worktree's path purges its *main repo's* data. Only a plan that names the missing
 # path itself is ever offered, and only for review.
+Phase 'claude purge dry runs' ("claude purge --dry-run on {0} missing paths" -f $missing.Count)
 foreach ($k in $missing.Keys) {
     $p = $missing[$k]
     $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
@@ -280,6 +321,7 @@ foreach ($k in $missing.Keys) {
 
 # ---------------------------------------------------------------- totals and output
 
+Phase 'totals'
 function SumOf($sel, [string]$field) { [int64](($sel | ForEach-Object { $_[$field] } | Where-Object { $_ } | Measure-Object -Sum).Sum) }
 $byVerdict = [ordered]@{}
 foreach ($v in 'safe', 'review', 'keep') {
@@ -294,13 +336,17 @@ foreach ($k in 'session', 'worktree', 'worktree-target', 'cargo-cache', 'repo-ta
 }
 $autoSafe = @($items | Where-Object { $_.verdict -eq 'safe' -and -not $_.action.manual })
 
+$planHash = Get-PlanHash $items
+Phase $null
+
 $planObj = [ordered]@{
     schema = 'signal.sweep.plan/1'
     generatedAt = (Get-Date).ToString('o')
     host = $env:COMPUTERNAME
     root = $Root
     durationMs = $clock.ElapsedMilliseconds
-    planHash = (Get-PlanHash $items)
+    phases = @($phases)
+    planHash = $planHash
     disk = $disk
     totals = [ordered]@{
         byVerdict = $byVerdict
@@ -339,5 +385,7 @@ foreach ($k in 'worktree', 'worktree-target', 'cargo-cache', 'session', 'repo-ta
         Write-Host ("    {0,-7}{1,-46}{2,10}  {3}" -f $i.verdict, $label, $amount, $i.reason) -ForegroundColor $color
     }
 }
+Write-Host ''
+Write-Host ("  took: " + (@($phases | ForEach-Object { '{0} {1:N1} s' -f $_.name, ($_.ms / 1000) }) -join ', ')) -ForegroundColor DarkGray
 foreach ($w in $warnings) { Write-Host "  ! $w" -ForegroundColor Red }
 if ($Out) { Write-Host ''; Write-Host "  plan: $Out  ($($planObj.planHash.Substring(0, 19))...)" }

@@ -1,0 +1,50 @@
+/* #277: the worktrees' drive. Amber below 20 GB, the alarm's rose below 5: a full disk stops
+   every build at once, so this one is worth lighting. */
+
+.disk-notice {
+  --tone: var(--attention);
+  --tone-edge: var(--attention-edge);
+  display: inline-flex;
+  align-items: center;
+  gap: 0 8px;
+  margin: 0;
+  padding: 4px 10px;
+  font-size: var(--fs-small);
+  color: var(--tone);
+  border: 1px solid var(--tone-edge);
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--tone) 7%, transparent);
+}
+
+.disk-notice[data-tone='alarm'] {
+  --tone: var(--alarm);
+  --tone-edge: color-mix(in srgb, var(--alarm) 55%, transparent);
+}
+
+.disk-notice-part::before {
+  content: '·';
+  margin-right: 8px;
+  color: var(--tone-edge);
+}
+
+/* How full the drive is: a hairline track, filled to what's used. */
+.disk-gauge {
+  position: relative;
+  width: 34px;
+  height: 4px;
+  border: 1px solid var(--tone-edge);
+  border-radius: 1px;
+  overflow: hidden;
+}
+
+.disk-gauge-used {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--tone);
+}
+
+.disk-reclaimed {
+  font-size: var(--fs-small);
+  color: var(--signal);
+  opacity: 0.85;
+}

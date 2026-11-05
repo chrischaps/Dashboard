@@ -28,8 +28,13 @@ export function sweepNote(input: {
   kept: SweepKept[];
   /** The local date the sweep ran, for the title. */
   date: Date;
+  /** What the title starts with: `Sweep`, or `Sweep on close` for signald's own (#277). */
+  heading?: string;
+  /** Lines that say why it ran, under the byline. */
+  why?: string[];
 }): SweepNote {
   const { plan, report, kept, date } = input;
+  const heading = input.heading ?? 'Sweep';
   const day = localDay(date);
   const results = report.results;
   const of = (o: SweepResult['outcome']) => results.filter((r) => r.outcome === o);
@@ -49,7 +54,7 @@ export function sweepNote(input: {
       : `reclaimed ${size(freed)}${ram > 0 ? ` and ${size(ram)} RAM` : ''}`;
   const keptPart =
     workCount > 0 ? `, kept ${workCount} with work in ${workCount === 1 ? 'it' : 'them'}` : '';
-  const title = `Sweep - ${headline}${keptPart} - ${day}`;
+  const title = `${heading} - ${headline}${keptPart} - ${day}`;
 
   const lines: string[] = [];
   const add = (...l: string[]) => lines.push(...l);
@@ -59,11 +64,12 @@ export function sweepNote(input: {
     `plan: ${report.planHash}`,
     '---',
     '',
-    `# Sweep: ${headline}`,
+    `# ${heading}: ${headline}`,
     '',
     `*${day} ${localTime(new Date(report.finishedAt))} · ${plan.host} · inventory ${localTime(new Date(plan.generatedAt))}, ` +
       `swept in ${seconds(report.durationMs)} · plan \`${report.planHash.slice(0, 19)}…\`*`,
     '',
+    ...(input.why?.length ? [...input.why, ''] : []),
     '## What it freed',
     '',
     `- **${size(freed)}** on ${report.disk.after.drive}, measured: ${size(report.disk.before.freeBytes)} free before, ` +

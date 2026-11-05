@@ -10,6 +10,7 @@ import {
   type GitState,
   type GithubQuota,
   type CiRun,
+  type DiskState,
   type Issue,
   type SubIssueLink,
   type Note,
@@ -62,6 +63,8 @@ export class Store {
   private sources: Sources = {};
   /** GitHub's hourly budget (#181). In memory too: it's an hour's reading, not history. */
   private quota: GithubQuota | null = null;
+  /** The worktrees' drive (#277). In memory: the next read is a minute away. */
+  private disk: DiskState | null = null;
 
   static open(options: StoreOptions): Store {
     if (options.path !== ':memory:') mkdirSync(dirname(options.path), { recursive: true });
@@ -193,6 +196,7 @@ export class Store {
       },
       build: this.build,
       github: this.quota,
+      disk: this.disk,
       sources: this.sources,
       stream: this.stmt(
         'SELECT id, at, kind, project_id, ref, summary FROM event ORDER BY id DESC LIMIT ?',
@@ -538,6 +542,10 @@ export class Store {
       // GitHub quota (#181): logged for the Stream, kept only in memory.
       case 'github.quota':
         this.quota = e.quota;
+        return;
+      // The worktrees' drive (#277): logged for the Stream, kept only in memory.
+      case 'disk.checked':
+        this.disk = e.disk;
         return;
       // Source health (#31): logged for the Stream, kept only in memory.
       case 'source.health':

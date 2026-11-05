@@ -18,6 +18,7 @@ export const emptySnapshot = (): Snapshot => ({
   usage: emptyUsage(),
   build: null,
   github: null,
+  disk: null,
   sources: {},
   stream: [],
 });
@@ -108,6 +109,9 @@ function applyEvent(s: Snapshot, e: SignalEvent): Snapshot {
     // GitHub quota (#181)
     case 'github.quota':
       return { ...s, github: e.quota };
+    // The worktrees' drive (#277)
+    case 'disk.checked':
+      return { ...s, disk: e.disk };
     // Source health (#31)
     case 'source.health':
       return { ...s, sources: { ...s.sources, [e.health.source]: e.health } };

@@ -24,11 +24,11 @@ Sweep finds stale work and what it costs, shows it with evidence, and cleans up 
 
 It runs on Windows (it uses `robocopy`, `Get-CimInstance` and Windows PowerShell 5.1). The scripts are in this skill's folder, next to this file:
 
-| Script                  | Does                                                                                                                                             |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `scripts/inventory.ps1` | Builds the `SweepPlan` (see `result.schema.json`) and prints a summary. Read-only: no `git fetch`, no writes except the `-Out` file. About 20 s. |
-| `scripts/execute.ps1`   | Takes a plan and runs only its `safe`, non-manual items, after re-checking each. Writes a `SweepReport`.                                         |
-| `scripts/lib.ps1`       | The probes and verdict rules both share.                                                                                                         |
+| Script                  | Does                                                                                                                                                                               |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `scripts/inventory.ps1` | Builds the `SweepPlan` (see `result.schema.json`) and prints a summary. Read-only: no `git fetch`, no writes except the `-Out` file. About 3 minutes at 150 worktrees (see below). |
+| `scripts/execute.ps1`   | Takes a plan and runs only its `safe`, non-manual items, after re-checking each. Writes a `SweepReport`.                                                                           |
+| `scripts/lib.ps1`       | The probes and verdict rules both share.                                                                                                                                           |
 
 Run them with the **Bash tool**, as `powershell -NoProfile -ExecutionPolicy Bypass -File "<this folder>\scripts\<script>.ps1" ...`, with the full path. The skill's `allowed-tools` grants exactly that command for `inventory.ps1`, so the inventory runs without a prompt, even under `claude -p`. Anything else, `execute.ps1` included, still asks.
 
@@ -43,20 +43,34 @@ Run them with the **Bash tool**, as `powershell -NoProfile -ExecutionPolicy Bypa
 
 Folders are sized with parallel `robocopy <dir> NULL /L /S /BYTES /NFL /NDL /NJH` in a runspace pool. `du` takes more than 20 minutes on these folders, and robocopy takes seconds.
 
+**How long it takes** depends on how much is on the machine, and the plan's `phases` says where each run's time went (#257). Measured on 149 worktrees and 75 deleted project paths with nothing else running, a run took 184 s: about 0.5 s per worktree for its git state and about 0.9 s per deleted path for `claude purge --dry-run`, which together are three quarters of it. A busy machine takes longer: the same inventory took 325 s beside another job. The issue states were 5 s of the 185.
+
+**Reading issue states.** One GraphQL call per repo. A failed read tries twice more, 1 s and then 3 s later, asking only for the numbers still unread. A read that then still fails puts the reason `gh` or GitHub gave in the plan's `warnings`. A number that doesn't exist is an answer, not a failure: it isn't retried, it gets a warning of its own, and it costs the rest of the repo's answer nothing. Whatever names an unread number stays out of `safe`. `scripts/issue-states.test.ps1` proves all of this with a stand-in `gh`.
+
 ## The verdicts
 
 `lib.ps1` holds the rules. Anything that holds work or might be in use is decided before the issue state is looked at:
 
-| Kind               | `keep`                                                                                                        | `review`                                                                            | `safe`                                                                                                                                  |
-| ------------------ | ------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| worktree           | locked; a process or Claude session is in it; live claim; issue open; not tied to an issue                    | uncommitted files; unmerged commits; issue state, git state or claims can't be read | issue closed, clean, 0 unmerged, no claim, no session, no process; or its folder is already gone (prune)                                |
-| worktree `target/` | a link; tracked files in it; not git-ignored; a process or Claude session in the worktree; locked; live claim | written in the last 24 h; issue open; issue state or claims can't be read           | git-ignored build output, otherwise: its worktree holds uncommitted files or unmerged commits, is on a closed issue, or is tied to none |
-| cargo cache        | a process names it                                                                                            | written in the last 24 h                                                            | otherwise (it's rebuildable)                                                                                                            |
-| session            | busy; status or kind unknown; no `#N`; issue open                                                             | uncommitted files in its own worktree; issue state unknown                          | idle and its issue is closed                                                                                                            |
-| repo `target/`     | always (information only)                                                                                     |                                                                                     |                                                                                                                                         |
-| Claude data        | `purge` would resolve to another project                                                                      | path is gone                                                                        | never                                                                                                                                   |
+| Kind               | `keep`                                                                                                               | `review`                                                                                                       | `safe`                                                                                                                                  |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| worktree           | locked, unless by a dead session; a process or Claude session is in it; live claim; issue open; not tied to an issue | uncommitted files; unmerged commits; issue state, git state or claims can't be read                            | issue closed, clean, 0 unmerged, no claim, no session, no process; or its folder is already gone (prune)                                |
+| worktree `target/` | a link; tracked files in it; not git-ignored; a process or Claude session in the worktree; locked; live claim        | written in the last 24 h (unless its worktree is itself safe); issue open; issue state or claims can't be read | git-ignored build output, otherwise: its worktree holds uncommitted files or unmerged commits, is on a closed issue, or is tied to none |
+| cargo cache        | a process names it                                                                                                   | written in the last 24 h                                                                                       | otherwise (it's rebuildable)                                                                                                            |
+| session            | busy; status or kind unknown; no `#N`; issue open                                                                    | uncommitted files in its own worktree; issue state unknown                                                     | idle and its issue is closed                                                                                                            |
+| repo `target/`     | always (information only)                                                                                            |                                                                                                                |                                                                                                                                         |
+| Claude data        | `purge` would resolve to another project                                                                             | path is gone                                                                                                   | never                                                                                                                                   |
+
+**A lock is passed over only when it is provably stale (#256).** Claude Code locks a session's worktree with the reason `claude session <name> (pid N)`, and the lock outlives the session. When that pid is gone, or now belongs to another program, the other rules decide as if there were no lock, and the evidence holds `lockReason`, `lockPid` and `lockPidAlive`. A live `claude` pid keeps the worktree. So does any other lock, including one with no reason, since someone chose it.
 
 **Desktop sessions are never closed by Sweep.** A safe interactive session gets the `close-in-app` action, and the user closes it in the Claude app. Only background (`claude --bg`) sessions can be stopped, with `claude stop`.
+
+A worktree that is safe has no `target/` item of its own: its `target/` goes with it. The one exception is `inventory.ps1 -TargetsForFile <file>` (one worktree path per line), which lists the `target/` of those worktrees as an item even when the worktree is safe. Its verdict is then `safe` however recently it was built, because the worktree around it is safe to remove whole, and the executor checks that again from live state (#277).
+
+## Cleanup on close (#277)
+
+Signal runs Sweep itself when an issue closes, so nobody has to remember to. Each minute signald (`apps/signald/src/sweep/cleanup.ts`) looks for worktrees whose issue has closed and whose PR is no longer open. For those it runs this inventory and takes only the items the plan calls `safe` for those worktrees: the worktree whole, or else its `target/`. Then it hands them by id to `execute.ps1`, which checks each one against live state again. No rule there decides what is safe; the ones above do. Whatever stays is named in the Stream with the plan's reason, and looked at again after 30 minutes, when the retirer may have stopped the session that held it. A cleanup that removed anything leaves a "Sweep on close" note in the Vault.
+
+Each project picks how far it goes with `cleanOnClose` in `signal.config.json`: `worktrees` (the default), `targets` (only the `target/`, passed to the inventory with `-TargetsForFile`), or `off`. signald runs the copy of this skill in `~/.claude/skills/sweep`, so sync that copy after changing these scripts.
 
 ## Flow
 
@@ -87,7 +101,7 @@ Read the plan JSON and tell the user, in this order:
 3. **Every `review` item**, with its evidence: the uncommitted files (`evidence.dirtySample`), or the unmerged commits (run `git -C <path> log --oneline <defaultRef>..HEAD` to show them). These hold work, so the user decides what happens to them.
 4. `keep` items grouped by reason, in a line each (for example "3 with live claims: TheCapitol-302, -410, -520").
 5. The desktop sessions to close in the Claude app, by name.
-6. Any `warnings`.
+6. Any `warnings`, in the words the plan gives them: they say why a read failed, and which worktrees that held back.
 
 ### 3. Offer
 
@@ -110,11 +124,11 @@ The executor:
 1. Checks the hash. Then it refuses anything not marked `safe` in the plan, and lists manual items (desktop sessions) without touching them.
 2. Re-checks every item against live state: it fetches the default branch, re-lists claims, worktrees and sessions, re-reads git status and issue state, and requires the same HEAD. Anything whose evidence changed is skipped, with the reason.
 3. Deletes cargo caches, and the git-ignored `target/` of each worktree being removed, in parallel. Then the `target/` of each worktree that stays, also in parallel: sessions, processes, claims and the lock are read once more as each delete starts, and only that folder goes. The item's path must be the `target/` directly inside a linked worktree git lists for that repo, so a plan can't aim this anywhere else.
-4. Re-checks each worktree once more, unlinks the git-ignored folder links inside it (pnpm's junctions in `node_modules`: the link only, never what it points at), then runs `git -c core.longpaths=true worktree remove <path>` (never `--force`) and `git worktree prune`. Branches are kept. Git for Windows follows a junction as if it were a folder, deleting its target and stopping at the first one left dangling with "Directory not empty" (#206), so a worktree holding a link git doesn't ignore fails with that link named, and git never runs on it. A removal that still fails names what is left in the folder.
+4. Re-checks each worktree once more. If it is locked, the lock must be the one the plan showed, its pid still not a `claude` process, or the worktree is skipped; then it runs `git worktree unlock`. It then unlinks the git-ignored folder links inside it (pnpm's junctions in `node_modules`: the link only, never what it points at), then runs `git -c core.longpaths=true worktree remove <path>` (never `--force`) and `git worktree prune`. Branches are kept. Git for Windows follows a junction as if it were a folder, deleting its target and stopping at the first one left dangling with "Directory not empty" (#206), so a worktree holding a link git doesn't ignore fails with that link named, and git never runs on it. A removal that still fails names what is left in the folder.
 5. Runs `claude stop <id>` for safe background sessions, with the short id `claude agents --json` gives (the uuid's first 8 characters; the full uuid finds no job, #170). A session that ended on its own before its stop is skipped, not failed.
 6. Writes a `SweepReport`: free space before and after, and every item's outcome.
 
-Signal's panel does this step itself (#29): **Sweep** posts the run and the plan's hash to signald, which takes the plan from the finished run (never from the browser), recomputes its hash, refuses any item that isn't safe and Sweep's to run, and runs this script with `-IdsFile`. Then it writes the report to the Vault as a note, which shows in the Stream. `skills/sweep/scripts/execute.test.ps1` proves, against a throwaway repo, that a dirty worktree, an unmerged commit, a live claim and a busy session are never removed, even by a plan forged to call them safe, and that a worktree with a pnpm `node_modules` is removed without following a junction out of it.
+Signal's panel does this step itself (#29): **Sweep** posts the run and the plan's hash to signald, which takes the plan from the finished run (never from the browser), recomputes its hash, refuses any item that isn't safe and Sweep's to run, and runs this script with `-IdsFile`. Then it writes the report to the Vault as a note, which shows in the Stream. `skills/sweep/scripts/execute.test.ps1` proves, against a throwaway repo, that a dirty worktree, an unmerged commit, a live claim and a busy session are never removed, even by a plan forged to call them safe, and that a worktree with a pnpm `node_modules` is removed without following a junction out of it, and that of all locks only a dead session's is ever cleared.
 
 ### 5. Report
 
@@ -123,6 +137,7 @@ Report the GB freed (`freedBytes`, measured on the drive) against what the plan 
 ## Never
 
 - Never `rm -rf`, `Remove-Item` or `rd` a worktree. Only `git worktree remove` without `--force`, and `git worktree prune`.
+- Never `git worktree unlock` anything but an approved item whose lock names a pid the re-check just found dead.
 - Never mark a worktree `safe` when it has uncommitted or unmerged work, a live claim, or a session or process in it. Never edit a plan to change a verdict.
 - Never delete a worktree's `target/` by hand or outside the plan. A `safe` `worktree-target` item is the one way, and it leaves the worktree's HEAD, branch and status as they were.
 - Never run `claude purge --all`, and never purge a path inside a repo: `claude purge <worktree path>` resolves to the **main repo's** project and would delete its transcripts.

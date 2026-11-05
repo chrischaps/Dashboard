@@ -1,0 +1,119 @@
+// --- Cleanup on close (#277) -----------------------------------------------------------------
+//
+// Signal starts each issue's session in a worktree of its own, and each one keeps its build
+// output: Flint's run from 2 to 26 GB apiece. On 2026-11-05 ten worktrees of closed issues held
+// 145 GB between them and the drive reached 0 MB free mid-build. So when an issue closes,
+// signald runs Sweep on that issue's worktree itself: Sweep's inventory, Sweep's verdicts, and
+// Sweep's executor, which checks each item against live state again before it removes anything.
+// Nobody has to remember to run Sweep.
+
+import { isSweepExecuted, type SweepExecuted, type SweepVerdict } from './sweep.ts';
+import type { Run } from './actions.ts';
+
+/**
+ * What a project lets signald clean when one of its issues closes (`cleanOnClose` in the
+ * config). `worktrees`, the default: the whole worktree when Sweep calls it safe, otherwise
+ * just its `target/` when that is safe. `targets`: only ever the `target/`, so the worktree
+ * stays. `off`: nothing; Sweep is still there to run by hand.
+ */
+export type CleanOnClose = 'worktrees' | 'targets' | 'off';
+export const CLEAN_ON_CLOSE: readonly CleanOnClose[] = ['worktrees', 'targets', 'off'];
+export const DEFAULT_CLEAN_ON_CLOSE: CleanOnClose = 'worktrees';
+
+/** One closed issue's worktree, and what the cleanup made of it. */
+export interface CleanupPick {
+  path: string;
+  label: string;
+  projectId: string;
+  issueN: number;
+  mode: Exclude<CleanOnClose, 'off'>;
+  /** What went to the executor: the whole worktree, its build output, or nothing. */
+  took: 'worktree' | 'target' | null;
+  /** Sweep's verdict on what it took, or on what held it back. */
+  verdict: SweepVerdict | null;
+  /** Sweep's reason, as the plan gave it: why it's safe, or why it stays. */
+  reason: string;
+  sizeBytes: number | null;
+}
+
+/** An automatic cleanup's `run.result`: the picks, and the executor's report when one ran. */
+export interface CleanupResult {
+  cleanup: { trigger: 'issue-closed'; picks: CleanupPick[] };
+  /** Null when Sweep held every worktree back, so nothing ran. */
+  executed: SweepExecuted | null;
+}
+
+export function isCleanupResult(result: unknown): result is CleanupResult {
+  const r = result as CleanupResult | null;
+  return (
+    typeof r === 'object' &&
+    r !== null &&
+    Array.isArray(r.cleanup?.picks) &&
+    (r.executed === null || isSweepExecuted(r.executed))
+  );
+}
+
+/** What the cleanup freed, measured on the drive. Zero for one that ran nothing. */
+export const cleanupFreed = (r: CleanupResult): number =>
+  Math.max(0, r.executed?.report.freedBytes ?? 0);
+
+/** The cleanups that ended since a moment, and what they freed between them. */
+export function reclaimedSince(
+  runs: Iterable<Run>,
+  since: Date,
+): { bytes: number; worktrees: number; runs: number } {
+  let bytes = 0;
+  let worktrees = 0;
+  let count = 0;
+  for (const run of runs) {
+    if (run.status !== 'done' || !run.endedAt || !isCleanupResult(run.result)) continue;
+    if (new Date(run.endedAt) < since) continue;
+    const done = run.result.executed?.report.results.filter((x) => x.outcome === 'done') ?? [];
+    if (done.length === 0) continue;
+    count += 1;
+    bytes += cleanupFreed(run.result);
+    worktrees += done.length;
+  }
+  return { bytes, worktrees, runs: count };
+}
+
+/** The Stream's line for a cleanup run: what it took and what it kept. */
+export function cleanupLine(result: unknown): string | null {
+  if (!isCleanupResult(result)) return null;
+  const results = result.executed?.report.results ?? [];
+  const done = results.filter((x) => x.outcome === 'done');
+  const late = results.filter((x) => x.outcome !== 'done');
+  const kept = result.cleanup.picks.filter((p) => !p.took);
+  const parts: string[] = [];
+  if (result.executed)
+    parts.push(
+      `reclaimed ${gb(cleanupFreed(result))} from ${done.map((x) => x.label).join(', ') || 'nothing'}`,
+    );
+  for (const x of late) parts.push(`${x.outcome} ${x.label}: ${x.reason}`);
+  for (const p of kept) parts.push(`kept ${p.label}: ${p.reason}`);
+  return `cleanup on close · ${parts.join(' · ')}`;
+}
+
+/** Free space below this on the drive the worktrees are on is a warning on the Field (#277). */
+export const LOW_DISK_BYTES = 20 * 1024 ** 3;
+
+/** The drive the worktrees live on, as the disk collector last read it. */
+export interface DiskState {
+  /** `C:`, or the mount point elsewhere. */
+  drive: string;
+  /** The folder it was read for: the first root Signal scans. */
+  root: string;
+  freeBytes: number;
+  totalBytes: number;
+  checkedAt: string;
+  /** Below this is low (`LOW_DISK_BYTES` unless the config says otherwise). */
+  lowBytes: number;
+}
+
+export const diskLow = (d: DiskState | null): boolean => !!d && d.freeBytes < d.lowBytes;
+
+/** `14.2 GB`, `512 MB`. */
+export function gb(bytes: number): string {
+  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+  return `${Math.round(bytes / 1024 ** 2)} MB`;
+}

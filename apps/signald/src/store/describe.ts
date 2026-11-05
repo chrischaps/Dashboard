@@ -1,4 +1,12 @@
-import { SOURCE_LABEL, skippedLine, type PullRequest, type SignalEvent } from '@signal/shared';
+import {
+  SOURCE_LABEL,
+  cleanupLine,
+  diskLow,
+  gb,
+  skippedLine,
+  type PullRequest,
+  type SignalEvent,
+} from '@signal/shared';
 
 export interface Description {
   projectId: string | null;
@@ -102,11 +110,22 @@ export function describe(e: SignalEvent): Description {
       const r = e.run;
       const what = r.skillId ?? (r.issueN !== null ? `#${r.issueN}` : r.kind);
       // #235: a merge past checks names them; the status stays last, as the Stream reads it there.
-      const skipped = skippedLine(r.result);
+      // #277: a cleanup on close says what it reclaimed and what it kept, and why.
+      const skipped = skippedLine(r.result) ?? cleanupLine(r.result);
       return {
         projectId: r.projectId,
         ref: r.id,
         summary: `${r.kind} ${what}${skipped ? ` · ${skipped}` : ''} · ${r.status}`,
+      };
+    }
+    // The worktrees' drive (#277)
+    case 'disk.checked': {
+      const d = e.disk;
+      const low = diskLow(d) ? ` · under ${gb(d.lowBytes)}, builds may start failing` : '';
+      return {
+        projectId: null,
+        ref: 'disk',
+        summary: `disk: ${gb(d.freeBytes)} free of ${gb(d.totalBytes)} on ${d.drive}${low}`,
       };
     }
     // Claude usage (#88)

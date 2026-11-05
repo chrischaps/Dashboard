@@ -3,12 +3,17 @@ import { basename, join } from 'node:path';
 import { claudeCli } from './actions/claude.js';
 import { retirer } from './actions/retire.js';
 import { endOrphanedSkillRuns, runsOf } from './actions/runs.js';
-import { createApp } from './app.js';
+import { DEFAULT_CLEAN_ON_CLOSE } from '@signal/shared';
+import { configuredVault, createApp } from './app.js';
+import { diskCollector } from './collectors/diskspace.js';
+import { run } from './run.js';
+import { cleanupOnClose } from './sweep/cleanup.js';
 import { buildCollector } from './collectors/build.js';
 import { claimsCollector } from './collectors/claims.js';
 import { fakeCollector, fakeIssueDetails } from './collectors/fake.js';
 import { gitCollector } from './collectors/git.js';
 import { githubCollector } from './collectors/github.js';
+import { githubNudger, watchSettling } from './collectors/github/nudge.js';
 import { registryCollector } from './collectors/registry.js';
 import { sessionsCollector } from './collectors/sessions.js';
 import { skillsCollector } from './collectors/skills.js';
@@ -67,6 +72,9 @@ const registry = registryCollector({
 });
 // #228: Approve & merge asks it to read the merged PR's repo at once.
 const github = githubCollector({ reserve: registryConfig.githubReserve });
+// #269: and this machine's own changes (a push, a session settling) ask for a read too, spaced
+// out per repo, so an agent's PR reaches Review in seconds instead of at the next poll.
+const nudges = githubNudger(github);
 // #250: one Devices and one Alerts, shared with the routes, so main.ts can start the watching.
 const devices = new Devices(join(config.home, 'devices.json'));
 const alerts = new Alerts({
@@ -98,7 +106,7 @@ const collectors: Collector[] = config.fake
   : [
       buildCollector(),
       registry,
-      gitCollector(),
+      gitCollector({ onRemoteMoved: (id) => nudges.nudge(id, 'push') }),
       claimsCollector(),
       sessionsCollector(),
       github,
@@ -116,6 +124,16 @@ const collectors: Collector[] = config.fake
         claude: claudeCli(),
         runs: runsOf(store),
       }),
+      // #277: Sweep on a closed issue's worktree, unless its project turns it off.
+      cleanupOnClose({
+        mode: (projectId) => projectSettings(projectId).cleanOnClose ?? DEFAULT_CLEAN_ON_CLOSE,
+        powershell: (args) => run('powershell.exe', args, { input: '' }),
+        runs: runsOf(store),
+        dir: join(config.home, 'sweep'),
+        vaultDir: () => configuredVault(config),
+      }),
+      // #277: the free space where the worktrees are, for the Field's low-disk warning.
+      diskCollector({ root: registryConfig.roots[0] ?? '~/dev' }),
     ];
 /** A project's settings, keyed in the config by its id or folder as `scan` does. */
 function projectSettings(projectId: string) {
@@ -128,6 +146,13 @@ function retireAfter(projectId: string): number | null {
 
 const stopCollectors = await startCollectors(store, collectors);
 collectorsReady();
+const stopSettling = config.fake
+  ? () => {}
+  : watchSettling(
+      store.snapshot().sessions,
+      (l) => store.subscribe(l),
+      (id) => nudges.nudge(id, 'a session settled'),
+    );
 // #250: a phone only hears from a machine that can be reached, and only after a first full look.
 const stopAlerts =
   registryConfig.remoteHosts.length > 0 ? alerts.start((l) => store.subscribe(l)) : () => {};
@@ -165,6 +190,8 @@ const shutdown = async () => {
   if (stopping) return;
   stopping = true;
   stopAlerts();
+  stopSettling();
+  nudges.stop();
   await stopCollectors();
   server.close();
   remoteServer?.close();
