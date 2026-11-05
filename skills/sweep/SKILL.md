@@ -37,7 +37,7 @@ Run them with the **Bash tool**, as `powershell -NoProfile -ExecutionPolicy Bypa
 - **Sessions**: `claude agents --json`, the RAM of each pid and its children, and the state of the issue `#N` in the session's name (looked up in the repo that holds its cwd).
 - **Worktrees**: `git worktree list --porcelain` for every repo directly under `~/dev`, including worktrees that live elsewhere, such as scratchpads. For each one it checks the issue state (from an `issue-N` branch, Signal's `signal-N-<tag>` folder, or a `-N` folder suffix, though never a random tag such as the 6 hex characters the Claude app ends a name with), `git status --porcelain`, commits not in origin's default branch (`git cherry`, plus merge commits), live `claim/issue-N` branches on origin (`git ls-remote`), Claude sessions in it, and processes whose command line names it.
 - **Cargo caches**: `~/dev/target-*`, with the last write time and any process using them.
-- **Main-repo `target/` dirs**: information only.
+- **Main-repo `target/` dirs**: information only. Includes a git-ignored `target/` beside any `Cargo.toml` git tracks deeper in the repo, such as a game repo's `engine/target`. Its reason names the folder to run `cargo clean` in (#255).
 - **Claude data for deleted paths**: `claude purge <path> --dry-run` for project paths that no longer exist. These are for review only.
 
 Folders are sized with parallel `robocopy <dir> NULL /L /S /BYTES /NFL /NDL /NJH` in a runspace pool. `du` takes more than 20 minutes on these folders, and robocopy takes seconds.
