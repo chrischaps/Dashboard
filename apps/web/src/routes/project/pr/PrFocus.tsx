@@ -2,11 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } fr
 import { Link, useLocation } from 'react-router';
 import {
   checkRank,
-  findPresentations,
   pullKey,
+  pullPresentations,
   pullSession,
   reviewStanding,
   type PullCheck,
+  type Presentation,
   type PullComment,
   type PullDetail,
   type PullRequest,
@@ -17,6 +18,7 @@ import { Button } from '../../../ui/primitives';
 import { offBase, offBaseText } from '../../field/epicRuns';
 import { age, webUrl } from '../../field/model';
 import { Markdown } from '../focus/Markdown';
+import { useIssueDetail } from '../focus/useIssueDetail';
 import { ISSUE_PARAM, projectPath } from '../route';
 import { PrActions } from './PrActions';
 import { RequestChanges } from './RequestChanges';
@@ -259,7 +261,12 @@ export function PrFocus({
             }}
             onActed={() => setReload((r) => r + 1)}
           />
-          <PresentationCard detail={detail} known={known ?? null} loading={!detail} />
+          <PresentationCard
+            projectId={projectId}
+            detail={detail}
+            known={known ?? null}
+            loading={!detail}
+          />
           <Checks detail={detail} known={known ?? null} />
           <section className="prfocus-section" aria-labelledby="prfocus-diff">
             <h3 id="prfocus-diff" className="prfocus-h">
@@ -601,46 +608,99 @@ function Why({
 
 /**
  * 02 · the presentation. claude.ai won't be framed (`frame-ancestors 'self'`), so it's a card
- * that opens it in its own tab, signed in. Its absence is said plainly: every task ends with
- * one, so a PR without it isn't finished.
+ * that opens it in its own tab, signed in. It's looked for in the PR's body, then its comments
+ * (#270: agents often post the page once the PR is open), then, when the PR links none, on the
+ * issue it closes. Its absence is said plainly: every task ends with one, so a PR without it
+ * isn't finished.
  */
-function PresentationCard({
+export function PresentationCard({
+  projectId,
   detail,
   known,
   loading,
 }: {
+  projectId: string;
   detail: PullDetail | null;
   known: PullRequest | null;
   loading: boolean;
 }) {
-  const found = detail ? findPresentations(detail.body, undefined, detail.title) : [];
-  const url = found[0]?.url ?? known?.presentation ?? null;
-  const label = found[0]?.label ?? 'The presentation';
+  const found = useMemo(() => (detail ? presentationsOf(detail) : []), [detail]);
+  const fallback = known?.presentation ?? null;
+  const issue = known?.issueN ?? detail?.closes[0] ?? null;
   return (
     <section className="prfocus-section" aria-labelledby="prfocus-pres">
       <h3 id="prfocus-pres" className="prfocus-h">
         <span className="prfocus-num">02</span> the presentation
       </h3>
-      {url ? (
-        <a className="prfocus-pres" href={url} target="_blank" rel="noreferrer noopener">
-          <span className="prfocus-pres-label">{label}</span>
-          <span className="prfocus-pres-url">{url.replace(/^https:\/\//, '')}</span>
-          <span className="prfocus-pres-go">open in a new tab ↗</span>
-        </a>
+      {found.length > 0 ? (
+        <PresentationLinks found={found} />
+      ) : fallback ? (
+        <PresentationLinks found={[{ url: fallback, label: 'The presentation', sources: [] }]} />
       ) : loading ? (
         <p className="label ifocus-loading">looking for it…</p>
+      ) : issue !== null ? (
+        <IssuePresentations projectId={projectId} issue={issue} />
       ) : (
-        <p className="prfocus-missing">
-          <span className="label">◆ no presentation linked</span>
-          <span>
-            Every task ends with a page that shows its change. This PR's body links none, so ask the
-            agent for it before merging.
-          </span>
-        </p>
+        <NoPresentation />
       )}
-      {found.length > 1 && (
+    </section>
+  );
+}
+
+/**
+ * A PR's presentations as PR focus reads them: body first, then its comments, oldest first. A
+ * line naming only issues this PR doesn't close is someone else's page, and is skipped.
+ */
+export function presentationsOf(detail: PullDetail): Presentation[] {
+  return pullPresentations(
+    {
+      number: detail.n,
+      title: detail.title,
+      url: detail.url,
+      body: detail.body,
+      createdAt: detail.createdAt,
+      comments: detail.conversation
+        .filter((c) => c.kind === 'comment')
+        .map((c) => ({ body: c.body, createdAt: c.at, url: c.url })),
+    },
+    detail.closes,
+  );
+}
+
+/**
+ * The PR links none, so the issue it closes is asked (#270): its comments, and the other PRs
+ * that closed it. One fetch, only for a PR without a page of its own.
+ */
+function IssuePresentations({ projectId, issue }: { projectId: string; issue: number }) {
+  const loaded = useIssueDetail(projectId, issue);
+  if (loaded.status === 'loading') return <p className="label ifocus-loading">looking for it…</p>;
+  const found = loaded.detail?.presentations ?? [];
+  return found.length > 0 ? (
+    <PresentationLinks found={found} where={`issue #${issue}`} />
+  ) : (
+    <NoPresentation issue={issue} />
+  );
+}
+
+function PresentationLinks({ found, where }: { found: Presentation[]; where?: string }) {
+  const [first, ...more] = found;
+  const from = first!.sources[0];
+  const said = from?.kind === 'comment' && where ? `a comment on ${where}` : from?.name;
+  return (
+    <>
+      <a className="prfocus-pres" href={first!.url} target="_blank" rel="noreferrer noopener">
+        <span className="prfocus-pres-label">{first!.label}</span>
+        <span className="prfocus-pres-url">
+          {first!.url.replace(/^https:\/\//, '')}
+          {from && (from.kind !== 'pr' || where) && (
+            <span className="prfocus-pres-from"> · linked in {said}</span>
+          )}
+        </span>
+        <span className="prfocus-pres-go">open in a new tab ↗</span>
+      </a>
+      {more.length > 0 && (
         <ul className="prfocus-more">
-          {found.slice(1).map((p) => (
+          {more.map((p) => (
             <li key={p.url}>
               <a href={p.url} target="_blank" rel="noreferrer noopener">
                 {p.label} ↗
@@ -649,7 +709,20 @@ function PresentationCard({
           ))}
         </ul>
       )}
-    </section>
+    </>
+  );
+}
+
+function NoPresentation({ issue }: { issue?: number }) {
+  return (
+    <p className="prfocus-missing">
+      <span className="label">◆ no presentation linked</span>
+      <span>
+        Every task ends with a page that shows its change. This PR links none, in its body or its
+        comments{issue !== undefined ? `, nor does issue #${issue}` : ''}, so ask the agent for it
+        before merging.
+      </span>
+    </p>
   );
 }
 

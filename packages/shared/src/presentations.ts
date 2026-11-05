@@ -37,14 +37,15 @@ export interface Presentation {
 const GENERIC = /^(page|presentation|here|link|artifact|overview|this|demo|see it)$/i;
 
 /**
- * The presentation links in `markdown`. When `issue` is given, a link whose line names other
- * issues and not this one is left out: one PR can close four issues and give each its own
+ * The presentation links in `markdown`. When `issue` is given (one, or a PR's list of the issues
+ * it closes; an empty list is no filter), a link whose line names other
+ * issues and none of these is left out: one PR can close four issues and give each its own
  * page in a table row, and #23 shouldn't list #22's. A link whose words say nothing more than
  * "presentation" takes `fallback`, the title of the PR or note it was found in.
  */
 export function findPresentations(
   markdown: string,
-  issue?: number,
+  issue?: number | readonly number[],
   fallback?: string,
 ): FoundPresentation[] {
   const found = new Map<string, FoundPresentation>();
@@ -61,11 +62,12 @@ export function findPresentations(
 }
 
 /** Whether a line is about `issue`: it names it, or names no issue at all. */
-function aboutIssue(line: string, issue: number): boolean {
+function aboutIssue(line: string, issue: number | readonly number[]): boolean {
   const named = [...line.replace(ARTIFACT_URL, '').matchAll(/(?<!&)#(\d+)\b/g)].map((m) =>
     Number(m[1]),
   );
-  return named.length === 0 || named.includes(issue);
+  const mine = typeof issue === 'number' ? [issue] : issue;
+  return named.length === 0 || mine.length === 0 || named.some((n) => mine.includes(n));
 }
 
 /** The words that say what a link shows. */
@@ -118,6 +120,37 @@ function plain(md: string): string {
     .replace(/[*_`|>]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+/**
+ * A PR's presentations (#270): its body's links, then its comments', oldest first. Agents
+ * often post the page as a comment once the PR is open, so reading only the body says "none"
+ * about a page that exists. The body is dated the PR's creation, so it comes first. `issue`
+ * skips a link on a line about other issues, as `findPresentations` does.
+ */
+export function pullPresentations(
+  pr: {
+    number: number;
+    title?: string;
+    url: string | null;
+    body: string | null;
+    createdAt: string | null;
+    comments: { body: string; createdAt: string | null; url: string | null }[];
+  },
+  issue?: number | readonly number[],
+): Presentation[] {
+  const found: { source: PresentationSource; links: FoundPresentation[] }[] = [];
+  const add = (source: PresentationSource, body: string) => {
+    const links = findPresentations(body, issue, pr.title);
+    if (links.length > 0) found.push({ source, links });
+  };
+  add({ kind: 'pr', name: `PR #${pr.number}`, url: pr.url, at: pr.createdAt }, pr.body ?? '');
+  for (const c of pr.comments)
+    add(
+      { kind: 'pr-comment', name: `a comment on PR #${pr.number}`, url: c.url, at: c.createdAt },
+      c.body,
+    );
+  return mergePresentations(found);
 }
 
 /**

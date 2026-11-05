@@ -211,6 +211,24 @@ describe('diffSessions', () => {
     ]);
     store.close();
   });
+
+  it('keeps when a status began through memory moves, and through the store (#271)', () => {
+    const store = seeded();
+    store.publishAll(diffSessions(store.snapshot(), CLI, rss, NOW));
+    const since = (id: string) => store.snapshot().sessions[id]!.statusSince;
+    expect(since('4124beac')).toBe(NOW.toISOString());
+    // An hour on, memory jumps but the status holds: it has been working since NOW.
+    const later = new Date(NOW.getTime() + 3_600_000);
+    const grown = new Map([...rss].map(([pid, b]) => [pid, b * 2]));
+    store.publishAll(diffSessions(store.snapshot(), CLI, grown, later));
+    expect(store.snapshot().sessions['4124beac']!.seenAt).toBe(later.toISOString());
+    expect(since('4124beac')).toBe(NOW.toISOString());
+    // Then it goes idle: idle since then.
+    const idle = CLI.map((r) => (r.sessionId === '4124beac' ? { ...r, status: 'idle' } : r));
+    store.publishAll(diffSessions(store.snapshot(), idle, grown, later));
+    expect(since('4124beac')).toBe(later.toISOString());
+    store.close();
+  });
 });
 
 describe('sessionsCollector', () => {

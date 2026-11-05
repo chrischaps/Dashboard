@@ -119,6 +119,8 @@ export const launchRoutesWith =
           for (const run of ended.splice(0)) launch.pauseBehind(run);
           // A pause waiting for a safe moment (#153) is made before the drain counts the slots.
           launch.settle();
+          // #271: a sub-issue closed while its session sits idle; its run ends, the session stays.
+          if (ready) launch.finishClosed();
           if (ready && epicsDue) {
             epicsDue = false;
             launch.release(closed.splice(0));

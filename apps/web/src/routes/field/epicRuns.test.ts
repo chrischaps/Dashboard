@@ -17,6 +17,7 @@ import {
   epicProgress,
   failedText,
   heldText,
+  holdingText,
   liveEpicRun,
   liveEpicText,
   offBase,
@@ -503,19 +504,19 @@ it('reads every blocked run when no project is named', () => {
 
 describe('what Cancel epic run takes back (#182)', () => {
   it('counts the blocked and queued runs, and names the sessions that carry on', () => {
-    expect(liveEpicRun(chain(), P, EPIC)).toEqual({ waiting: 3, carryOn: [A] });
+    expect(liveEpicRun(chain(), P, EPIC)).toMatchObject({ waiting: 3, carryOn: [A] });
     const s = chain();
     s.runs.b = {
       ...s.runs.b!,
       status: 'queued',
       result: { epic: EPIC, queued: { at: 1, name: 'b' } },
     };
-    expect(liveEpicRun(s, P, EPIC)).toEqual({ waiting: 3, carryOn: [A] });
+    expect(liveEpicRun(s, P, EPIC)).toMatchObject({ waiting: 3, carryOn: [A] });
   });
 
   it('finds the paused branch behind a failure, with nothing to carry on', () => {
-    expect(liveEpicRun(failed(), P, EPIC)).toEqual({ waiting: 3, carryOn: [] });
-    expect(liveEpicText(EPIC, { waiting: 3, carryOn: [] })).toBe(
+    expect(liveEpicRun(failed(), P, EPIC)).toEqual({ waiting: 3, carryOn: [], holding: [] });
+    expect(liveEpicText(EPIC, { waiting: 3, carryOn: [], holding: [] })).toBe(
       `#${EPIC} is already running as an epic, and 3 runs of it still wait. Cancel the run to start it again from here.`,
     );
   });
@@ -528,12 +529,74 @@ describe('what Cancel epic run takes back (#182)', () => {
     const running = chain();
     for (const id of ['b', 'c', 'z'])
       running.runs[id] = { ...running.runs[id]!, status: 'stopped' };
-    expect(liveEpicRun(running, P, EPIC)).toEqual({ waiting: 0, carryOn: [A] });
-    expect(liveEpicText(EPIC, { waiting: 0, carryOn: [A] })).toBe(
-      `#${EPIC} is still running as an epic: #${A} carries on. It can run again once that session ends.`,
+    const live = liveEpicRun(running, P, EPIC)!;
+    expect(live).toMatchObject({ waiting: 0, carryOn: [A] });
+    expect(liveEpicText(EPIC, live)).toBe(
+      `#${EPIC} is still running as an epic: #${A} carries on. It can run again once that session ends, or its issue closes while it sits idle; or stop it below.`,
     );
     expect(liveEpicRun(chain(), P, 999)).toBeNull();
     expect(liveEpicRun(chain(), 'a/soba', EPIC)).toBeNull();
+  });
+});
+
+describe('the sessions that hold an epic run (#271)', () => {
+  /** Everything but A's run waits no more: A's session alone holds the epic. */
+  const holdingA = (over: Partial<Session> = {}): Snapshot => {
+    const s = chain();
+    for (const id of ['b', 'c', 'z']) s.runs[id] = { ...s.runs[id]!, status: 'stopped' };
+    s.sessions.sa = { ...s.sessions.sa!, ...over };
+    return s;
+  };
+
+  it('names each started run, its session as listed, and how long it has been so', () => {
+    const s = holdingA({ status: 'idle', statusSince: at(-14 * 60) });
+    expect(liveEpicRun(s, P, EPIC)).toEqual({
+      waiting: 0,
+      carryOn: [A],
+      holding: [
+        {
+          n: A,
+          closeOut: false,
+          runId: 'a',
+          sessionId: 'sa',
+          status: 'idle',
+          since: at(-14 * 60),
+          closed: false,
+        },
+      ],
+    });
+    const [h] = liveEpicRun(s, P, EPIC)!.holding;
+    expect(holdingText(h!, NOW)).toBe('idle for 14 h');
+  });
+
+  it('says a working one, one waiting on Chris, a merged one, and one no longer listed', () => {
+    const working = liveEpicRun(holdingA({ statusSince: at(-12) }), P, EPIC)!.holding[0]!;
+    expect(holdingText(working, NOW)).toBe('working for 12 min');
+    const waiting = liveEpicRun(holdingA({ status: 'waiting', statusSince: at(-3) }), P, EPIC)!;
+    expect(holdingText(waiting.holding[0]!, NOW)).toBe('waiting on you for 3 min');
+    // No statusSince (a row from before #271): the time it was last seen changing.
+    const old = liveEpicRun(holdingA({ seenAt: at(-40) }), P, EPIC)!.holding[0]!;
+    expect(holdingText(old, NOW)).toBe('working for 40 min');
+    // A's issue closed while its session still works: a close-out after the merge.
+    const s = holdingA({ statusSince: at(-2) });
+    s.issues[`${P}#${A}`] = { ...s.issues[`${P}#${A}`]!, state: 'closed' };
+    const merged = liveEpicRun(s, P, EPIC)!.holding[0]!;
+    expect(merged.closed).toBe(true);
+    expect(holdingText(merged, NOW)).toBe('working for 2 min · merged, closing out');
+    const gone = holdingA();
+    gone.sessions = {};
+    expect(holdingText(liveEpicRun(gone, P, EPIC)!.holding[0]!, NOW)).toBe('session not listed');
+  });
+
+  it('lists the close-out last, and leaves out the runs that only wait', () => {
+    const s = chain();
+    s.runs.z = { ...s.runs.z!, status: 'running', result: { epic: EPIC }, sessionId: 'sz' };
+    const live = liveEpicRun(s, P, EPIC)!;
+    expect(live.waiting).toBe(2);
+    expect(live.holding.map((h) => [h.n, h.closeOut])).toEqual([
+      [A, false],
+      [EPIC, true],
+    ]);
   });
 });
 

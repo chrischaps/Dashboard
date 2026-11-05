@@ -324,3 +324,100 @@
   font-size: var(--fs-small);
   color: var(--alarm);
 }
+
+/*
+ * The sessions holding an epic run (#271), under its cancel. A quiet ledger: a status dot, the
+ * sub-issue, what it's doing and for how long, and Stop session at the row's end. An idle one
+ * dims to a resting grey, a working one keeps the live colour, one waiting on Chris is amber.
+ */
+.epic-holding {
+  flex-basis: 100%;
+  display: grid;
+  gap: 4px;
+  margin-top: 8px;
+}
+.epic-holding-head {
+  margin: 0;
+  color: var(--muted);
+}
+.epic-holding-list {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.epic-holding-row {
+  --dot: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  min-height: 32px;
+  padding: 2px 0 2px 2px;
+  border-top: 1px solid rgb(255 255 255 / 0.05);
+  font-size: var(--fs-small);
+}
+.epic-holding-row:first-child {
+  border-top: 0;
+}
+.epic-holding-row[data-status='working'] {
+  --dot: var(--live);
+}
+.epic-holding-row[data-status='waiting'] {
+  --dot: var(--attention);
+}
+.epic-holding-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--dot);
+}
+.epic-holding-row[data-status='working'] .epic-holding-dot {
+  box-shadow: 0 0 8px var(--dot);
+}
+.epic-holding-row[data-status='idle'] .epic-holding-dot,
+.epic-holding-row[data-status='gone'] .epic-holding-dot {
+  background: transparent;
+  border: 1px solid var(--dot);
+}
+.epic-holding-n {
+  font-variant-numeric: tabular-nums;
+  color: var(--text-soft);
+}
+.epic-holding-what {
+  flex: 1 1 10ch;
+  min-width: 0;
+  color: var(--muted);
+}
+.button.epic-holding-stop {
+  min-height: 28px;
+  padding: 4px 10px;
+  font-size: 11px;
+}
+.button.epic-holding-stop:hover:not(:disabled),
+.button.epic-holding-stop:focus-visible {
+  color: var(--attention-ink);
+  border-color: var(--attention-edge);
+}
+.epic-holding-confirm {
+  flex-basis: 100%;
+  display: grid;
+  gap: 6px;
+  padding: 6px 0 6px 17px;
+}
+.epic-holding-confirm p {
+  margin: 0;
+  line-height: 1.5;
+  color: var(--attention-ink);
+}
+.epic-holding-do {
+  display: flex;
+  gap: 8px;
+}
+.epic-holding-error {
+  flex-basis: 100%;
+  margin: 0 0 0 17px;
+  color: var(--alarm);
+}

@@ -10,6 +10,7 @@ import {
   type MergedPause,
   type PullRequest,
   type Run,
+  type SessionStatus,
   type Snapshot,
 } from '../index.ts';
 
@@ -446,20 +447,91 @@ export function progressText(p: EpicProgress): string {
 export interface LiveEpicRun {
   waiting: number;
   carryOn: number[];
+  /**
+   * The started runs that hold the epic, one per sub-issue in `carryOn` (#271), with their
+   * sessions as the sessions collector last listed them: what Run this epic… and the epic's
+   * Issue focus offer to stop, one at a time. A sub-issue that closed while its session rested
+   * isn't here, as signald ends its run (`doneOnClose`).
+   */
+  holding: HoldingSession[];
 }
 
-export function liveEpicRun(state: Runs, projectId: string, epic: number): LiveEpicRun | null {
+/** A session that holds an epic run (#271): its sub-issue, and how long it has been as it is. */
+export interface HoldingSession {
+  n: number;
+  /** The close-out's run: `n` is the epic itself. */
+  closeOut: boolean;
+  runId: string;
+  /** Null while the run waits for `claude agents` to list it, or on a run with no session. */
+  sessionId: string | null;
+  /** Null when the session isn't listed (it may have ended a moment ago, or runs elsewhere). */
+  status: SessionStatus | null;
+  /** When it last changed status (`statusSince`, else when it was last seen changing). */
+  since: string | null;
+  /** Its sub-issue has closed, so its work merged: what it does now is a close-out. */
+  closed: boolean;
+}
+
+export function liveEpicRun(
+  state: Runs & Partial<Pick<Snapshot, 'sessions' | 'issues'>>,
+  projectId: string,
+  epic: number,
+): LiveEpicRun | null {
   const live = Object.values(state.runs).filter(
     (r) => r.projectId === projectId && epicOf(r) === epic && isRunLive(r),
   );
   if (live.length === 0) return null;
   const waits = (r: Run) => !!(epicHold(r) ?? queuedPlace(r));
-  const carryOn = new Set(live.filter((r) => !waits(r) && r.issueN != null).map((r) => r.issueN!));
+  const started = live.filter((r) => !waits(r) && r.issueN != null);
+  const carryOn = new Set(started.map((r) => r.issueN!));
+  const holding = started
+    .map((r): HoldingSession => {
+      const s = r.sessionId ? state.sessions?.[r.sessionId] : undefined;
+      return {
+        n: r.issueN!,
+        closeOut: r.issueN === epic,
+        runId: r.id,
+        sessionId: r.sessionId,
+        status: s?.status ?? null,
+        since: s ? (s.statusSince ?? s.seenAt) : null,
+        closed: state.issues?.[issueKey(projectId, r.issueN!)]?.state === 'closed',
+      };
+    })
+    .sort((a, b) => Number(a.closeOut) - Number(b.closeOut) || a.n - b.n);
   return {
     waiting: live.filter(waits).length,
     carryOn: [...carryOn].sort((a, b) => a - b),
+    holding,
   };
 }
+
+/**
+ * "working for 12 min", "idle for 14 h", "waiting on you for 3 min": a holding session's line, its
+ * status and how long it has held it. "not listed" for one the sessions collector doesn't see.
+ */
+export function holdingText(h: Pick<HoldingSession, 'status' | 'since' | 'closed'>, now: number) {
+  if (!h.status) return 'session not listed';
+  const word =
+    h.status === 'working'
+      ? 'working'
+      : h.status === 'waiting'
+        ? 'waiting on you'
+        : h.status === 'idle'
+          ? 'idle'
+          : h.status;
+  const age = h.since ? ` for ${since(now - Date.parse(h.since))}` : '';
+  const why = h.closed ? ' · merged, closing out' : '';
+  return `${word}${age}${why}`;
+}
+
+/** `40 s`, `12 min`, `14 h`, `2 d`. */
+const since = (ms: number): string => {
+  const m = Math.max(0, ms);
+  if (m < 60_000) return `${Math.floor(m / 1000)} s`;
+  if (m < 3_600_000) return `${Math.floor(m / 60_000)} min`;
+  if (m < 86_400_000) return `${Math.floor(m / 3_600_000)} h`;
+  return `${Math.floor(m / 86_400_000)} d`;
+};
 
 /** "#601 carries on", "#601, #602 carry on": the sessions a cancel leaves at work. */
 export const carryOnText = (carryOn: readonly number[]): string =>
@@ -467,8 +539,10 @@ export const carryOnText = (carryOn: readonly number[]): string =>
 
 /** Why Run this epic… can't start an epic that's running already, and what would let it. */
 export function liveEpicText(epic: number, live: LiveEpicRun): string {
-  if (live.waiting === 0)
-    return `#${epic} is still running as an epic: ${carryOnText(live.carryOn)}. It can run again once ${live.carryOn.length === 1 ? 'that session ends' : 'those sessions end'}.`;
+  if (live.waiting === 0) {
+    const one = live.carryOn.length === 1;
+    return `#${epic} is still running as an epic: ${carryOnText(live.carryOn)}. It can run again once ${one ? 'that session ends, or its issue closes while it sits' : 'those sessions end, or their issues close while they sit'} idle; or stop ${one ? 'it' : 'them'} below.`;
+  }
   const waits =
     live.waiting === 1 ? '1 run of it still waits' : `${live.waiting} runs of it still wait`;
   return `#${epic} is already running as an epic, and ${waits}. Cancel the run to start it again from here.`;

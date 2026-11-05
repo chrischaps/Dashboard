@@ -164,6 +164,7 @@ export function toSession(
   now: Date,
 ): Session {
   const at = now.toISOString();
+  const status = statusOf(row.status);
   return {
     sessionId: row.sessionId,
     pid: row.pid,
@@ -171,12 +172,14 @@ export function toSession(
     cwd: row.cwd,
     kind: row.kind,
     name: row.name,
-    status: statusOf(row.status),
+    status,
     issueN: issueIn(row.name),
     // A pid that vanished between the two reads keeps its last known size.
     rssBytes: rssBytes ?? current?.rssBytes ?? 0,
     startedAt: current?.startedAt ?? (row.startedAt ? new Date(row.startedAt).toISOString() : at),
     seenAt: at,
+    // A row's `seenAt` moves only when the row changes, so an old row's is the best guess.
+    statusSince: current?.status === status ? (current.statusSince ?? current.seenAt) : at,
   };
 }
 

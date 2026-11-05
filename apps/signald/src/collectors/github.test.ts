@@ -1330,9 +1330,9 @@ describe('asking GitHub first: ETag probes (#268, simulated)', () => {
     // One read at the start, then only probes, every one a 304.
     expect(spent()).toBe(4);
     expect(calls).toHaveLength(1);
-    expect(probeCalls.length).toBeGreaterThanOrEqual(2 * 12);
-    // Quiet: one minute, two, four, then five between probes.
-    expect(poller.schedule().get('a/b')!.intervalMs).toBe(5 * 60_000);
+    // #274: probed every minute, quiet or not, since a 304 is free.
+    expect(probeCalls).toHaveLength(2 * 60);
+    expect(poller.schedule().get('a/b')!.intervalMs).toBe(60_000);
     // An hour after its last full read, it reads in full whatever the probes say.
     await runUntil(T0 + 65 * 60_000);
     expect(calls).toHaveLength(2);
@@ -1395,7 +1395,7 @@ describe('asking GitHub first: ETag probes (#268, simulated)', () => {
   it.each(changes)('brings %s to the Field at the next probe', async (_what, change, seen) => {
     const { gh, store, poller, clock, calls, runUntil } = watching();
     gh.pulls = [pull(7, 'MERGEABLE')];
-    // Quiet for 40 minutes, so the next probe is up to five minutes off.
+    // Quiet for 40 minutes; the next probe is a minute off (#274).
     await runUntil(T0 + 40 * 60_000);
     const reads = calls.length;
     const before = JSON.stringify(seen(store.snapshot()) ?? null);
@@ -1407,16 +1407,129 @@ describe('asking GitHub first: ETag probes (#268, simulated)', () => {
     expect(JSON.stringify(seen(store.snapshot()) ?? null)).not.toBe(before);
   });
 
-  it('reads a quiet repo within five minutes of a change', async () => {
-    const { gh, store, clock, runUntil } = watching();
-    await runUntil(T0 + 37 * 60_000 + 13_000);
+  it('reads a repo quiet for over an hour within 90 s of a change (#274)', async () => {
+    const { gh, store, clock, calls, runUntil } = watching();
+    // Past the hourly safety read, so it's had its one full read since the start and one more.
+    await runUntil(T0 + 77 * 60_000 + 13_000);
+    expect(calls).toHaveLength(2);
     const changedAt = clock.at();
     gh.repo.open[0] = issueNode(1, new Date(changedAt).toISOString());
     gh.lists.issues++;
     const moved = () =>
       store.snapshot().issues[issueKey('a/b', 1)]!.updatedAt !== '2026-10-20T00:00:00Z';
     while (!moved()) await runUntil(clock.at() + 1_000);
-    expect(clock.at() - changedAt).toBeLessThanOrEqual(5 * 60_000);
+    // A minute between probes, at most: the spike's 90 s target, with room for a slow tick.
+    expect(clock.at() - changedAt).toBeLessThanOrEqual(60_000);
+    expect(calls).toHaveLength(3);
+  });
+
+  it("probes no more often than GitHub's X-Poll-Interval, when it asks for longer (#274)", async () => {
+    const { gh, answer } = github();
+    const t = setup(
+      () => answer(),
+      {},
+      (_repo, list, args) => {
+        const res = probeAnswer(args, `W/"${list}-${gh.lists[list]}"`);
+        return {
+          ...res,
+          stdout: res.stdout.replace(/^(HTTP[^\r\n]*)/, '$1\r\nX-Poll-Interval: 120'),
+        };
+      },
+    );
+    t.store.publish({ kind: 'project.upserted', project: project('a/b') });
+    await t.poller.tick();
+    t.clock.advance(t.poller.schedule().get('a/b')!.nextAt - t.clock.at());
+    await t.poller.tick();
+    expect(t.calls).toHaveLength(1);
+    expect(t.poller.schedule().get('a/b')!.intervalMs).toBe(120_000);
+  });
+
+  it('falls back to the doubling wait when a probe fails, never to silence (#274)', async () => {
+    let failing = false;
+    const { answer, probes } = github();
+    const t = setup(
+      () => answer(),
+      {},
+      (repo, list, args) =>
+        failing
+          ? {
+              stdout: http(502, {}, { message: 'Bad Gateway' }),
+              stderr: 'gh: HTTP 502',
+              exitCode: 1,
+            }
+          : probes(repo, list, args),
+    );
+    t.store.publish({ kind: 'project.upserted', project: project('a/b') });
+    const next = async () => {
+      t.clock.advance(t.poller.schedule().get('a/b')!.nextAt - t.clock.at());
+      await t.poller.tick();
+    };
+    await t.poller.tick();
+    failing = true;
+    const intervals: number[] = [];
+    for (let i = 0; i < 4; i++) {
+      await next();
+      intervals.push(t.poller.schedule().get('a/b')!.intervalMs);
+    }
+    // Every check reads in full, as before probes, on #268's quiet schedule.
+    expect(t.calls).toHaveLength(5);
+    expect(intervals).toEqual([120_000, 240_000, 300_000, 300_000]);
+    // And once the probes answer again, back to a minute.
+    failing = false;
+    await next();
+    await next();
+    expect(t.poller.schedule().get('a/b')!.intervalMs).toBe(60_000);
+  });
+
+  it('backs the probes off for a secondary limit, doubling, and says so in source health (#274)', async () => {
+    let refusing = false;
+    const { answer, probes } = github();
+    const t = setup(
+      () => answer(),
+      {},
+      (repo, list, args) =>
+        refusing
+          ? {
+              // No Retry-After: GitHub's docs say wait a minute, then back off exponentially.
+              stdout: http(
+                403,
+                { 'X-Ratelimit-Remaining': 4900, 'X-Ratelimit-Reset': RESET },
+                { message: 'You have exceeded a secondary rate limit.' },
+              ),
+              stderr: 'gh: You have exceeded a secondary rate limit. (HTTP 403)',
+              exitCode: 1,
+            }
+          : probes(repo, list, args),
+    );
+    t.store.publish({ kind: 'project.upserted', project: project('a/b') });
+    await t.poller.tick();
+    refusing = true;
+    const waits: number[] = [];
+    for (let i = 0; i < 6; i++) {
+      t.clock.advance(
+        Math.max(t.poller.pausedUntil(), t.poller.schedule().get('a/b')!.nextAt) - t.clock.at(),
+      );
+      await t.poller.tick();
+      waits.push(t.poller.pausedUntil() - t.clock.at());
+    }
+    expect(waits).toEqual([1, 2, 4, 8, 15, 15].map((m) => m * 60_000));
+    // A refused probe is not a reason to spend GraphQL: only the first read ran.
+    expect(t.calls).toHaveLength(1);
+    const health = t.store.sourceHealth().github!;
+    expect(health.problem).toMatchObject({
+      code: 'rate-limited',
+      message: "GitHub's secondary rate limit refused Signal's probes 6 times in a row",
+    });
+    expect(t.logs.some((l) => /secondary rate limit on the probes, 6 in a row/.test(l))).toBe(true);
+    // Answered again: the streak ends and the next refusal waits a minute.
+    refusing = false;
+    t.clock.advance(t.poller.pausedUntil() - t.clock.at());
+    await t.poller.tick();
+    expect(t.store.sourceHealth().github!.problem).toBeNull();
+    refusing = true;
+    t.clock.advance(t.poller.schedule().get('a/b')!.nextAt - t.clock.at());
+    await t.poller.tick();
+    expect(t.poller.pausedUntil() - t.clock.at()).toBe(60_000);
   });
 
   it("probes a pending CI run's repo every minute, for free, until it finishes", async () => {
