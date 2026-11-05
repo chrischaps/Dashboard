@@ -32,6 +32,7 @@ import {
   RESUME_PROMPT,
   closeOutBrief,
   closeOutSkill,
+  doneOnClose,
   epicBaseBrief,
   epicGraph,
   epicHold,
@@ -599,6 +600,14 @@ export interface Launcher {
    * adding it to the failures it already waits on (#202).
    */
   pauseBehind(ended: Run): Run[];
+  /**
+   * Ends `done` each started epic run whose issue has closed while its session rests (#271,
+   * `doneOnClose`): its work merged, so it shouldn't hold the epic, and an idle `--bg` session
+   * never exits by itself. Only the run ends; the session stays open, to attach to or remove.
+   * Synchronous, as `release` is. The route runs it once the collectors have made their first
+   * pass, and `launchEpic` before it reads what's live.
+   */
+  finishClosed(): Run[];
   /** Ends every blocked and queued run of the epic, `stopped`. Started sessions carry on. */
   cancelEpic(projectId: string, epic: number): Run[];
   /**
@@ -1194,6 +1203,8 @@ export function launcher(deps: LauncherDeps): Launcher {
         return { ok: false, status: 409, error: `#${body.epic} has no sub-issues Signal has read` };
       const graph = epicGraph(epic, state.issues);
       if (!graph.ok) return { ok: false, status: 409, error: graph.error };
+      // A sub-issue that closed while its session sat idle is done, and holds nothing (#271).
+      self.finishClosed();
       const live = occupancy().runs.filter((r) => r.kind === 'agent' && r.projectId === project.id);
       if (live.some((r) => epicOf(r) === body.epic))
         return {
@@ -1415,6 +1426,20 @@ export function launcher(deps: LauncherDeps): Launcher {
         paused.push(runs.update(run.id, { result: { ...hold, paused: [...others, pause] } }));
       }
       return paused;
+    },
+
+    finishClosed() {
+      const { issues } = deps.snapshot();
+      const o = occupancy();
+      const sessions = new Map(o.sessions.map((s) => [s.sessionId, s]));
+      const at = new Date().toISOString();
+      return o.runs
+        .filter((r) => doneOnClose(r, issues, sessions))
+        .map((r) => {
+          const result = r.result && typeof r.result === 'object' ? r.result : {};
+          const why = { at, session: sessions.get(r.sessionId!)!.status };
+          return runs.finish(r.id, 'done', { ...result, closedAtRest: why });
+        });
     },
 
     cancelEpic(projectId, epic) {

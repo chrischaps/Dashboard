@@ -1,11 +1,16 @@
+// @vitest-environment jsdom
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   CANCEL_EPIC_PATH,
   emptySnapshot,
+  sessionActionPath,
   type EpicHold,
   type Issue,
   type Run,
+  type Session,
   type Snapshot,
 } from '@signal/shared';
 import { board } from '../../routes/project/board/lanes';
@@ -184,14 +189,100 @@ describe('Cancel epic run (#182)', () => {
     expect(html.indexOf('lf-epic-base')).toBeLessThan(html.indexOf('lf-graph'));
   });
 
-  it('draws nothing when nothing waits: a started session carries on, as the route leaves it', () => {
+  it('draws nothing when nothing waits and nothing holds the epic', () => {
     const html = renderToStaticMarkup(
-      <CancelEpicRun projectId={P} epic={EPIC} live={{ waiting: 0, carryOn: [A] }} />,
+      <CancelEpicRun projectId={P} epic={EPIC} live={{ waiting: 0, carryOn: [], holding: [] }} />,
     );
     expect(html).toBe('');
     const one = renderToStaticMarkup(
-      <CancelEpicRun projectId={P} epic={EPIC} live={{ waiting: 1, carryOn: [A] }} />,
+      <CancelEpicRun projectId={P} epic={EPIC} live={{ waiting: 1, carryOn: [A], holding: [] }} />,
     );
     expect(one).toContain('takes back the 1 run still waiting · #2 carries on');
+  });
+});
+
+// #271: every waiting run of the epic has started, so there's nothing to cancel, and a session
+// still holds the epic. Run this epic… names it, with how long it has been so, and stops it.
+describe('the sessions holding an epic run (#271)', () => {
+  const sid = 'aaaa1111-0000-0000-0000-000000000000';
+  const session = (status: Session['status'], since: string): Session => ({
+    sessionId: sid,
+    pid: 5100,
+    projectId: P,
+    cwd: `/dev/${P}/.claude/worktrees/signal-2-ab12`,
+    kind: 'background',
+    name: '#2 sub-issue 2',
+    status,
+    issueN: A,
+    rssBytes: 1,
+    startedAt: '2026-10-30T11:00:00Z',
+    seenAt: since,
+    statusSince: since,
+  });
+  /** A's session working on open #2; B and the close-out already taken back. */
+  const held = (status: Session['status'] = 'working', since = '2026-10-30T11:48:00Z') => {
+    const s = cancelled(stalled());
+    s.runs.a = { ...run('a', A, 'running', { epic: EPIC }), sessionId: sid };
+    s.sessions = { [sid]: session(status, since) };
+    return s;
+  };
+
+  beforeEach(() => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    vi.useFakeTimers({ now: NOW, toFake: ['Date'] });
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it('Run this epic… names the working session that holds it, and offers to stop it', () => {
+    useSignal.setState({ state: held() });
+    const html = form();
+    expect(html).toContain(
+      '#1 is still running as an epic: #2 carries on. It can run again once that session ends, or its issue closes while it sits idle; or stop it below.',
+    );
+    // Nothing waits, so there's no cancel: the way out is the session itself.
+    expect(html).not.toMatch(/Cancel epic run/);
+    expect(html).toContain('the session holding #1');
+    expect(html).toMatch(/data-status="working"[^]*#2[^]*working for 12 min/);
+    expect(html).toMatch(/<button[^>]*aria-label="Stop session: #2&#x27;s, which holds epic #1"/);
+  });
+
+  it("is on the epic's Issue focus too, beside the cancel while runs still wait", () => {
+    const s = held('idle', '2026-10-29T22:00:00Z');
+    s.runs.b = run('b', B, 'blocked', paused([A]));
+    useSignal.setState({ state: s });
+    const html = render(<EpicRun projectId={P} epic={EPIC} />);
+    expect(html).toContain('Cancel epic run</button>');
+    expect(html).toContain('idle for 14 h');
+    expect(html).toContain('Stop session</button>');
+  });
+
+  it('asks once in the row, then posts claude stop for that one session', async () => {
+    const posts: [string, string | undefined][] = [];
+    vi.stubGlobal('fetch', (url: string, init: RequestInit) => {
+      posts.push([url, init.method]);
+      return Promise.resolve(
+        new Response(JSON.stringify({ verb: 'stop', ok: true, run: {} }), { status: 200 }),
+      );
+    });
+    useSignal.setState({ state: held() });
+    const host = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(host);
+    act(() => root.render(<EpicRun projectId={P} epic={EPIC} />));
+    const press = async (b: Element | null | undefined) => {
+      if (!b) throw new Error('no such button');
+      await act(async () => {
+        b.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        await Promise.resolve();
+      });
+    };
+    await press(host.querySelector('.epic-holding-stop'));
+    // Nothing is posted until the row's own confirm: stopping a working session is Chris's call.
+    expect(posts).toEqual([]);
+    const ask = host.querySelector('[role="alertdialog"][aria-label="Stop #2\'s session?"]');
+    expect(ask?.textContent).toContain('It is working now, and stops mid-change.');
+    await press(ask?.querySelector('[data-go]'));
+    expect(posts).toEqual([[sessionActionPath(sid, 'stop'), 'POST']]);
+    act(() => root.unmount());
+    host.remove();
   });
 });

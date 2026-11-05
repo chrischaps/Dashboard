@@ -307,7 +307,11 @@ export function EpicRun({ projectId, epic }: { projectId: string; epic: number }
     () => epicProgress({ runs, issues }, projectId, epic),
     [runs, issues, projectId, epic],
   );
-  const live = useMemo(() => liveEpicRun({ runs }, projectId, epic), [runs, projectId, epic]);
+  const sessions = useSignal((s) => s.state.sessions);
+  const live = useMemo(
+    () => liveEpicRun({ runs, sessions, issues }, projectId, epic),
+    [runs, sessions, issues, projectId, epic],
+  );
   if (!progress) return null;
   return (
     <section className="ifocus-epicrun" aria-labelledby="ifocus-epicrun">

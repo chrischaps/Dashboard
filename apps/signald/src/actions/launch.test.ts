@@ -43,6 +43,7 @@ import {
   checkBody,
   cloudTerminalArgs,
   findAgent,
+  finishEndedRuns,
   findStarted,
   launchPrompt,
   launcher,
@@ -1794,6 +1795,108 @@ describe('the agent budget and the launch queue (#132)', () => {
         });
         expect(l.pauseBehind(store.run(ids[C])!)).toEqual([]);
         expect(store.run(ids.close)!.result).toMatchObject({ blockedBy: [A, B] });
+        store.close();
+      });
+
+      /**
+       * #271, as Flint's #206 met it: the epic run's sub-issues have all merged and closed, and
+       * the close-out has finished, but each sub-issue's `--bg` session sits idle and never exits.
+       * `sub` says what each sub-issue's session is doing.
+       */
+      const finishedEpic = async (sub: Partial<Record<number, Session['status']>>) => {
+        const store = seeded();
+        store.publishAll(epicOf());
+        const { claude, launches } = manyClaude();
+        const { l } = epicLauncher(store, claude, null);
+        const answer = await l.launchEpic(epicBody());
+        if (!answer.ok) throw new Error(answer.error);
+        const ids = idsOf(answer.outcomes);
+        // A merges, B and C start; they merge, and the close-out starts.
+        store.publish(issue(A, 'closed'));
+        l.release();
+        await l.drain().started;
+        store.publishAll([issue(B, 'closed'), issue(C, 'closed')]);
+        l.release();
+        await l.drain().started;
+        expect(statusOf(store, ids)).toEqual({
+          [A]: 'running',
+          [B]: 'running',
+          [C]: 'running',
+          close: 'running',
+        });
+        // The close-out ends; its session leaves `claude agents`, and its run is done.
+        const closeSession = store.run(ids.close)!.sessionId!;
+        finishEndedRuns(store.snapshot(), closeSession, runsOf(store));
+        // Each sub-issue's session as `sub` has it: idle where it doesn't say.
+        for (const n of [A, B, C])
+          store.publish(session(store.run(ids[n])!.sessionId!, sub[n] ?? 'idle'));
+        return { store, l, ids, launches };
+      };
+
+      it('sub-issues closed while their sessions sit idle hold nothing: the epic runs again (#271)', async () => {
+        const { store, l, ids, launches } = await finishedEpic({});
+        expect(statusOf(store, ids)).toMatchObject({ [A]: 'running', close: 'done' });
+        // A new sub-issue, D, is added to the epic, and Chris runs it again: no session ended by
+        // hand, no pid found. Before #271 this was "#600 is already running as an epic".
+        store.publishAll([
+          issue(EPIC, 'open', [link(A), link(B, [A]), link(C, [A]), link(D)]),
+          issue(D),
+        ]);
+        const again = await l.launchEpic(epicBody());
+        if (!again.ok) throw new Error(again.error);
+        // The three idle runs ended done, their sessions left open; only D starts, with a close-out.
+        expect(statusOf(store, ids)).toMatchObject({ [A]: 'done', [B]: 'done', [C]: 'done' });
+        expect(store.run(ids[A])!.result).toMatchObject({
+          epic: EPIC,
+          closedAtRest: { session: 'idle' },
+        });
+        expect(store.sessions().map((s) => s.status)).toEqual(['idle', 'idle', 'idle']);
+        expect(again.outcomes.map((o) => [o.run.issueN, o.run.status])).toEqual([
+          [D, 'running'],
+          [EPIC, 'blocked'],
+        ]);
+        expect(launches.map((x) => whatFor(x.args)).at(-1)).toBe('#604');
+        store.close();
+      });
+
+      it("finishClosed ends a closed sub-issue's run only once its session rests (#271)", async () => {
+        const { store, l, ids } = await finishedEpic({ [B]: 'working', [C]: 'waiting' });
+        // A rests; B is still writing its close-out; C waits on a question.
+        expect(l.finishClosed().map((r) => r.issueN)).toEqual([A]);
+        expect(statusOf(store, ids)).toMatchObject({ [A]: 'done', [B]: 'running', [C]: 'running' });
+        // So the epic stays held, and a re-run is refused, until B and C rest too.
+        expect(await l.launchEpic(epicBody())).toMatchObject({ ok: false, status: 409 });
+        store.publish(session(store.run(ids[B])!.sessionId!, 'idle'));
+        store.publish(session(store.run(ids[C])!.sessionId!, 'done'));
+        expect(
+          l
+            .finishClosed()
+            .map((r) => r.issueN)
+            .sort(),
+        ).toEqual([B, C]);
+        expect(l.finishClosed()).toEqual([]);
+        store.close();
+      });
+
+      it('a session on an open sub-issue still holds the epic, idle or working (#271)', async () => {
+        const store = seeded();
+        store.publishAll(epicOf());
+        const { claude } = manyClaude();
+        const { l } = epicLauncher(store, claude, null);
+        const answer = await l.launchEpic(epicBody());
+        if (!answer.ok) throw new Error(answer.error);
+        const ids = idsOf(answer.outcomes);
+        // A is open: its PR waits on Chris, or its session is still at work.
+        for (const status of ['working', 'idle'] as const) {
+          store.publish(session(store.run(ids[A])!.sessionId!, status));
+          expect(l.finishClosed()).toEqual([]);
+          expect(await l.launchEpic(epicBody())).toMatchObject({
+            ok: false,
+            status: 409,
+            error: '#600 is already running as an epic; cancel it first',
+          });
+          expect(store.run(ids[A])!.status).toBe('running');
+        }
         store.close();
       });
 

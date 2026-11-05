@@ -119,9 +119,11 @@ export function LaunchForm({ request, onClose }: { request: LaunchRequest; onClo
   );
   const layout = useMemo(() => (graph ? layoutEpic(graph, running) : null), [graph, running]);
   // signald runs an epic only while no run of it is live (#182): say so, and offer the cancel.
+  const sessions = useSignal((s) => s.state.sessions);
   const live = useMemo(
-    () => (epicN === null ? null : liveEpicRun({ runs }, projectId, epicN)),
-    [runs, projectId, epicN],
+    () =>
+      epicN === null ? null : liveEpicRun({ runs, sessions, issues: issueState }, projectId, epicN),
+    [runs, sessions, issueState, projectId, epicN],
   );
   // #200: where the run's PRs must merge. Only a merge into the default branch closes an issue.
   const defaultBranch = projects[projectId]?.defaultBranch ?? null;

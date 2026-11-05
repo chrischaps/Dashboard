@@ -352,7 +352,8 @@ export class Store {
         const s = e.session;
         this.stmt(
           `INSERT OR REPLACE INTO session (session_id, pid, project_id, cwd, kind, name, status,
-             issue_n, rss_bytes, started_at, seen_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             issue_n, rss_bytes, started_at, seen_at, status_since)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         ).run(
           s.sessionId,
           s.pid,
@@ -365,6 +366,7 @@ export class Store {
           s.rssBytes,
           s.startedAt,
           s.seenAt,
+          s.statusSince ?? null,
         );
         return;
       }
@@ -695,6 +697,7 @@ const toSession = (r: Row): Session => ({
   rssBytes: r.rss_bytes as number,
   startedAt: str(r.started_at),
   seenAt: str(r.seen_at),
+  ...(r.status_since ? { statusSince: str(r.status_since) } : {}),
 });
 
 const toNote = (r: Row): Note => ({
