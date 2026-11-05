@@ -200,7 +200,7 @@
   /* --- The top bar: the dock has what it held ------------------------------------------- */
 
   .shell-bar {
-    padding: 4px 16px 0;
+    padding: 4px 16px 8px;
     padding-top: calc(4px + env(safe-area-inset-top));
   }
   .shell-bar .cmdbar-open {
