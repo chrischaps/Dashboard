@@ -126,8 +126,9 @@ export class LagMeter {
       case 'issue.updated': {
         const i = e.issue;
         const was = before.issue ?? null;
-        // A claim's stub, or Signal folding its own claims in: GitHub didn't change.
-        if (!i.updatedAt || was?.updatedAt === i.updatedAt) return;
+        // A claim's stub or a close Signal made itself carries Signal's clock (#275); Signal
+        // folding its own claims in leaves updatedAt where it was. Neither is GitHub's change.
+        if (e.local || !i.updatedAt || was?.updatedAt === i.updatedAt) return;
         // What changed says who changed it.
         let kind: LagKind;
         if (

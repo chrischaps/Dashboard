@@ -216,6 +216,22 @@ describe('the lag meter (#275)', () => {
     expect(source(lag, 'other').hour.n).toBe(2); // #41 filed, then edited
   });
 
+  it("leaves out an issue Signal wrote itself: a claim's stub, a close through its button", () => {
+    const m = meter();
+    // Seen live on a fresh database: every claim's stub carried Signal's own clock, 0 s.
+    m.seen('18:00:00', {
+      kind: 'issue.updated',
+      issue: issue(50, { title: '#50', createdAt: undefined, updatedAt: t('18:00:00') }),
+      local: true,
+    });
+    m.seen('18:05:00', {
+      kind: 'issue.updated',
+      issue: issue(51, { state: 'closed', updatedAt: t('18:05:00') }),
+      local: true,
+    });
+    expect(m.lags().hour.n).toBe(0);
+  });
+
   it('times a run that changed status, and nothing on a repo’s first read', () => {
     const m = meter();
     m.seen('17:01:00', { kind: 'ci.runs', projectId: 'chrischaps/flint', runs: [run(1)] });

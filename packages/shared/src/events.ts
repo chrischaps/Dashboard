@@ -27,7 +27,12 @@ export type SignalEvent =
   | { kind: 'project.removed'; id: string }
   | { kind: 'worktree.upserted'; worktree: Worktree }
   | { kind: 'worktree.removed'; path: string }
-  | { kind: 'issue.updated'; issue: Issue }
+  /**
+   * `local` (#275): Signal wrote this itself, ahead of GitHub's read (a claim's stub, a close
+   * through its own button), so its `updatedAt` is Signal's clock, not GitHub's. The lag meter
+   * leaves it out.
+   */
+  | { kind: 'issue.updated'; issue: Issue; local?: true }
   | { kind: 'claim.taken'; projectId: string; n: number; by: string; at: string }
   | { kind: 'claim.released'; projectId: string; n: number }
   | { kind: 'session.status'; session: Session }
