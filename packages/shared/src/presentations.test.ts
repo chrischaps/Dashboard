@@ -3,6 +3,7 @@ import {
   findPresentations,
   isWeakLabel,
   mergePresentations,
+  pullPresentations,
   type PresentationSource,
 } from './presentations.ts';
 
@@ -114,5 +115,50 @@ describe('mergePresentations', () => {
       ['The claim guard', ['PR #70', 'note']],
       ['Y', ['undated']],
     ]);
+  });
+});
+
+// #270: PR #259 linked its page in a comment, posted once the PR was open, and none in its body.
+describe('pullPresentations', () => {
+  const pr = (body: string, ...comments: [string, string][]) => ({
+    number: 259,
+    title: 'Sweep sees the target/ nested in a repo',
+    url: 'https://github.com/chrischaps/Dashboard/pull/259',
+    body,
+    createdAt: '2026-11-04T10:00:00Z',
+    comments: comments.map(([b, at]) => ({ body: b, createdAt: at, url: `c-${at}` })),
+  });
+
+  it("reads the comments after the body, oldest first, and names the comment it's from", () => {
+    const got = pullPresentations(
+      pr(
+        'Closes #255',
+        ['Presentation: https://claude.ai/artifact/second02', '2026-11-04T12:00:00Z'],
+        ['Presentation: https://claude.ai/artifact/first001', '2026-11-04T11:00:00Z'],
+      ),
+    );
+    expect(got.map((p) => p.url)).toEqual([
+      'https://claude.ai/artifact/first001',
+      'https://claude.ai/artifact/second02',
+    ]);
+    expect(got[0]!.sources[0]).toMatchObject({ kind: 'pr-comment', name: 'a comment on PR #259' });
+  });
+
+  it('puts the body first, and skips a line about issues the PR does not close', () => {
+    const got = pullPresentations(
+      pr(
+        'Presentation: https://claude.ai/artifact/inBody01',
+        ['#31: https://claude.ai/artifact/other031', '2026-11-04T11:00:00Z'],
+        ['#255 and #31: https://claude.ai/artifact/both0255', '2026-11-04T11:30:00Z'],
+      ),
+      [255],
+    );
+    expect(got.map((p) => p.url)).toEqual([
+      'https://claude.ai/artifact/inBody01',
+      'https://claude.ai/artifact/both0255',
+    ]);
+    // An empty list (a PR closing nothing) filters nothing.
+    const none = pr('', ['#31: https://claude.ai/artifact/other031', '2026-11-04T11:00:00Z']);
+    expect(pullPresentations(none, [])).toHaveLength(1);
   });
 });

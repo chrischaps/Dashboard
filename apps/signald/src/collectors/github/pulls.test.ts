@@ -127,7 +127,50 @@ describe('toPullRequest', () => {
     );
   });
 
+  // #270: PR #259's page was posted as a comment once the PR was open; its body links none.
+  const said = (body: string, createdAt: string) => ({
+    body,
+    createdAt,
+    url: `https://github.com/a/b/pull/176#issuecomment-${createdAt.slice(11, 13)}`,
+  });
+  const commented = (...nodes: ReturnType<typeof said>[]) => ({
+    comments: { totalCount: nodes.length, nodes },
+  });
+
+  it('finds the presentation a comment links to when the body links none (#270)', () => {
+    const node = pull(176, {
+      body: 'Closes #28\n\nNo page here.',
+      ...commented(
+        said('Looks good.', '2026-11-01T10:00:00Z'),
+        said('Presentation: https://claude.ai/artifact/fromComment01', '2026-11-01T11:00:00Z'),
+        said('Also: https://claude.ai/artifact/laterComment02', '2026-11-01T12:00:00Z'),
+      ),
+    });
+    expect(toPullRequest('a/b', node).presentation).toBe(
+      'https://claude.ai/artifact/fromComment01',
+    );
+  });
+
+  it("keeps the body's link first, and skips a comment line about other issues (#270)", () => {
+    const comments = commented(
+      said('Presentation: https://claude.ai/artifact/fromComment01', '2026-11-01T11:00:00Z'),
+    );
+    const body = 'Closes #28\n\nPresentation: https://claude.ai/artifact/fromBody0001';
+    expect(toPullRequest('a/b', pull(176, { body, ...comments })).presentation).toBe(
+      'https://claude.ai/artifact/fromBody0001',
+    );
+    const other = pull(176, {
+      body: 'Closes #28',
+      closingIssuesReferences: { nodes: [{ number: 28, repository: { nameWithOwner: 'a/b' } }] },
+      ...commented(
+        said('#31 page: https://claude.ai/artifact/aboutOther31', '2026-11-01T11:00:00Z'),
+      ),
+    });
+    expect(toPullRequest('a/b', other).presentation).toBeNull();
+  });
+
   it('is asked for in the one repo query, with the fields the PR type needs', () => {
+    expect(REPO_QUERY).toContain('comments(last: 10) { totalCount nodes { body createdAt url } }');
     expect(REPO_QUERY).toMatch(/openPulls: pullRequests\(states: OPEN/);
     expect(REPO_QUERY).toMatch(/mergedPulls: pullRequests\(states: MERGED/);
     for (const field of [
