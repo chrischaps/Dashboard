@@ -13,10 +13,14 @@
 //
 // Read a copy of signal.db, not the live one, if Signal is running: cp ~/.signal/signal.db* <dir>.
 import { DatabaseSync } from 'node:sqlite';
-import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+// execa from signald's own dependencies, as the other spike scripts load it.
+const signald = resolve(import.meta.dirname, '../../apps/signald');
+const { execaSync } = await import(pathToFileURL(`${signald}/node_modules/execa/index.js`).href);
 
 const args = process.argv.slice(2);
 const opt = (name, dflt) => {
@@ -90,8 +94,8 @@ function checksDoneAt(project, sha) {
   const key = `${project}@${sha}`;
   if (!(key in checkCache)) {
     try {
-      const out = execFileSync('gh', ['api', `repos/${project}/commits/${sha}/check-runs?per_page=100`, '--jq', '[.check_runs[].completed_at] | map(select(.)) | max'], { encoding: 'utf8' });
-      checkCache[key] = out.trim() || null;
+      const { stdout } = execaSync('gh', ['api', `repos/${project}/commits/${sha}/check-runs?per_page=100`, '--jq', '[.check_runs[].completed_at] | map(select(.)) | max']);
+      checkCache[key] = stdout.trim() || null;
     } catch {
       checkCache[key] = null;
     }

@@ -12,7 +12,12 @@
 //   node docs/spikes/github-lag-probe.mjs chrischaps/dashboard 267 [trials=5] [--hook]
 //
 // Costs: a 200 is 1 core request, a 304 nothing; the hook is admin-only (repo owner here).
-import { execFileSync } from 'node:child_process';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+// execa from signald's own dependencies, as the other spike scripts load it.
+const signald = resolve(import.meta.dirname, '../../apps/signald');
+const { execaSync } = await import(pathToFileURL(`${signald}/node_modules/execa/index.js`).href);
 
 const [repo, issue, trialsArg] = process.argv.slice(2).filter((a) => !a.startsWith('--'));
 const TRIALS = Number(trialsArg ?? 5);
@@ -24,12 +29,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function api(path, { method = 'GET', etag, fields = [] } = {}) {
   const argv = ['api', '-i', '-X', method, path, ...fields.flatMap((f) => ['-f', f])];
   if (etag) argv.push('-H', `If-None-Match: ${etag}`);
-  let out;
-  try {
-    out = execFileSync('gh', argv, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-  } catch (e) {
-    out = e.stdout ?? '';
-  }
+  // reject: false, as gh exits 1 on a 304 and the status line says what happened.
+  const out = execaSync('gh', argv, { reject: false, stdin: 'ignore' }).stdout ?? '';
   const lines = out.split(/\r?\n/);
   const status = Number(lines[0]?.match(/^HTTP\/[\d.]+ (\d+)/)?.[1] ?? 0);
   const headers = {};
@@ -39,11 +40,17 @@ function api(path, { method = 'GET', etag, fields = [] } = {}) {
     if (m) headers[m[1].toLowerCase()] = m[2];
   }
   const text = lines.slice(i + 1).join('\n').trim();
-  let body = null;
+  return { status, headers, body: parseJson(text) };
+}
+
+/** The body as JSON, or null for a 304 or an error page that isn't JSON: the status says which. */
+function parseJson(text) {
+  if (!text) return null;
   try {
-    body = text ? JSON.parse(text) : null;
-  } catch {}
-  return { status, headers, body };
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
 }
 
 let hookId = null;
