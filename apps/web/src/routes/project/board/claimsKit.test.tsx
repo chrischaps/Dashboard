@@ -189,7 +189,7 @@ describe('Install… on the claims kit note', () => {
     const html = step({ at: 'confirm' });
     expect(html).toContain('role="alertdialog"');
     expect(html).toContain('Install and open PR');
-    expect(html).toContain('cancel · esc');
+    expect(html).toContain('cancel<span class="key-hint"> · esc</span>');
     for (const line of installLines('origin/main')) expect(html).toContain(esc(line));
     expect(installLines('origin/main').join(' ')).toMatch(
       /off origin\/main.*checkout’s files and branch stay.*no options.*keeps scripts\/issue\.conf.*PR to main\. Nothing merges until you do/,

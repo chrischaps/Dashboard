@@ -4,13 +4,15 @@ import { getCookie, setCookie } from 'hono/cookie';
 import { DEVICES_PATH, PAIR_PAGE_PATH } from '@signal/shared';
 import { DEVICE_VAR, SAFE_METHODS } from '../security.js';
 import type { Connection, Devices } from './devices.js';
+import { PUBLIC_PATHS } from './manifest.js';
 import { pairPage } from './page.js';
 
 // The remote listener's rules (#247). `tailscale serve` sends a phone's requests to a loopback
 // port of their own, so everything that arrives on it is remote whatever its headers claim: Serve
 // passes a forged `Host: 127.0.0.1:4317` straight through, so no header could tell us (measured
 // on Tailscale 1.104.5). The gate decides by the socket, and it opens nothing but the pairing page
-// to a client without a paired device: no API, no event stream, not even the UI's own files.
+// to a client without a paired device: no API, no event stream, not even the UI's own files. The
+// one exception is what installing needs, which is public anyway (manifest.ts, #249).
 
 export const DEVICE_COOKIE = 'signal_device';
 const YEAR_S = 365 * 24 * 60 * 60;
@@ -44,19 +46,24 @@ export function remoteGate(options: {
 
     if (c.req.path === PAIR_PAGE_PATH) return pair.fetch(c.req.raw, c.env);
 
-    const device = devices.authenticate(getCookie(c, DEVICE_COOKIE));
-    if (!device) {
-      return c.req.method === 'GET' && (c.req.header('accept') ?? '').includes('text/html')
-        ? notPaired(c, host)
-        : c.text('Not paired', 401);
-    }
-    // A phone can't make or revoke devices, so a stolen one can't dig itself in.
-    if (c.req.path === DEVICES_PATH || c.req.path.startsWith(`${DEVICES_PATH}/`))
-      return c.text('Forbidden: devices are managed on the machine itself', 403);
+    // #249: the manifest and icons, which hold nothing private and which the install flow may
+    // fetch without the cookie. Exact paths only (manifest.ts).
+    if (!(c.req.method === 'GET' && PUBLIC_PATHS.has(c.req.path))) {
+      const device = devices.authenticate(getCookie(c, DEVICE_COOKIE));
+      if (!device) {
+        return c.req.method === 'GET' && (c.req.header('accept') ?? '').includes('text/html')
+          ? notPaired(c, host)
+          : c.text('Not paired', 401);
+      }
+      // A phone can't make or revoke devices, so a stolen one can't dig itself in.
+      if (c.req.path === DEVICES_PATH || c.req.path.startsWith(`${DEVICES_PATH}/`))
+        return c.text('Forbidden: devices are managed on the machine itself', 403);
 
-    c.set(DEVICE_VAR, device);
-    const socket = (c.env as { incoming?: { socket?: Connection } } | undefined)?.incoming?.socket;
-    if (socket) devices.track(device.id, socket);
+      c.set(DEVICE_VAR, device);
+      const socket = (c.env as { incoming?: { socket?: Connection } } | undefined)?.incoming
+        ?.socket;
+      if (socket) devices.track(device.id, socket);
+    }
     await next();
     // Nothing private stays in a phone's browser cache, and a revoked phone gets the page that
     // says so, not a cached shell. Vite's hashed bundles are public code, safe to keep.

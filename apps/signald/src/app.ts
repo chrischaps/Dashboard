@@ -24,6 +24,7 @@ import { Uploads } from './uploads/uploads.js';
 import { vaultQuery, type VaultQuery } from './vault/query.js';
 import { Devices } from './remote/devices.js';
 import { localPortOf, remoteGate } from './remote/gate.js';
+import { MANIFEST_PATH, manifestFor } from './remote/manifest.js';
 import {
   guardHostAndOrigin,
   refuseForwarded,
@@ -115,6 +116,12 @@ export function createApp(config: Config, services: Services = {}): Hono {
       : loopback(c, next),
   );
   app.use('*', requireTokenToAct(config.token));
+
+  // #249: what makes Signal installable, named for the machine this request came in on.
+  app.get(MANIFEST_PATH, (c) => {
+    c.header('Content-Type', 'application/manifest+json');
+    return c.body(JSON.stringify(manifestFor(c.req.header('host') ?? '')));
+  });
 
   // 2. API routes.
   const api = new Hono();
