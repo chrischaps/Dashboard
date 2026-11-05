@@ -40,7 +40,7 @@ export function lagLine(
       const mark = s.missed ? `✕ ${s.missed}` : '✓';
       return `${LAG_SOURCE_LABEL[s.source]}: ${p90} of ${lagText(s.targetMs)}, max ${lagText(s.hour.max)} ${mark}`;
     });
-  const head = `How far Signal trails GitHub, the last hour (${lag.hour.n} changes). Target: p90 within the time given, never over ${lagText(LAG_MAX_MS)}.`;
+  const head = `How far Signal trails GitHub, the last hour (${lag.hour.n} ${lag.hour.n === 1 ? 'change' : 'changes'}). Target: p90 within the time given, never over ${lagText(LAG_MAX_MS)}.`;
   const foot = paused ? 'Signal is paused for the budget, so the wait is expected.' : null;
   return {
     text: `behind by ~${lagText(lag.hour.p50)} (p90 ${lagText(lag.hour.p90)})`,
