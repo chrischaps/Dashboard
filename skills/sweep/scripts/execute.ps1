@@ -9,7 +9,8 @@
   `git worktree remove` (never --force, never rm -rf) and `git worktree prune`, after the
   git-ignored folder links inside (pnpm's junctions) are unlinked, since git follows them.
   Cargo caches, and the git-ignored target/ inside a worktree being removed, are
-  deleted in parallel. Desktop sessions are never touched; they're listed for the
+  deleted in parallel. So is the target/ of a worktree that stays (#254), each after one more
+  look at sessions and processes as it starts; the worktree itself is never touched. Desktop sessions are never touched; they're listed for the
   user to close. It never runs `claude purge`.
 
   It executes a plan only by its hash (#29): -PlanHash must be the hash the user saw, and
@@ -84,6 +85,16 @@ function Get-Fresh([string]$RepoPath) {
     return $k
 }
 
+# The issue a worktree is tied to, read once per sweep.
+function Get-LiveIssue([string]$K, $Info, $N) {
+    if (-not $N) { return $null }
+    if (-not $issueCache.ContainsKey("$K#$N")) {
+        $st = Get-IssueStates $Info.owner $Info.name @($N)
+        $issueCache["$K#$N"] = $(if ($st.ContainsKey($N)) { $st[$N] } else { $null })
+    }
+    return $issueCache["$K#$N"]
+}
+
 # Re-derives a worktree's verdict from live state. Returns $null when it is still safe,
 # or the reason it no longer is.
 function Test-WorktreeStillSafe($Item, [switch]$Quick) {
@@ -99,19 +110,19 @@ function Test-WorktreeStillSafe($Item, [switch]$Quick) {
     $info = $repoCache[$k]
     $git = Get-WorktreeGit $wt $info.defaultRef
     $n = Get-WorktreeIssueNumber $wt
-    if (-not $issueCache.ContainsKey("$k#$n") -and $n) {
-        $st = Get-IssueStates $info.owner $info.name @($n)
-        $issueCache["$k#$n"] = $(if ($st.ContainsKey($n)) { $st[$n] } else { $null })
-    }
     $claims = $claimCache[$k]
+    # Read last, so the pid is checked as close to the unlock in phase 3 as it can be (#256).
+    $liveTable = Get-ProcessTable
     $e = [pscustomobject]@{
-        locked = $wt.locked; prunable = $wt.prunable; git = $git; issueNumber = $n; issue = $issueCache["$k#$n"]
+        locked = $wt.locked; lock = (Get-WorktreeLock $wt $liveTable); prunable = $wt.prunable; git = $git; issueNumber = $n; issue = (Get-LiveIssue $k $info $n)
         claimsKnown = ($null -ne $claims); claim = $(if ($claims -and $n -and $claims.ContainsKey($n)) { $claims[$n] } else { $null })
         liveSessions = @(Get-SessionsIn $wt.path $script:sessions); defaultRef = $info.defaultRef
-        usedBy = @(Get-ProcessesUsing (Get-ProcessTable) $wt.path)
+        usedBy = @(Get-ProcessesUsing $liveTable $wt.path)
     }
     $vr = Get-WorktreeVerdict $e
     if ($vr[0] -ne 'safe') { return "Now $($vr[0]): $($vr[1])" }
+    # Only the lock the plan showed, and called dead, is ever cleared.
+    if ($wt.locked -and $wt.lockReason -cne $ev.lockReason) { return "It was locked since the plan: $($wt.lockReason)" }
     if ($Item.kind -eq 'worktree' -and $git.exists -and $wt.head -ne $ev.head) { return "HEAD moved since the plan ($($ev.head.Substring(0,8)) -> $($wt.head.Substring(0,8)))." }
     return $null
 }
@@ -125,6 +136,37 @@ function Test-CacheStillSafe($Item) {
     $e = [pscustomobject]@{ usedBy = @(Get-ProcessesUsing $table $p); hoursSinceWrite = ((Get-Date) - (Get-LastWrite $p)).TotalHours }
     $vr = Get-CacheVerdict $e
     if ($vr[0] -ne 'safe') { return "Now $($vr[0]): $($vr[1])" }
+    return $null
+}
+
+# The target/ of a worktree that stays (#254). Whatever the plan's path and evidence say, it
+# must be the target/ directly inside a linked worktree that git lists for this repo, so a
+# forged plan can't aim the deletion at a main checkout or anywhere else.
+function Test-WorktreeTargetStillSafe($Item, [switch]$Quick) {
+    $ev = $Item.evidence
+    if (-not $ev.repoPath -or (Split-Path -Leaf $Item.path) -ne 'target') { return 'Not a target/ folder; refusing.' }
+    $k = Get-Fresh $ev.repoPath
+    if ($Quick) {
+        $claimCache[$k] = Get-Claims $ev.repoPath
+        $wtCache[$k] = @(Get-Worktrees $ev.repoPath)
+        $script:sessions = @(Get-ClaudeSessions (Get-ProcessTable))
+    }
+    $parent = ConvertTo-NormPath (Split-Path -Parent $Item.path)
+    $wt = $wtCache[$k] | Where-Object { (ConvertTo-NormPath $_.path) -eq $parent } | Select-Object -First 1
+    if (-not $wt) { return 'Not the target/ of a linked worktree of its repo; refusing.' }
+    $t = Get-WorktreeTargetFacts $wt.path
+    if (-not $t) { return 'Already gone.' }
+    $n = Get-WorktreeIssueNumber $wt
+    $claims = $claimCache[$k]
+    $e = [pscustomobject]@{
+        locked = $wt.locked; issueNumber = $n; issue = (Get-LiveIssue $k $repoCache[$k] $n)
+        claimsKnown = ($null -ne $claims); claim = $(if ($claims -and $n -and $claims.ContainsKey($n)) { $claims[$n] } else { $null })
+        liveSessions = @(Get-SessionsIn $wt.path $script:sessions)
+        usedBy = @(Get-ProcessesUsing (Get-ProcessTable) $wt.path)
+    }
+    $vr = Get-WorktreeTargetVerdict $e $t
+    if ($vr[0] -ne 'safe') { return "Now $($vr[0]): $($vr[1])" }
+    if ($wt.head -ne $ev.head) { return "HEAD moved since the plan, so someone is working here ($("$($ev.head)".Substring(0,8)) -> $($wt.head.Substring(0,8)))." }
     return $null
 }
 
@@ -195,6 +237,7 @@ foreach ($i in $wanted) {
     if ($i.action.manual) { Add-Result $i 'manual' $i.action.note; continue }
     $why = $(switch ($i.kind) {
         'worktree'    { Test-WorktreeStillSafe $i }
+        'worktree-target' { Test-WorktreeTargetStillSafe $i }
         'cargo-cache' { Test-CacheStillSafe $i }
         'session'     { Test-SessionStillSafe $i }
         default       { "Sweep doesn't execute $($i.kind) items." }
@@ -213,7 +256,8 @@ if ($DryRun) {
         # A session stops by the live short id (phase 4), whatever a plan from before #170 holds:
         # the dry run names what would run, not the full uuid that failed (#205).
         if ($i.kind -eq 'session') { $live = Find-Live $i.evidence.sessionId; if ($live -and $live.stopId) { $cmd = @('claude', 'stop', $live.stopId) } }
-        Add-Result $i 'would-run' (($cmd | ForEach-Object { if ($_ -match '\s') { "'$_'" } else { $_ } }) -join ' ')
+        $unlock = $(if ($i.kind -eq 'worktree' -and $i.evidence.locked) { "git -C '$($i.evidence.repoPath)' worktree unlock '$($i.path)', then " } else { '' })
+        Add-Result $i 'would-run' ($unlock + (($cmd | ForEach-Object { if ($_ -match '\s') { "'$_'" } else { $_ } }) -join ' '))
     }
 }
 else {
@@ -255,13 +299,34 @@ else {
         $deleted[(ConvertTo-NormPath $j.Path)] = $r
         Say ("    {0} {1} ({2:N0} s)" -f $(if ($r.Gone) { 'gone' } else { 'LEFT' }), $j.Path, ($r.Ms / 1000)) $(if ($r.Gone) { 'DarkGray' } else { 'Red' })
     }
-    $pool.Close()
-    Remove-Item -LiteralPath $empty -Force
 
     foreach ($i in @($approved | Where-Object { $_.kind -eq 'cargo-cache' })) {
         $r = $deleted[(ConvertTo-NormPath $i.path)]
         if ($r.Gone) { Add-Result $i 'done' 'Deleted.' $r.Ms } else { Add-Result $i 'failed' 'Some files could not be deleted (in use?).' $r.Ms }
     }
+
+    # The target/ of each worktree that stays (#254), in parallel too. Sessions and processes
+    # are read again only once a slot is free, so that look is the last thing before rd runs,
+    # not something a long queue has made stale. A deleted target/ under a live build is the one
+    # thing this can do wrong.
+    $targetJobs = New-Object System.Collections.ArrayList
+    foreach ($i in @($approved | Where-Object { $_.kind -eq 'worktree-target' })) {
+        while (@($targetJobs | Where-Object { -not $_.H.IsCompleted }).Count -ge $Throttle) { Start-Sleep -Milliseconds 200 }
+        $why = Test-WorktreeTargetStillSafe $i -Quick
+        if ($why) { Add-Result $i 'skipped' $why; Say "  skip  $($i.label): $why" 'Yellow'; continue }
+        $ps = [powershell]::Create(); $ps.RunspacePool = $pool
+        [void]$ps.AddScript($remover).AddArgument($i.path).AddArgument($empty)
+        [void]$targetJobs.Add([pscustomobject]@{ PS = $ps; H = $ps.BeginInvoke(); Item = $i })
+    }
+    foreach ($j in $targetJobs) {
+        $r = @($j.PS.EndInvoke($j.H)) | Select-Object -First 1
+        $j.PS.Dispose()
+        Say ("    {0} {1} ({2:N0} s)" -f $(if ($r.Gone) { 'gone' } else { 'LEFT' }), $j.Item.path, ($r.Ms / 1000)) $(if ($r.Gone) { 'DarkGray' } else { 'Red' })
+        if ($r.Gone) { Add-Result $j.Item 'done' 'Deleted the build output; the worktree stays.' $r.Ms }
+        else { Add-Result $j.Item 'failed' 'Some files could not be deleted (in use?). The next build rebuilds what went.' $r.Ms }
+    }
+    $pool.Close()
+    Remove-Item -LiteralPath $empty -Force
 
     # ------------------------------------------------------------ phase 3: worktrees, one at a time
 
@@ -271,8 +336,17 @@ else {
         $why = Test-WorktreeStillSafe $i -Quick
         if ($why) { Add-Result $i 'skipped' $why $sw.ElapsedMilliseconds; Say "  skip  $($i.label): $why" 'Yellow'; continue }
         $repoPath = $i.evidence.repoPath
+        # The re-check above just found this lock dead, and the one the plan showed (#256).
+        # git refuses to remove or prune a locked worktree, and there is no --force here.
+        $liveWt = $wtCache[(ConvertTo-NormPath $repoPath)] | Where-Object { (ConvertTo-NormPath $_.path) -eq (ConvertTo-NormPath $i.path) } | Select-Object -First 1
+        $unlocked = ''
+        if ($liveWt.locked) {
+            $u = Invoke-Git $repoPath @('worktree', 'unlock', $i.path)
+            if ($u.Code -ne 0) { $msg = "git worktree unlock: $(@($u.Out) -join ' ')"; Add-Result $i 'failed' $msg $sw.ElapsedMilliseconds; Say "  FAILED  $($i.label): $msg" 'Red'; continue }
+            $unlocked = 'git worktree unlock, '
+        }
         $touched[(ConvertTo-NormPath $repoPath)] = $repoPath
-        if ($i.action.type -eq 'worktree-prune') { Add-Result $i 'done' 'Pruned.' $sw.ElapsedMilliseconds; continue }
+        if ($i.action.type -eq 'worktree-prune') { Add-Result $i 'done' "$($unlocked)Pruned." $sw.ElapsedMilliseconds; continue }
         $why = Remove-IgnoredLinks $i.path
         if ($why) { Add-Result $i 'failed' $why $sw.ElapsedMilliseconds; Say "  FAILED  $($i.label): $why" 'Red'; continue }
         $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
@@ -280,7 +354,7 @@ else {
         $msg = (& git -c core.longpaths=true -C $repoPath worktree remove $i.path 2>&1 | ForEach-Object { "$_" }) -join ' '
         $code = $LASTEXITCODE
         $ErrorActionPreference = $prev
-        if ($code -eq 0 -and -not (Test-Path -LiteralPath $i.path)) { Add-Result $i 'done' 'git worktree remove' $sw.ElapsedMilliseconds; Say "  removed $($i.label)" 'Green' }
+        if ($code -eq 0 -and -not (Test-Path -LiteralPath $i.path)) { Add-Result $i 'done' "$($unlocked)git worktree remove" $sw.ElapsedMilliseconds; Say "  removed $($i.label)" 'Green' }
         else { $msg += Get-Leftovers $i.path; Add-Result $i 'failed' "git worktree remove: $msg" $sw.ElapsedMilliseconds; Say "  FAILED  $($i.label): $msg" 'Red' }
     }
     foreach ($rp in $touched.Values) { [void](Invoke-Git $rp @('worktree', 'prune')) }

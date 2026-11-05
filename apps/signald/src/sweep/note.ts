@@ -34,6 +34,9 @@ export function sweepNote(input: {
   const results = report.results;
   const of = (o: SweepResult['outcome']) => results.filter((r) => r.outcome === o);
   const done = of('done');
+  // A worktree that lost only its target/ wasn't removed, and the note doesn't say it was (#254).
+  const targets = done.filter((r) => r.kind === 'worktree-target');
+  const removed = done.filter((r) => r.kind !== 'worktree-target');
   const skipped = of('skipped');
   const failed = [...of('failed'), ...of('refused')];
   const workCount = workKept(kept);
@@ -68,17 +71,30 @@ export function sweepNote(input: {
   );
   if (ram > 0) add(`- **${size(ram)} RAM** from the background sessions it stopped.`);
   add(
-    `- ${done.length} removed, ${skipped.length} skipped because live state changed, ${failed.length} failed.`,
+    `- ${removed.length} removed, ${targets.length} worktree target/ cleared, ${skipped.length} skipped because live state changed, ${failed.length} failed.`,
     '',
     'Every item was checked again against live state just before it ran: worktrees by',
     '`git worktree remove` (never `--force`) and `git worktree prune`, background sessions by',
-    '`claude stop`, and only build caches deleted outright.',
+    '`claude stop`, and only build caches and build output deleted outright.',
   );
 
-  if (done.length > 0) {
+  if (removed.length > 0) {
     add('', '## Removed', '', '| Item | Kind | Size | How |', '|---|---|---|---|');
-    for (const r of done)
+    for (const r of removed)
       add(`| ${cell(r.label ?? r.id)} | ${r.kind} | ${itemSize(r)} | ${cell(r.reason)} |`);
+  }
+  if (targets.length > 0) {
+    const bytes = targets.reduce((n, r) => n + (r.sizeBytes ?? 0), 0);
+    add(
+      '',
+      `## Build output cleared, worktrees kept: ${size(bytes)}`,
+      '',
+      'Only the git-ignored `target/` went. Each worktree, its branch and its files are as they were.',
+      '',
+      '| target/ | Size |',
+      '|---|---|',
+    );
+    for (const r of targets) add(`| ${cell(r.label ?? r.id)} | ${itemSize(r)} |`);
   }
   if (skipped.length > 0) {
     add('', '## Skipped: live state changed since the plan', '');

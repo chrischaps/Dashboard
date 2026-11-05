@@ -235,50 +235,67 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
     if (reading) ctx.quota(reading);
   };
   let quotaFailing = false;
-  // #179: the hour's budget, as the lowest `remaining` read before its reset. GitHub's counter
-  // isn't strictly monotonic (75, 423, 137 in a row on 2026-10-30), so a high reading never
-  // raises it; a later reset starts the next hour. `first` and `own` say how much of the drop
-  // since the hour's first reading was Signal's: the rest is the agents and other machines.
-  let budget: {
+  // #179: the hour's budget, as the lowest `remaining` read before its reset; a high reading
+  // never raises it. `first` and `own` say how much of the drop since the hour's first reading
+  // was Signal's: the rest is the agents and other machines.
+  //
+  // #265: GitHub charges each GraphQL request to one of two counters, each with its own reset a
+  // few seconds from the other's (docs/spikes/github-rate-limits.md). Mixed into one budget, the
+  // gap between them (4,400 left on one, 3,300 on the other on 2026-11-05) read as 1,100 points
+  // the agents had spent, a trend of hundreds a minute, and pacing went to its maximum for the
+  // hour. So each counter, told apart by its reset, keeps its own hour, and is measured only
+  // against the readings that came back on it.
+  type Counter = {
     remaining: number;
     limit: number | null;
     resetMs: number;
     first: number;
     firstAt: number;
     own: number;
-  } | null = null;
+  };
+  const counters = new Map<number, Counter>();
   let pacing = false;
+
+  /** The counters whose hour hasn't reset yet, tightest first. */
+  const live = (at: number): Counter[] => {
+    for (const [resetMs] of counters) if (resetMs <= at) counters.delete(resetMs);
+    return [...counters.values()].sort((a, b) => a.remaining - b.remaining);
+  };
+  /** The tightest counter: the reserve and the Field's hint go by it. */
+  const tightest = (at: number): Counter | null => live(at)[0] ?? null;
 
   const note = (res: GhResponse) => {
     const read = rateLimitBudget(res);
     if (!read) return;
     const at = now().getTime();
-    if (!budget || read.resetMs > budget.resetMs + 60_000 || budget.resetMs <= at)
-      budget = { ...read, first: read.remaining, firstAt: at, own: 0 };
-    else
-      budget = {
-        ...budget,
-        remaining: Math.min(budget.remaining, read.remaining),
-        own: budget.own + (res.body?.data?.rateLimit?.cost ?? 0),
-      };
+    const cost = res.body?.data?.rateLimit?.cost ?? 0;
+    live(at);
+    const counter = counters.get(read.resetMs);
+    if (!counter)
+      counters.set(read.resetMs, { ...read, first: read.remaining, firstAt: at, own: 0 });
+    else {
+      counter.remaining = Math.min(counter.remaining, read.remaining);
+      counter.own += cost;
+      counter.limit = read.limit ?? counter.limit;
+    }
   };
 
-  /** Points a minute the rest of the account is spending this hour; 0 until there's a trend. */
-  const othersPerMinute = (at: number): number => {
-    if (!budget) return 0;
-    const minutes = (at - budget.firstAt) / 60_000;
+  /** Points a minute the rest of the account spends on `c` this hour; 0 until there's a trend. */
+  const othersPerMinute = (c: Counter, at: number): number => {
+    const minutes = (at - c.firstAt) / 60_000;
     if (minutes < TREND_MINUTES) return 0;
-    return Math.max(0, budget.first - budget.remaining - budget.own) / minutes;
+    return Math.max(0, c.first - c.remaining - c.own) / minutes;
   };
 
   /** Records a wait GitHub asked for, or the reserve calls for. True if polling should stop now. */
   const honour = (res: GhResponse, stderr: string): boolean => {
     note(res);
     const at = now().getTime();
+    const low = tightest(at);
     const wait: RateLimitWait | null =
       rateLimitWait(res, new Date(at), { reserve, stderr }) ??
-      (budget && budget.remaining < reserve && budget.resetMs > at
-        ? { untilMs: budget.resetMs, why: `${budget.remaining} points left`, kind: 'reserve' }
+      (low && low.remaining < reserve
+        ? { untilMs: low.resetMs, why: `${low.remaining} points left`, kind: 'reserve' }
         : null);
     if (!wait) return false;
     // GitHub's own word wins over the reserve when both end at once.
@@ -298,33 +315,50 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
    * since the agents' work matters more than a fresher Signal. Never more than turns a minute
    * into the quiet wait, so the data thins out instead of stopping dead at the reserve.
    */
-  const pace = (at: number): number => {
-    if (!budget || budget.resetMs <= at) return 1;
-    const spare = budget.remaining - reserve;
+  const paceOn = (c: Counter, at: number): number => {
+    const spare = c.remaining - reserve;
     if (spare <= 0) return Infinity;
-    const minutes = (budget.resetMs - at) / 60_000;
+    const minutes = (c.resetMs - at) / 60_000;
+    // All of Signal's spend is counted against each counter, though it splits across both:
+    // GitHub's choice of counter isn't known, so the guess errs toward leaving points.
     const wanted =
       minutes * [...repos.values()].reduce((sum, s) => sum + s.cost / (s.intervalMs / 60_000), 0);
-    const left = spare - othersPerMinute(at) * minutes;
+    const left = spare - othersPerMinute(c, at) * minutes;
     const most = quietMs / activeMs;
     return left <= 0 ? most : Math.min(most, Math.max(1, wanted / left));
   };
 
-  /** When a repo polled at `at` is next due: its interval, paced, but never stretched past the reset. */
+  /** The pace the most pressed counter calls for, and that counter (#265). */
+  const pressed = (at: number): { p: number; on: Counter | null } => {
+    let best: { p: number; on: Counter | null } = { p: 1, on: null };
+    for (const c of live(at)) {
+      const p = paceOn(c, at);
+      if (p > best.p) best = { p, on: c };
+    }
+    return best;
+  };
+  const pace = (at: number): number => pressed(at).p;
+
+  /**
+   * When a repo polled at `at` is next due: its interval, paced. A paced wait never runs past the
+   * quiet wait (#265: pacing multiplies the repo's own interval, so a quiet repo at four minutes
+   * once waited an hour), nor past the reset when that's sooner.
+   */
   const nextPoll = (at: number, intervalMs: number): number => {
-    const p = pace(at);
+    const { p, on } = pressed(at);
     // Below the reserve the pace is Infinity, and the pause says so instead.
     const stretching = p > 1 && Number.isFinite(p);
     if (stretching !== pacing) {
       pacing = stretching;
       log(
-        pacing
-          ? `pacing: ${budget!.remaining - reserve} points above the reserve until ${new Date(budget!.resetMs).toISOString()}, the rest of the account spending ${Math.round(othersPerMinute(at))} a minute; polls stretched ×${p.toFixed(1)}`
+        pacing && on
+          ? `pacing: ${on.remaining - reserve} points above the reserve until ${new Date(on.resetMs).toISOString()}, the rest of the account spending ${Math.round(othersPerMinute(on, at))} a minute; polls stretched ×${p.toFixed(1)}`
           : 'pacing off: the budget lasts until the reset',
       );
     }
-    if (p === 1) return at + intervalMs;
-    return Math.min(at + intervalMs * p, Math.max(at + intervalMs, budget!.resetMs));
+    if (p === 1 || !on) return at + intervalMs;
+    const ceiling = Number.isFinite(p) ? Math.min(on.resetMs, at + quietMs) : on.resetMs;
+    return Math.min(at + intervalMs * p, Math.max(at + intervalMs, ceiling));
   };
 
   /** Why the poller is waiting and until when, for the Field's GitHub health (#179). */
@@ -341,6 +375,7 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
         hint: `Reading resumes by ${until} on its own. The GitHub meter in the Field's header shows who spent the hour.`,
       };
     const points = (n: number) => n.toLocaleString('en-US');
+    const budget = tightest(now().getTime());
     const left = budget
       ? `${points(budget.remaining)}${budget.limit ? ` of ${points(budget.limit)}` : ''} GitHub points are left this hour. `
       : '';

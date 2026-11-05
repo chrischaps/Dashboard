@@ -112,12 +112,16 @@ const ok = (repo: RepoFixture, remaining = 4000): RunResult => ({
  * A good answer from an active repo, with `remaining` points left before RESET and a poll that
  * cost `cost` (#179).
  */
-function paced(remaining: number, opts: { cost?: number; limit?: number } = {}): RunResult {
-  const json = body({ open: [issueNode(1, '2026-10-28T11:50:00Z')] });
+function paced(
+  remaining: number,
+  opts: { cost?: number; limit?: number; reset?: number; quiet?: boolean } = {},
+): RunResult {
+  // A quiet repo's only issue was last touched a week ago, so its interval doubles (#265).
+  const json = body({ open: [issueNode(1, opts.quiet ? undefined : '2026-10-28T11:50:00Z')] });
   json.data.rateLimit.cost = opts.cost ?? 1;
   const headers: Record<string, number> = {
     'X-Ratelimit-Remaining': remaining,
-    'X-Ratelimit-Reset': RESET,
+    'X-Ratelimit-Reset': opts.reset ?? RESET,
   };
   if (opts.limit) headers['X-Ratelimit-Limit'] = opts.limit;
   return { stdout: http(200, headers, json), stderr: '', exitCode: 0 };
@@ -687,6 +691,80 @@ describe('github rate limits (simulated; no real quota is used)', () => {
     await poller.tick();
     expect(poller.pace()).toBeGreaterThan(1);
     expect(poller.schedule().get('a/c')!.nextAt).toBe(RESET * 1000);
+  });
+
+  it('never paces a quiet repo past the quiet wait, however long its interval (#265)', async () => {
+    // Flint on 2026-11-05: a quiet repo at four minutes, pace at its maximum, the reset 55
+    // minutes off. Four minutes x15 is an hour, so only the reset ended the wait.
+    const reset = Math.floor(T0 / 1000) + 62 * 60;
+    let remaining = 4_000;
+    const { store, clock, poller } = setup(() => paced(remaining, { cost: 4, reset, quiet: true }));
+    store.publish({ kind: 'project.upserted', project: project('a/flint') });
+    const state = () => poller.schedule().get('a/flint')!;
+    // New, then quiet: one minute, two, four.
+    for (const wait of [60_000, 120_000, 240_000]) {
+      await poller.tick();
+      expect(poller.pace()).toBe(1);
+      expect(state().nextAt - clock.at()).toBe(wait);
+      clock.advance(wait);
+    }
+    // At T0+7m: ten points above the reserve, so the pace is 15, and the reset is 55 minutes off.
+    remaining = 1_510;
+    await poller.tick();
+    expect(poller.pace()).toBe(15);
+    expect(reset * 1000 - clock.at()).toBe(55 * 60_000);
+    expect(state().nextAt - clock.at()).toBe(15 * 60_000);
+    expect(poller.pausedUntil()).toBe(0);
+  });
+
+  it("keeps GitHub's two counters apart, so their gap is not the agents spending (#265)", async () => {
+    // Each request lands on one of two counters, resetting nine seconds apart: 4,400 left on
+    // one and 3,300 on the other. Signal spends 4 a minute; nobody else spends anything.
+    const resetA = Math.floor(T0 / 1000) + 30 * 60;
+    const resetB = resetA + 9;
+    let n = 0;
+    let ownA = 0;
+    let ownB = 0;
+    const { store, clock, poller, logs } = setup(() =>
+      n++ % 2 === 0
+        ? paced(4_400 - (ownA += 4), { cost: 4, reset: resetA })
+        : paced(3_300 - (ownB += 4), { cost: 4, reset: resetB }),
+    );
+    store.publish({ kind: 'project.upserted', project: project('a/b') });
+    for (let m = 0; m < 10; m++) {
+      await poller.tick();
+      expect(poller.pace()).toBe(1);
+      expect(poller.schedule().get('a/b')!.nextAt).toBe(clock.at() + 60_000);
+      clock.advance(60_000);
+    }
+    expect(logs.join('\n')).not.toMatch(/pacing:/);
+  });
+
+  it('still paces on the tighter counter when the agents spend it (#265)', async () => {
+    // Counter B is the busy one: the agents spend 100 a minute on it, and what's above the
+    // reserve won't last the half hour. Counter A is idle. Signal thins to the quiet wait.
+    const resetA = Math.floor(T0 / 1000) + 30 * 60;
+    const resetB = resetA + 9;
+    let n = 0;
+    let minutes = () => 0;
+    const { store, clock, poller, logs } = setup(() =>
+      n++ % 2 === 0
+        ? paced(4_400, { cost: 0, reset: resetA })
+        : paced(2_830 - 100 * minutes(), { cost: 0, reset: resetB }),
+    );
+    minutes = () => (clock.at() - T0) / 60_000;
+    store.publish({ kind: 'project.upserted', project: project('a/b') });
+    // Readings alternate A, B, A, B...: B's first is at one minute, so its trend starts at four.
+    for (let m = 0; m < 4; m++) {
+      await poller.tick();
+      expect(poller.pace()).toBe(1);
+      clock.advance(60_000);
+    }
+    await poller.tick();
+    expect(poller.pace()).toBe(15);
+    expect(poller.schedule().get('a/b')!.nextAt).toBe(clock.at() + 15 * 60_000);
+    expect(logs.join('\n')).toMatch(/the rest of the account spending 67 a minute/);
+    expect(logs.join('\n')).toContain(new Date(resetB * 1000).toISOString());
   });
 
   it('runs as a collector through a limit without an unhandled error', async () => {
