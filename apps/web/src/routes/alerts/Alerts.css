@@ -1,0 +1,150 @@
+/* --- What's waiting, and this phone's alerts (#250) -------------------------------------- */
+
+.alerts {
+  width: min(560px, 100%);
+  margin: 0 auto;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.alerts .pane-content {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  font-size: var(--fs-body);
+}
+
+.alerts-note {
+  margin: 0;
+  color: var(--muted);
+}
+
+.alerts-error {
+  margin: 0;
+  color: var(--attention);
+}
+
+.alerts-list,
+.alerts-kinds {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.alerts-list li + li,
+.alerts-kinds li + li {
+  border-top: 1px solid var(--edge-faint);
+}
+
+.alerts-row {
+  min-height: 44px;
+  padding: 10px 0;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 2px 12px;
+  color: inherit;
+  text-decoration: none;
+}
+
+a.alerts-row:hover .alerts-title,
+a.alerts-row:focus-visible .alerts-title {
+  color: var(--signal);
+}
+
+.alerts-kind {
+  grid-column: 1 / -1;
+  font-size: var(--fs-label);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--signal);
+}
+
+.alerts-kind[data-kind='failed'],
+.alerts-kind[data-kind='stalled'] {
+  color: var(--attention);
+}
+
+.alerts-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.alerts-where {
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.alerts-toggle {
+  min-height: 44px;
+  padding: 10px 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  cursor: pointer;
+}
+
+.alerts-toggle input {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin: 2px 0 0;
+  accent-color: var(--signal);
+}
+
+.alerts-toggle span {
+  display: flex;
+  flex-direction: column;
+}
+
+.alerts-toggle strong {
+  font-weight: 500;
+}
+
+.alerts-toggle small {
+  color: var(--muted);
+}
+
+.alerts-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.alerts-button {
+  min-height: 44px;
+  padding: 0 16px;
+  background: rgb(92 225 255 / 0.1);
+  border: 1px solid var(--signal);
+  color: var(--signal);
+  font: inherit;
+  cursor: pointer;
+}
+
+.alerts-button.alerts-quiet {
+  background: none;
+  border-color: var(--edge);
+  color: var(--muted);
+}
+
+.alerts-button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* A phone's bar has one more link than the desktop's, and has to fit it all. */
+@media (max-width: 600px) {
+  .shell-bar {
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+
+  .shell-bar .shell-alerts {
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+  }
+}

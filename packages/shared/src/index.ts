@@ -80,5 +80,11 @@ export * from './claims-kit.ts';
 export * from './decision-memo.ts';
 // Epics (#134): tracking issues, and when one is ready to close out.
 export * from './epics.ts';
+// #167, #250: epic runs held and stalled, as every view and a phone's alerts count them.
+export * from './epic-runs.ts';
+// #78, #250: where an open PR stands, and which are ready for review.
+export * from './review-queue.ts';
+// #250: what tells a phone, and what it may say.
+export * from './alerts.ts';
 // #154: hiding a project from the UI, and bringing it back.
 export * from './hidden.ts';

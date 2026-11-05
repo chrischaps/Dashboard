@@ -22,6 +22,7 @@ import { run } from './run.js';
 import { statusLineDefaults, type StatusLineDeps } from './statusline/wire.js';
 import { Uploads } from './uploads/uploads.js';
 import { vaultQuery, type VaultQuery } from './vault/query.js';
+import { Alerts } from './remote/alerts.js';
 import { Devices } from './remote/devices.js';
 import { localPortOf, remoteGate } from './remote/gate.js';
 import {
@@ -89,6 +90,8 @@ export interface Services {
   claimsKit?: RouteDeps['claimsKit'];
   /** #247: paired devices. Defaults to `<home>/devices.json`. */
   devices?: Devices;
+  /** #250: what tells a paired phone. Defaults to `<home>/alerts.json`, and never starts itself. */
+  alerts?: Alerts;
   /** #247: this machine's tailnet names, which turn on the remote listener's rules. */
   remoteHosts?: readonly string[];
 }
@@ -174,6 +177,14 @@ export function createApp(config: Config, services: Services = {}): Hono {
     claimsKit: services.claimsKit,
     devices,
     remoteHosts,
+    alerts:
+      services.alerts ??
+      new Alerts({
+        path: join(config.home, 'alerts.json'),
+        vapidPath: join(config.home, 'vapid.json'),
+        snapshot: () => store.snapshot(),
+        deviceIds: () => devices.list().map((d) => d.id),
+      }),
   };
   for (const mount of ROUTES) mount(api, deps);
   app.route('/api', api);

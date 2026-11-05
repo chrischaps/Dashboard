@@ -24,6 +24,8 @@ import { vaultQuery } from './vault/query.js';
 import { Store } from './store/store.js';
 import { installHook } from './statusline/wire.js';
 import { launchUrl } from './security.js';
+import { Alerts } from './remote/alerts.js';
+import { Devices } from './remote/devices.js';
 
 const config = loadConfig();
 // #158: the status line calls Signal's own copy of the usage hook, so it never names a
@@ -65,8 +67,18 @@ const registry = registryCollector({
 });
 // #228: Approve & merge asks it to read the merged PR's repo at once.
 const github = githubCollector({ reserve: registryConfig.githubReserve });
+// #250: one Devices and one Alerts, shared with the routes, so main.ts can start the watching.
+const devices = new Devices(join(config.home, 'devices.json'));
+const alerts = new Alerts({
+  path: join(config.home, 'alerts.json'),
+  vapidPath: join(config.home, 'vapid.json'),
+  snapshot: () => store.snapshot(),
+  deviceIds: () => devices.list().map((d) => d.id),
+});
 const app = createApp(config, {
   store,
+  devices,
+  alerts,
   ready,
   registry,
   ...(config.fake ? {} : { github }),
@@ -115,6 +127,9 @@ function retireAfter(projectId: string): number | null {
 
 const stopCollectors = await startCollectors(store, collectors);
 collectorsReady();
+// #250: a phone only hears from a machine that can be reached, and only after a first full look.
+const stopAlerts =
+  registryConfig.remoteHosts.length > 0 ? alerts.start((l) => store.subscribe(l)) : () => {};
 
 const server = serve(
   { fetch: app.fetch, hostname: config.host, port: config.port },
@@ -148,6 +163,7 @@ let stopping = false;
 const shutdown = async () => {
   if (stopping) return;
   stopping = true;
+  stopAlerts();
   await stopCollectors();
   server.close();
   remoteServer?.close();

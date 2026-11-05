@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { ALERTS_PAGE_PATH } from '@signal/shared';
 import type { CommandSource } from '../seams';
 
 // Pairing a phone with this machine's Signal (#247). Devices are managed from the machine itself:
@@ -31,3 +32,15 @@ export const deviceCommands: CommandSource = () =>
         },
       ]
     : [];
+
+/** #250: what's waiting, and on a phone, its alerts. */
+export const alertCommands: CommandSource = ({ navigate }) => [
+  {
+    id: 'alerts:open',
+    label: 'Alerts',
+    group: 'go',
+    hint: onLoopback() ? 'what would tell a phone now' : "what's waiting · this phone's alerts",
+    keywords: ['notifications', 'push', 'phone', 'waiting', 'needs you'],
+    run: () => navigate(ALERTS_PAGE_PATH),
+  },
+];
