@@ -14,6 +14,11 @@ export interface GitOptions {
   recountMs?: number;
   /** How often to check the store for projects and worktrees coming and going. */
   syncMs?: number;
+  /**
+   * #269: a project's remote-tracking refs moved, which a push from any of its checkouts does
+   * (and a fetch). main.ts points it at the GitHub nudger, so this collector needs no other.
+   */
+  onRemoteMoved?: (projectId: string) => void;
   log?: (message: string) => void;
 }
 
@@ -73,6 +78,7 @@ export function gitCollector(options: GitOptions = {}): Collector {
         try {
           const watcher = watch(gitDir, { recursive: true }, (_event, file) => {
             const what = classify(file);
+            if (options.onRemoteMoved && remoteRef(file)) options.onRemoteMoved(id);
             if (what === 'repo') schedule(id, (p) => (p.summary = true));
             else if (what) {
               const worktree = linkedWorktree(gitDir, what.worktree);
@@ -213,6 +219,13 @@ export function classify(
     return { worktree: parts[1], commit: rest === 'logs/HEAD' || rest === 'HEAD' };
   }
   return null;
+}
+
+/** Whether a path inside `.git` is a remote-tracking ref, as a push or a fetch moves (#269). */
+export function remoteRef(file: string | Buffer | null): boolean {
+  if (!file) return false;
+  const parts = file.toString().split(/[\\/]/);
+  return parts[0] === 'refs' && parts[1] === 'remotes' && !parts.at(-1)?.endsWith('.lock');
 }
 
 /** A linked worktree's folder, from `.git/worktrees/<name>/gitdir` (it holds `<path>/.git`). */

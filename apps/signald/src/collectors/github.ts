@@ -102,9 +102,13 @@ export function githubCollector(options: GithubOptions = {}): GithubCollector {
   const log = options.log ?? ((message) => console.log(`github: ${message}`));
   // Until it starts there's no poller, and a refresh has nothing to bring forward.
   let refresh: GithubCollector['refresh'] = () => {};
+  let read: GithubCollector['read'] = () => false;
+  let pace: GithubCollector['pace'] = () => 1;
   return {
     name: 'github',
     refresh: (projectId, pr) => refresh(projectId, pr),
+    read: (projectId) => read(projectId),
+    pace: () => pace(),
     start(ctx) {
       const poller = githubPoller(ctx, { ...options, log });
       let timer: NodeJS.Timeout | undefined;
@@ -129,18 +133,30 @@ export function githubCollector(options: GithubOptions = {}): GithubCollector {
       loop();
       // #228: a refresh wakes the loop rather than wait out its sleep (up to wakeMs). A tick
       // under way sees the refresh when it picks its next sleep, and a pause is left to run out.
-      refresh = (projectId, pr) => {
-        if (!poller.refresh(projectId, pr) || stopped || ticking) return;
+      const wake = () => {
+        if (stopped || ticking) return;
         if ((options.now ?? (() => new Date()))().getTime() < poller.pausedUntil()) return;
         clearTimeout(timer);
         loop();
       };
+      refresh = (projectId, pr) => {
+        if (poller.refresh(projectId, pr)) wake();
+      };
+      // #269: one read for this machine's own change, refused under a pause rather than queued.
+      read = (projectId) => {
+        if (stopped || !poller.read(projectId)) return false;
+        wake();
+        return true;
+      };
+      pace = () => poller.pace();
       // #181: the budget is read on its own clock, so the meter stays current while polling waits.
       void poller.readQuota();
       const quota = setInterval(() => void poller.readQuota(), options.quotaMs ?? 60_000);
       return async () => {
         stopped = true;
         refresh = () => {};
+        read = () => false;
+        pace = () => 1;
         clearTimeout(timer);
         clearInterval(quota);
         await running;
@@ -157,6 +173,14 @@ export interface GithubCollector extends Collector {
    * merged or closed. A pause for GitHub's limit or the reserve (#179) still runs its course.
    */
   refresh(projectId: string, pr?: number): void;
+  /**
+   * #269: reads `projectId` once, out of turn, for a change this machine just made (a push, a
+   * session settling); the nudger coalesces those and spaces them out. False, and nothing
+   * queued, while a pause holds or for a repo it doesn't read, so a pause spends nothing.
+   */
+  read(projectId: string): boolean;
+  /** How much the budget stretches every interval (#179); 1 before it starts. */
+  pace(): number;
 }
 
 export interface GithubPoller {
@@ -176,6 +200,11 @@ export interface GithubPoller {
    * schedule. False for a repo the poller doesn't read. `tick()` still honours a pause.
    */
   refresh(projectId: string, pr?: number): boolean;
+  /**
+   * #269: makes a repo due now, once, with no follow-up. False for a repo the poller doesn't
+   * read, and while a pause holds (GitHub's limit or the reserve): then nothing is queued.
+   */
+  read(projectId: string): boolean;
   /** Each repo's schedule, for tests and the manual script. */
   schedule(): ReadonlyMap<string, Readonly<RepoState>>;
 }
@@ -569,6 +598,14 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
       const at = now().getTime();
       state.soon = [...state.soon, at, at + followUpMs].sort((a, b) => a - b);
       if (pr !== undefined) state.awaiting.add(pr);
+      return true;
+    },
+    read(projectId) {
+      const state = repos.get(projectId);
+      const at = now().getTime();
+      if (!state || at < pausedUntil) return false;
+      // One already due now covers it.
+      if (!state.soon.some((t) => t <= at)) state.soon = [at, ...state.soon];
       return true;
     },
     schedule: () => repos,
