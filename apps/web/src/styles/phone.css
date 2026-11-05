@@ -1,0 +1,459 @@
+/*
+ * Signal on a phone (#249). Everything here sits inside a media query, and this file comes last,
+ * so desktop layouts are untouched by construction. Two questions, two queries:
+ *
+ *   - max-width: 760px   how much room is there? Layout, sizes, the dock.
+ *   - hover: none        is there a keyboard to hint at? What gets said.
+ *
+ * What it does, from looking at each screen at Pixel 8 Pro width: the jobs wanted most from a phone
+ * (what's waiting, stop, merge, launch) come first and within a thumb's reach, nothing is off to
+ * the side, and every target is at least 44 px.
+ */
+
+@media (max-width: 760px) {
+  :root {
+    --dock-h: 58px;
+    --dock-room: calc(var(--dock-h) + env(safe-area-inset-bottom));
+    --fs-body: 14px;
+    --fs-small: 13px;
+  }
+
+  /* --- Targets: 44 px, whatever the control --------------------------------------------- */
+
+  button,
+  select,
+  summary,
+  [role='button'],
+  a.button,
+  textarea,
+  input:not([type='checkbox'], [type='radio']) {
+    /* A floor, so it wins over whatever a component's own CSS says. */
+    min-height: 44px !important;
+  }
+  button,
+  summary,
+  [role='button'],
+  a.button {
+    min-width: 44px;
+  }
+  /* Typing at 16 px stays readable, and no browser zooms in to it. */
+  textarea,
+  input:not([type='checkbox'], [type='radio']),
+  select {
+    font-size: 16px;
+  }
+  /* A row of a virtualised diff has a fixed height that layout.ts counts on. */
+  .prdiff-row button {
+    min-width: 0;
+    min-height: 0 !important;
+  }
+  a.wordmark,
+  a.pshell-out,
+  a.pissue-n,
+  .ptable td a,
+  .iss-table td a,
+  .prfocus-actions a,
+  a.prfocus-issue,
+  a.ptable-more,
+  .prfocus-section a:not(.prfocus-body a) {
+    display: inline-flex;
+    align-items: center;
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .machine {
+    min-height: 44px;
+  }
+
+  /* A checkbox draws small and answers large. */
+  .iss-check input[type='checkbox'] {
+    appearance: none;
+    position: relative;
+    display: block;
+    width: 44px;
+    height: 44px;
+    margin: 0;
+    background: none;
+    cursor: pointer;
+  }
+  .iss-check input[type='checkbox']::before {
+    content: '';
+    position: absolute;
+    inset: 12px;
+    border: 1px solid var(--edge);
+    background: var(--ground-mid);
+  }
+  .iss-check input[type='checkbox']:checked::before {
+    border-color: var(--signal);
+    background: var(--signal);
+    box-shadow: inset 0 0 0 4px var(--ground-mid);
+  }
+  .iss-check {
+    width: 44px;
+    padding: 0 !important;
+  }
+
+  /* --- The thumb bar (ui/PhoneDock.tsx) ------------------------------------------------- */
+
+  .phone-dock {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    /* Over a pulled-forward project (50), under the tray, the overlays and the command bar. */
+    z-index: 52;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    padding-bottom: env(safe-area-inset-bottom);
+    background: rgb(5 10 17 / 0.92);
+    border-top: 1px solid var(--edge);
+    backdrop-filter: blur(var(--glass-blur));
+  }
+  .phone-dock-tab {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 1px;
+    height: var(--dock-h);
+    padding: 0 2px;
+    font: inherit;
+    font-size: 11px;
+    white-space: nowrap;
+    color: var(--muted);
+    background: none;
+    border: 0;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .phone-dock-tab:active {
+    color: var(--ice);
+    background: var(--glass-tint);
+  }
+  .phone-dock-glyph {
+    font-size: 15px;
+    line-height: 1.2;
+  }
+  .phone-dock-count {
+    position: absolute;
+    top: 6px;
+    left: calc(50% + 11px);
+    font-variant-numeric: tabular-nums;
+    font-size: 12px;
+    font-weight: 500;
+  }
+  .phone-dock-tab[aria-current='page'] {
+    color: var(--ice);
+    box-shadow: inset 0 2px 0 var(--edge-lit);
+  }
+  .phone-dock-tab[data-tone='attention'] {
+    color: var(--attention-ink);
+  }
+  .phone-dock-tab[data-tone='live'] {
+    color: var(--live);
+  }
+  .run-tray {
+    bottom: calc(var(--dock-room) + 10px);
+  }
+
+  /* --- The line down (ui/LinkNotice.tsx) ------------------------------------------------ */
+
+  .link-notice {
+    position: fixed;
+    left: 8px;
+    right: 8px;
+    bottom: calc(var(--dock-room) + 8px);
+    z-index: 53;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 10px 10px 14px;
+    font-size: var(--fs-small);
+    line-height: 1.45;
+    color: var(--text);
+    background: var(--ground-mid);
+    border: 1px solid var(--attention-edge);
+    box-shadow: 0 8px 32px rgb(0 0 0 / 0.6);
+  }
+  .link-notice-text {
+    margin: 0;
+  }
+  .link-notice-text b {
+    font-weight: 500;
+    color: var(--attention-ink);
+  }
+  .link-notice-age {
+    color: var(--muted);
+  }
+  .link-notice-retry {
+    padding: 0 12px;
+    font: inherit;
+    color: var(--on-accent);
+    background: var(--attention);
+    border: 0;
+    cursor: pointer;
+  }
+
+  /* --- The top bar: the dock has what it held ------------------------------------------- */
+
+  .shell-bar {
+    padding: 4px 16px 8px;
+    padding-top: calc(4px + env(safe-area-inset-top));
+  }
+  .shell-bar .cmdbar-open:not(.shell-alerts) {
+    display: none;
+  }
+  /* #250's way to a phone's alerts stays, at a thumb's size. */
+  .shell-alerts {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+
+  /* --- The Field: what's waiting first, then what's running, then every project ------- */
+
+  .field-view {
+    padding-bottom: calc(var(--dock-room) + 20px);
+  }
+  .field-bar > .label {
+    display: none;
+  }
+  .field-bar {
+    min-height: 0;
+  }
+  .field-side {
+    display: contents;
+  }
+  .field-side-item {
+    display: block;
+    width: 100%;
+    min-width: 0;
+    scroll-margin-top: 12px;
+  }
+  .field-side-item[data-side='needs-you'] {
+    order: -2;
+  }
+  .field-side-item[data-side='working'] {
+    order: -1;
+  }
+  .field-side-item[data-side='skills'] {
+    order: 1;
+  }
+  .field-side-item[data-side='stream'] {
+    order: 2;
+  }
+  .field-list {
+    width: 100%;
+    gap: 30px;
+  }
+
+  /* Halfway off the pane, so it doesn't sit on the pane's own footer. */
+  .field-hide {
+    display: flex;
+    align-items: center;
+    right: 12px;
+    transform: translateY(70%);
+  }
+
+  .working-main {
+    min-height: 44px;
+    justify-content: center;
+  }
+  .working-menu {
+    min-width: 44px;
+    opacity: 1;
+  }
+  .needs-row {
+    min-height: 44px;
+  }
+  .usage-face {
+    width: 100%;
+  }
+
+  /* --- A project: no chrome the dock already has, every tab showing --------------------- */
+
+  .pshell {
+    padding: calc(10px + env(safe-area-inset-top)) 16px calc(var(--dock-room) + 20px);
+  }
+  a.pshell-home,
+  .pshell-slash,
+  .pshell-back {
+    display: none;
+  }
+  .pshell-tabs {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0;
+    width: 100%;
+  }
+  .pshell-tab {
+    min-height: 44px;
+    padding: 0 4px;
+    text-align: center;
+  }
+  .pshell-acts {
+    width: 100%;
+  }
+  /* Skills stay a tap away in Go, not two screens of the way to the sessions. */
+  .pshell-acts .act-dock {
+    display: none;
+  }
+
+  /* --- Tables become cards: no column is ever off to the side --------------------------- */
+
+  .ptable-wrap {
+    overflow-x: visible;
+    margin: 0;
+  }
+  .ptable,
+  .ptable tbody {
+    display: block;
+  }
+  .ptable thead {
+    display: none;
+  }
+  .ptable tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px 14px;
+    padding: 14px 0;
+    border-bottom: 1px solid rgb(92 225 255 / 0.14);
+  }
+  .ptable td {
+    display: block;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    overflow-wrap: anywhere;
+    background: none !important;
+    box-shadow: none !important;
+  }
+  .ptable td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    margin-bottom: 1px;
+    font-size: var(--fs-label);
+    letter-spacing: var(--track-label);
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+  .ptable td.ptable-main,
+  .ptable td:has(.ses-act),
+  .ptable td:has(.ses-note) {
+    grid-column: 1 / -1;
+  }
+  .ptable td.ptable-main {
+    order: -1;
+    font-size: 15px;
+    color: var(--bright);
+  }
+  .ptable td.ptable-main::before,
+  .ptable td:has(.ses-act)::before,
+  .ptable td:has(.ses-note)::before {
+    display: none;
+  }
+  .ptable td:has(.ses-act),
+  .ptable td:has(.ses-note) {
+    order: 1;
+  }
+  .ptable-num {
+    text-align: left;
+  }
+  .pissue {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0 10px;
+  }
+  .ses-verbs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .ses-act {
+    width: 100%;
+    justify-items: stretch;
+  }
+  .ses-verb {
+    flex: 1 1 0;
+    min-width: 72px;
+  }
+  /* In the flow of the card, so it never lies over the next session's words. */
+  .ses-confirm {
+    position: static;
+    width: 100%;
+    max-width: none;
+    margin-top: 8px;
+  }
+
+  /* --- Issue and PR focus: the whole screen, and the verb before the reading ------------ */
+
+  .pshell-focus {
+    padding: 0 0 var(--dock-room);
+    place-items: stretch;
+    background: var(--ground);
+  }
+  .pshell-focus > .pane,
+  .pshell-focus > .pane.prfocus {
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    overflow-y: auto;
+  }
+  .pshell-focus .ifocus-close {
+    display: none;
+  }
+  .prfocus-scroll {
+    margin-right: 0;
+    padding-right: 0;
+  }
+  .prfocus-why-grid > .prfocus-facts {
+    order: -1;
+  }
+  .prfocus-body {
+    padding-right: 0;
+  }
+
+  /* --- Overlays: the whole screen, and the form's own verb stays in reach --------------- */
+
+  .act-launch {
+    padding: 0;
+  }
+  .act-launch > .pane.act-launch-pane {
+    width: 100%;
+    height: 100dvh;
+    max-height: 100dvh;
+  }
+  .lf-foot {
+    position: sticky;
+    bottom: 0;
+    z-index: 1;
+    padding-bottom: env(safe-area-inset-bottom);
+    background: var(--ground-mid);
+  }
+
+  .cmdbar {
+    padding: calc(8px + env(safe-area-inset-top)) 8px 8px;
+  }
+  .cmdbar-dialog {
+    max-height: calc(100dvh - 16px);
+  }
+}
+
+/* Nothing to press: a hint about a key says nothing to a thumb. */
+@media (hover: none) {
+  .key-hint,
+  kbd,
+  .iss-foot > .label:not(.iss-foot-chosen),
+  .shell-keys {
+    display: none !important;
+  }
+  /* Attach and Open in desktop open a window on the machine, not on the phone. */
+  .ses-verb[data-verb='attach'],
+  .ses-verb[data-verb='desktop'] {
+    display: none;
+  }
+}

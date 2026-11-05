@@ -308,7 +308,7 @@ function Bar() {
               {current?.command.pending ? (
                 <span className="cmdbar-foot-soon">◇ {current.command.pending}</span>
               ) : (
-                '↑↓ move · ↵ run · esc close'
+                <span className="key-hint">↑↓ move · ↵ run · esc close</span>
               )}
             </span>
             <span className="cmdbar-gap" />

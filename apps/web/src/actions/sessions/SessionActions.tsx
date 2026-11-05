@@ -146,7 +146,9 @@ export function SessionActions({ session }: { session: Session; projectId: strin
               {confirming === 'discard' ? 'Discard and remove' : VERB_LABEL[confirming]}
             </Button>
             <Button variant="ghost" onClick={() => setConfirming(null)}>
-              cancel · esc
+              <span>
+                cancel<span className="key-hint"> · esc</span>
+              </span>
             </Button>
           </div>
         </div>

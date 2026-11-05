@@ -84,7 +84,7 @@ function Wait-DirSizes($Handle) {
 # ---------------------------------------------------------------- processes and sessions
 
 function Get-ProcessTable {
-    $procs = @(Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, WorkingSetSize, Name, CommandLine)
+    $procs = @(Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, WorkingSetSize, Name, CommandLine, ExecutablePath)
     $byParent = @{}
     foreach ($p in $procs) {
         $k = [int]$p.ParentProcessId
@@ -190,6 +190,25 @@ function Get-MainRepos([string]$Root) {
     @(Get-ChildItem -LiteralPath $Root -Directory | Where-Object {
         Test-Path -LiteralPath (Join-Path $_.FullName '.git') -PathType Container
     } | ForEach-Object { $_.FullName })
+}
+
+# A repo's build output: its root target/, and the target/ beside any Cargo.toml git tracks
+# deeper in, as a game repo has in engine/ from the engine subtree (#255). Git's own list
+# means no walk, and leaves out node_modules and what's inside another target/. A nested
+# one counts only if git ignores it, since a folder that happens to be called target beside
+# a manifest can be source. `dir` is where its Cargo.toml is, relative to the repo.
+function Get-RepoTargets([string]$RepoPath) {
+    $root = Join-Path $RepoPath 'target'
+    if (Test-Path -LiteralPath $root -PathType Container) { [pscustomobject]@{ path = $root; dir = $null } }
+    $manifests = Invoke-Git $RepoPath @('-c', 'core.quotepath=off', 'ls-files', '--', '*Cargo.toml')
+    foreach ($m in $manifests.Out) {
+        if ($m -notmatch '^(.+)/Cargo\.toml$') { continue }
+        $dir = $Matches[1]
+        $path = Join-Path $RepoPath (($dir -replace '/', '\') + '\target')
+        if (-not (Test-Path -LiteralPath $path -PathType Container)) { continue }
+        if ((Invoke-Git $RepoPath @('check-ignore', '-q', '--', "$dir/target")).Code -ne 0) { continue }
+        [pscustomobject]@{ path = $path; dir = $dir }
+    }
 }
 
 function Get-RepoInfo([string]$RepoPath) {
@@ -350,11 +369,11 @@ function Get-Worktrees([string]$RepoPath) {
         $parts = $l -split ' ', 2
         $k = $parts[0]; $v = $(if ($parts.Count -gt 1) { $parts[1] } else { $null })
         switch ($k) {
-            'worktree' { $cur = [ordered]@{ path = $v; head = $null; branch = $null; detached = $false; locked = $false; prunable = $false; bare = $false } }
+            'worktree' { $cur = [ordered]@{ path = $v; head = $null; branch = $null; detached = $false; locked = $false; lockReason = $null; prunable = $false; bare = $false } }
             'HEAD'     { $cur.head = $v }
             'branch'   { $cur.branch = $v -replace '^refs/heads/', '' }
             'detached' { $cur.detached = $true }
-            'locked'   { $cur.locked = $true }
+            'locked'   { $cur.locked = $true; $cur.lockReason = $v }
             'prunable' { $cur.prunable = $true }
             'bare'     { $cur.bare = $true }
         }
@@ -420,10 +439,35 @@ function Get-SessionsIn([string]$Path, $Sessions) {
     @($Sessions | Where-Object { (Test-PathWithin $_.cwd $Path) -or ($_.sessionId -and $p.Contains($_.sessionId.ToLowerInvariant())) })
 }
 
+# What a worktree's lock says about who holds it (#256). Claude Code locks the worktree of a
+# session with exactly `claude session <name> (pid N)`, and the lock outlives the session.
+# Only that form can be stale: any other lock is somebody's intent, and stays. A pid still
+# held by a claude process keeps its lock; one gone, or now another program's, doesn't. With
+# no process table to read, nothing can be called dead.
+function Get-WorktreeLock($Wt, $Table) {
+    $lock = [pscustomobject]@{ reason = $Wt.lockReason; pid = $null; pidAlive = $null; stale = $false }
+    if (-not $Wt.locked -or -not $Wt.lockReason) { return $lock }
+    if ($Wt.lockReason -cnotmatch '^claude session \S+ \(pid ([1-9]\d{0,8})\)$') { return $lock }
+    $lock.pid = [int]$Matches[1]
+    if (-not $Table -or -not $Table.ById -or -not $Table.ById.Count) { return $lock }
+    $proc = $Table.ById[$lock.pid]
+    $lock.pidAlive = [bool]($proc -and ($proc.Name -match '^claude(\.exe)?$' -or $proc.CommandLine -match 'claude-code'))
+    $lock.stale = -not $lock.pidAlive
+    return $lock
+}
+
 # The verdict rules. Order matters: anything that holds work or might be in use is
-# decided before the issue state is even looked at.
+# decided before the issue state is even looked at. A stale lock holds nothing, so the
+# rules after it decide, and a session that might be resumed is still kept by them
+# when its issue is open, its claim is live, or its work is unmerged.
 function Get-WorktreeVerdict($E) {
-    if ($E.locked) { return @('keep', 'The worktree is locked.') }
+    $stale = ($E.locked -and $E.lock -and $E.lock.stale)
+    if ($E.locked -and -not $stale) {
+        if ($E.lock -and $E.lock.pidAlive) { return @('keep', "The worktree is locked by a running Claude session (pid $($E.lock.pid)).") }
+        if ($E.lock -and $E.lock.reason) { return @('keep', "The worktree is locked: $($E.lock.reason)") }
+        return @('keep', 'The worktree is locked.')
+    }
+    $staleNote = $(if ($stale) { " Its lock names pid $($E.lock.pid), which is no longer a Claude session." } else { '' })
     if ($E.usedBy -and $E.usedBy.Count -gt 0) { return @('keep', "In use by $($E.usedBy -join ', ').") }
     if ($E.liveSessions.Count -gt 0) {
         $names = ($E.liveSessions | ForEach-Object { '"{0}" ({1})' -f $_.name, $_.status }) -join ', '
@@ -431,7 +475,7 @@ function Get-WorktreeVerdict($E) {
     }
     if ($null -eq $E.claimsKnown -or -not $E.claimsKnown) { return @('review', "Couldn't reach origin to check for claim branches.") }
     if ($E.claim) { return @('keep', "Issue #$($E.issueNumber) has a live claim (claim/issue-$($E.issueNumber)).") }
-    if ($E.prunable -or -not $E.git.exists) { return @('safe', 'The directory is gone; only its worktree record is left to prune.') }
+    if ($E.prunable -or -not $E.git.exists) { return @('safe', "The directory is gone; only its worktree record is left to prune.$staleNote") }
     if ($null -eq $E.issueNumber) { return @('keep', 'Not tied to one issue (no issue-N branch, and no issue number in its name).') }
     if (-not $E.issue) { return @('review', "Couldn't read the state of #$($E.issueNumber).") }
     if (-not $E.issue.closed) { return @('keep', "Issue #$($E.issueNumber) is $($E.issue.state.ToLower()).") }
@@ -439,7 +483,7 @@ function Get-WorktreeVerdict($E) {
     if ($null -eq $E.git.unmergedCount) { return @('review', "Couldn't compare with $($E.defaultRef).") }
     if ($E.git.dirtyCount -gt 0) { return @('review', "$($E.git.dirtyCount) uncommitted file(s).") }
     if ($E.git.unmergedCount -gt 0) { return @('review', "$($E.git.unmergedCount) commit(s) not in $($E.defaultRef).") }
-    return @('safe', "#$($E.issueNumber) is closed; clean, nothing unmerged, no claim, no session.")
+    return @('safe', "#$($E.issueNumber) is closed; clean, nothing unmerged, no claim, no session.$staleNote")
 }
 
 # ---------------------------------------------------------------- caches
@@ -457,13 +501,16 @@ function Get-LastWrite([string]$Dir) {
     return $latest
 }
 
-# A cache is in use when a running process (cargo, rustc, rust-analyzer...) names it
-# on its command line.
+# A folder is in use when a running process (cargo, rustc, rust-analyzer...) names it on its
+# command line, or runs from it: `cargo run` starts target\debug\game.exe by a relative path,
+# so only the process's image says where it lives (#254).
 function Get-ProcessesUsing($Table, [string]$Dir) {
     $pattern = [regex]::Escape((ConvertTo-NormPath $Dir)) + '(?=$|[/"''\s;,])'
     @($Table.All | Where-Object {
-        -not $Table.Self.ContainsKey([int]$_.ProcessId) -and $_.CommandLine -and
-        [regex]::IsMatch((ConvertTo-NormPath $_.CommandLine), $pattern)
+        -not $Table.Self.ContainsKey([int]$_.ProcessId) -and (
+            ($_.CommandLine -and [regex]::IsMatch((ConvertTo-NormPath $_.CommandLine), $pattern)) -or
+            ($_.ExecutablePath -and [regex]::IsMatch((ConvertTo-NormPath $_.ExecutablePath), $pattern))
+        )
     } |
         ForEach-Object { '{0} ({1})' -f $_.Name, $_.ProcessId })
 }
@@ -472,6 +519,54 @@ function Get-CacheVerdict($E) {
     if ($E.usedBy.Count -gt 0) { return @('keep', "In use by $($E.usedBy -join ', ').") }
     if ($E.hoursSinceWrite -lt 24) { return @('review', ('Written {0:N0} h ago; it may still be in use.' -f $E.hoursSinceWrite)) }
     return @('safe', ('A rebuildable cargo cache, last written {0:N0} days ago.' -f ($E.hoursSinceWrite / 24)))
+}
+
+# ---------------------------------------------------------------- a worktree's target/
+
+# A worktree is decided as a whole, so one unmerged commit used to keep all its build output
+# (#254). The worktree keeps its verdict; these decide its target/ on its own. Returns $null
+# when there is no such folder. `check-ignore` already says no for a folder holding a tracked
+# file; `ls-files` is what lets the plan say that this is why.
+function Get-WorktreeTargetFacts([string]$WorktreePath) {
+    $path = Join-Path $WorktreePath 'target'
+    $dir = Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+    if (-not $dir -or -not $dir.PSIsContainer) { return $null }
+    $isLink = [bool]($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)
+    $tracked = Invoke-Git $WorktreePath @('ls-files', '--', 'target')
+    $last = $(if ($isLink) { $null } else { Get-LastWrite $path })
+    return [pscustomobject]@{
+        path            = $path
+        isLink          = $isLink
+        ignored         = ((Invoke-Git $WorktreePath @('check-ignore', '-q', 'target')).Code -eq 0)
+        trackedCount    = $(if ($tracked.Code -eq 0) { $tracked.Out.Count } else { $null })
+        lastWriteAt     = $(if ($last) { $last.ToString('o') } else { $null })
+        hoursSinceWrite = $(if ($last) { ((Get-Date) - $last).TotalHours } else { $null })
+    }
+}
+
+# $E is what Get-WorktreeVerdict reads, and what the worktree itself holds doesn't matter here:
+# uncommitted files and unmerged commits are outside target/. So the question is only whether
+# the folder is plain build output, and whether anyone is or may soon be using it. Order
+# matters as it does above: what can never go is decided first, and safe is what's left.
+function Get-WorktreeTargetVerdict($E, $T) {
+    if ($T.isLink) { return @('keep', 'Its target/ is a link, so what it holds is somewhere else.') }
+    if ($null -eq $T.trackedCount) { return @('keep', "Couldn't read which files in its target/ git tracks.") }
+    if ($T.trackedCount -gt 0) { return @('keep', "Its target/ holds $($T.trackedCount) file(s) git tracks.") }
+    if (-not $T.ignored) { return @('keep', "Git doesn't ignore its target/, so it may be work and not build output.") }
+    if ($E.usedBy -and $E.usedBy.Count -gt 0) { return @('keep', "In use by $($E.usedBy -join ', ').") }
+    if ($E.liveSessions.Count -gt 0) {
+        $names = ($E.liveSessions | ForEach-Object { '"{0}" ({1})' -f $_.name, $_.status }) -join ', '
+        return @('keep', "A Claude session is open in it: $names.")
+    }
+    if ($E.locked) { return @('keep', 'The worktree is locked.') }
+    if ($null -eq $E.claimsKnown -or -not $E.claimsKnown) { return @('review', "Couldn't reach origin to check for claim branches.") }
+    if ($E.claim) { return @('keep', "Issue #$($E.issueNumber) has a live claim (claim/issue-$($E.issueNumber)).") }
+    # An open issue with no claim is work someone may come back to, and it's the rebuild that
+    # would cost them. So it waits for a yes, and so does an issue that can't be read.
+    if ($E.issueNumber -and -not $E.issue) { return @('review', "Couldn't read the state of #$($E.issueNumber).") }
+    if ($E.issueNumber -and -not $E.issue.closed) { return @('review', "Issue #$($E.issueNumber) is open, so a rebuild may cost whoever comes back to it.") }
+    if ($T.hoursSinceWrite -lt 24) { return @('review', ('Written {0:N0} h ago; a rebuild would cost whoever is working here.' -f $T.hoursSinceWrite)) }
+    return @('safe', ('Git-ignored build output, last written {0:N0} days ago, with nothing using it. The worktree and its work stay.' -f ($T.hoursSinceWrite / 24)))
 }
 
 # ---------------------------------------------------------------- plan helpers

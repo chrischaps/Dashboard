@@ -4,10 +4,12 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
+  SWEEP_EXECUTES,
   isSweepExecuted,
   keptWhy,
   workKept,
   sweepKept,
+  sweepRuns,
   type Run,
   type Skill,
   type SweepItem,
@@ -230,6 +232,69 @@ describe('sweepNote', () => {
     expect(note.markdown).toContain('**1 need a look** (review), though they hold no work:');
     expect(note.markdown).toContain('- 1 · a live claim: app-14');
     expect(note.markdown).toContain('## Close these yourself');
+  });
+});
+
+describe("a kept worktree's target/ (#254)", () => {
+  const target = item({
+    id: 'worktree-target:c:/dev/app-13/target',
+    kind: 'worktree-target',
+    verdict: 'safe',
+    label: 'app-13/target',
+    reason: 'Git-ignored build output, last written 7 days ago, with nothing using it.',
+    sizeBytes: 16 * GB,
+    action: { type: 'delete-dir', manual: false, command: ['cmd', '/c', 'rd'], note: '' },
+  });
+
+  it('is one Sweep runs, unlike a repo target/', () => {
+    expect(sweepRuns(target) && SWEEP_EXECUTES.includes(target.kind)).toBe(true);
+    expect(SWEEP_EXECUTES).not.toContain('repo-target');
+  });
+
+  it('is grouped by its reason, and never counts as work kept', () => {
+    const fresh = item({
+      id: 'worktree-target:c:/dev/app-20/target',
+      kind: 'worktree-target',
+      verdict: 'review',
+      reason: 'Issue #20 is open, so a rebuild may cost whoever comes back to it.',
+      sizeBytes: GB,
+    });
+    const kept = sweepKept(planOf([fresh]));
+    expect(kept.map((k) => [k.verdict, k.holdsWork, k.why])).toEqual([
+      ['review', false, 'its issue is open'],
+    ]);
+    expect(workKept(kept)).toBe(0);
+  });
+
+  it('is listed in the note apart from what was removed', () => {
+    const plan = planOf([...ITEMS, target]);
+    const report = REPORT(plan.planHash);
+    report.results = [
+      ...report.results,
+      {
+        id: target.id,
+        kind: 'worktree-target',
+        label: 'app-13/target',
+        outcome: 'done',
+        reason: 'Deleted the build output; the worktree stays.',
+        sizeBytes: 16 * GB,
+      },
+    ];
+    const { markdown } = sweepNote({
+      plan,
+      report,
+      kept: sweepKept(plan),
+      date: new Date(2026, 10, 5, 10, 5),
+    });
+    expect(markdown).toContain('1 removed, 1 worktree target/ cleared, 1 skipped');
+    expect(markdown).toContain('## Build output cleared, worktrees kept: 16.0 GB');
+    expect(markdown).toContain('| app-13/target | 16.0 GB |');
+    const removed = markdown.slice(
+      markdown.indexOf('## Removed'),
+      markdown.indexOf('## Build output'),
+    );
+    expect(removed).toContain('target-old');
+    expect(removed).not.toContain('app-13');
   });
 });
 

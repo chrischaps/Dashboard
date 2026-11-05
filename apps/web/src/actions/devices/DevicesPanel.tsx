@@ -117,7 +117,7 @@ function DevicesPanel() {
           className="devices-pane"
           footer={
             <span className="label">
-              esc to close · each machine pairs its own devices
+              <span className="key-hint">esc to close · </span>each machine pairs its own devices
               <button type="button" className="devices-close" onClick={close}>
                 close
               </button>

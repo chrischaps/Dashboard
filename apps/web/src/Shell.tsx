@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { Link, Outlet } from 'react-router';
+import { ALERTS_PAGE_PATH } from '@signal/shared';
 import { LaunchSlot } from './actions/seams';
 import { CommandBar, openCommandBar } from './command/CommandBar';
 import { SkillRunSlot } from './actions/runs/SkillRunSlot';
@@ -10,6 +11,9 @@ import { openKeysHelp } from './keys/help';
 import { HelpOverlay } from './keys/HelpOverlay';
 import { HideToastSlot } from './actions/hide/HideToast';
 import { DevicesSlot } from './actions/devices/DevicesPanel';
+import { LinkNotice } from './ui/LinkNotice';
+import { PhoneDock } from './ui/PhoneDock';
+import { onLoopback } from './actions/devices/devices';
 import { MachineBar } from './machine/MachineBar';
 
 export function Shell() {
@@ -29,9 +33,15 @@ export function Shell() {
         <button type="button" className="cmdbar-open" onClick={openCommandBar}>
           go anywhere <kbd>ctrl k</kbd>
         </button>
-        <button type="button" className="cmdbar-open" onClick={openKeysHelp}>
+        <button type="button" className="cmdbar-open shell-keys" onClick={openKeysHelp}>
           keys <kbd>?</kbd>
         </button>
+        {/* #250: a phone has no Ctrl K to find its alerts with. The desktop's bar doesn't change. */}
+        {!onLoopback() && (
+          <Link to={ALERTS_PAGE_PATH} className="cmdbar-open shell-alerts">
+            alerts
+          </Link>
+        )}
       </header>
       <main className="shell-main">
         <Outlet />
@@ -50,6 +60,9 @@ export function Shell() {
       <HideToastSlot />
       {/* #247: pair a phone with this machine, list and revoke devices. */}
       <DevicesSlot />
+      {/* #249: on a phone, the thumb bar, and which machine can't be reached when it can't. */}
+      <PhoneDock />
+      <LinkNotice />
     </div>
   );
 }

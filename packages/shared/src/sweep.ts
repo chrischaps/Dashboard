@@ -12,7 +12,14 @@ import type { Run } from './actions.ts';
 export const SWEEP_EXECUTE_PATH = '/api/sweep/execute';
 
 export type SweepVerdict = 'safe' | 'review' | 'keep';
-export type SweepKind = 'session' | 'worktree' | 'cargo-cache' | 'repo-target' | 'claude-data';
+export type SweepKind =
+  | 'session'
+  | 'worktree'
+  /** The target/ of a worktree that stays: its build output, decided apart from it (#254). */
+  | 'worktree-target'
+  | 'cargo-cache'
+  | 'repo-target'
+  | 'claude-data';
 
 /** One item of a plan (skills/sweep/result.schema.json, `$defs.Item`). */
 export interface SweepItem {
@@ -73,7 +80,12 @@ export const sweepRuns = (i: Pick<SweepItem, 'verdict' | 'action'>): boolean =>
   i.verdict === 'safe' && !i.action.manual;
 
 /** The kinds `execute.ps1` acts on. */
-export const SWEEP_EXECUTES: readonly SweepKind[] = ['worktree', 'cargo-cache', 'session'];
+export const SWEEP_EXECUTES: readonly SweepKind[] = [
+  'worktree',
+  'worktree-target',
+  'cargo-cache',
+  'session',
+];
 
 /** Body of `POST /api/sweep/execute`. */
 export interface SweepExecuteRequest {

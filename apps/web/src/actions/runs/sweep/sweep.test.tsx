@@ -52,6 +52,39 @@ const wt = (label: string, verdict: SweepItem['verdict'], size: number, ev = {})
   },
 });
 
+/** The target/ of a worktree that stays (#254). */
+const tg = (label: string, verdict: SweepItem['verdict'], size: number, ev = {}): SweepItem => ({
+  id: `worktree-target:/dev/${label}/target`,
+  kind: 'worktree-target',
+  verdict,
+  reason: 'Git-ignored build output, last written 9 days ago, with nothing using it.',
+  label: `${label}/target`,
+  path: `/dev/${label}/target`,
+  repo: 'chrischaps/TheCapitol',
+  issue: null,
+  sizeBytes: size,
+  ramBytes: null,
+  evidence: {
+    isLink: false,
+    ignored: true,
+    trackedCount: 0,
+    hoursSinceWrite: 216,
+    locked: false,
+    claimsKnown: true,
+    claim: null,
+    usedBy: [],
+    liveSessions: [],
+    worktreeVerdict: 'review',
+    ...ev,
+  },
+  action: {
+    type: 'delete-dir',
+    manual: false,
+    command: ['cmd', '/c', 'rd', '/s', '/q', `/dev/${label}/target`],
+    note: 'Only the build output.',
+  },
+});
+
 const session = (
   label: string,
   verdict: SweepItem['verdict'],
@@ -198,6 +231,13 @@ describe('the Sweep panel (#28)', () => {
     ]);
     expect(text(plan.items[5]!)).toEqual(['ok:#578 closed', 'ok:idle 8 h', 'plain:--bg']);
     expect(text(plan.items[6]!)).toContain('plain:desktop');
+
+    // #256: a lock that holds nothing reads as a fact in its favour, and any other as a lock.
+    const locked = (e: Record<string, unknown>) =>
+      text({ ...plan.items[0]!, evidence: { ...plan.items[0]!.evidence, locked: true, ...e } });
+    expect(locked({ lockPid: 57312, lockPidAlive: false })).toContain('ok:lock of dead pid 57312');
+    expect(locked({ lockPid: 57312, lockPidAlive: true })).toContain('plain:locked');
+    expect(locked({ lockPid: null, lockPidAlive: null })).toContain('plain:locked');
   });
 
   it('orders rows safe, review, keep, the biggest first in each', () => {
@@ -228,6 +268,118 @@ describe('the Sweep panel (#28)', () => {
     expect(renderToStaticMarkup(<SweepPanel run={run} skill={null} result={[1]} />)).toContain(
       'raw result',
     );
+  });
+});
+
+describe("a kept worktree's target/ (#254)", () => {
+  const withTargets: SweepPlan = {
+    ...plan,
+    items: [
+      ...plan.items,
+      wt('TheCapitol-700', 'review', 1 * GB, { unmergedCount: 1, targetBytes: 16 * GB }),
+      tg('TheCapitol-700', 'safe', 16 * GB),
+      tg('TheCapitol-302', 'keep', 7 * GB, { claim: 'abc123', worktreeVerdict: 'keep' }),
+      tg('TheCapitol-800', 'review', 3 * GB, { hoursSinceWrite: 2 }),
+    ],
+  };
+
+  it('starts the safe one ticked, and never a kept or fresh one', () => {
+    const ticks = defaultTicks(withTargets);
+    expect(ticks.has('worktree-target:/dev/TheCapitol-700/target')).toBe(true);
+    expect(ticks.has('worktree-target:/dev/TheCapitol-302/target')).toBe(false);
+    expect(ticks.has('worktree-target:/dev/TheCapitol-800/target')).toBe(false);
+    expect(ticks.has('worktree:/dev/TheCapitol-700')).toBe(false);
+    expect(selectionOf(withTargets, ticks).bytes).toBe(28 * GB + 16 * GB);
+  });
+
+  it('counts a target/ once on the drive bar, apart from its worktree', () => {
+    const bar = driveBar(withTargets, defaultTicks(withTargets));
+    expect(bar.ticked).toBe(44 * GB);
+    // The worktree's own 1 GB, not the 17 GB it was with its target/, and the fresh target/.
+    expect(bar.review).toBe(12 * GB + 1 * GB + 3 * GB);
+    expect(bar.freeAfter).toBe(844 * GB);
+    expect(bar.used + bar.ticked + bar.review + bar.free).toBe(plan.disk.totalBytes);
+  });
+
+  it('draws them as their own group of strips', () => {
+    const group = stripsByKind(withTargets).find((g) => g.kind === 'worktree-target');
+    expect(group?.label).toBe('Worktree target/ dirs');
+    // The kept one isn't reclaimable, so it isn't drawn.
+    expect(group?.strips.map((s) => [s.label, s.verdict])).toEqual([
+      ['TheCapitol-700/target', 'safe'],
+      ['TheCapitol-800/target', 'review'],
+    ]);
+  });
+
+  it('says what decided it, and that the worktree stays', () => {
+    const text = (i: SweepItem) => chipsFor(i).map((c) => `${c.tone}:${c.text}`);
+    expect(text(tg('a-1', 'safe', GB))).toEqual([
+      'ok:build output',
+      'plain:9 days old',
+      'plain:worktree stays',
+    ]);
+    expect(text(tg('a-1', 'keep', GB, { trackedCount: 2 }))).toEqual([
+      'warn:2 tracked files',
+      'plain:9 days old',
+      'plain:worktree stays',
+    ]);
+    expect(text(tg('a-1', 'keep', GB, { isLink: true, hoursSinceWrite: null }))).toEqual([
+      'plain:a link',
+      'plain:worktree stays',
+    ]);
+    expect(text(tg('a-1', 'keep', GB, { ignored: false }))).toContain('warn:not git-ignored');
+    expect(text(tg('a-1', 'review', GB, { hoursSinceWrite: 3 }))).toContain('warn:written 3 h ago');
+    expect(text(tg('a-1', 'keep', GB, { usedBy: ['cargo.exe (9)'] }))).toContain(
+      'plain:1 process in it',
+    );
+  });
+
+  it('does not say a fresh target/ holds work', () => {
+    const run = { id: 'r', status: 'done', result: withTargets } as unknown as Run;
+    const html = renderToStaticMarkup(<SweepPanel run={run} skill={null} result={withTargets} />);
+    expect(html).toContain('id="sweep-worktree-target:/dev/TheCapitol-800/target"');
+    expect(html).toContain('worktree target/ dirs');
+    const row = html.slice(html.indexOf('id="sweep-worktree-target:/dev/TheCapitol-800/target"'));
+    expect(row.slice(0, row.indexOf('>'))).not.toContain('Holds work');
+  });
+
+  it('reports them apart from what it removed', () => {
+    const results: SweepReport['results'] = [
+      { id: 'a', kind: 'worktree', outcome: 'done', reason: 'git worktree remove', sizeBytes: GB },
+      { id: 'b', kind: 'worktree-target', outcome: 'done', reason: 'x', sizeBytes: 16 * GB },
+      { id: 'c', kind: 'worktree-target', outcome: 'skipped', reason: 'y', sizeBytes: 9 * GB },
+      { id: 'd', kind: 'worktree-target', outcome: 'done', reason: 'x', sizeBytes: 4 * GB },
+    ];
+    const disk = plan.disk;
+    const report: SweepReport = {
+      schema: 'signal.sweep.report/1',
+      planHash: plan.planHash,
+      startedAt: '2026-11-05T08:00:00Z',
+      finishedAt: '2026-11-05T08:00:41Z',
+      dryRun: false,
+      disk: { before: disk, after: disk },
+      freedBytes: 21 * GB,
+      plannedBytes: 21 * GB,
+      counts: { done: 3, skipped: 1 },
+      results,
+      closeInApp: [],
+    };
+    const sum = summaryOf(report);
+    expect(sum.done).toBe(3);
+    expect(sum.targets).toEqual({ count: 2, bytes: 20 * GB });
+    const executed: SweepExecuted = { planRunId: 'plan', report, kept: [], note: null };
+    const run = {
+      id: 'x',
+      kind: 'action',
+      status: 'done',
+      startedAt: '2026-11-05T08:00:00Z',
+      args: ['-PlanHash', plan.planHash],
+      result: executed,
+    } as unknown as Run;
+    const html = renderToStaticMarkup(
+      <SweepView plan={withTargets} run={run} executions={[run]} />,
+    );
+    expect(html).toContain('cleared the target/ of 2 worktrees · 20.0 GB');
   });
 });
 

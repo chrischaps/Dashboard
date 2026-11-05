@@ -197,7 +197,10 @@ function SkillRunDialog({ skill }: { skill: Skill | null }) {
                 : undefined
             }
           >
-            {run && isRunLive(run) ? 'keep running in background · esc' : 'close · esc'}
+            <span>
+              {run && isRunLive(run) ? 'keep running in background' : 'close'}
+              <span className="key-hint"> · esc</span>
+            </span>
           </Button>
         </div>
 

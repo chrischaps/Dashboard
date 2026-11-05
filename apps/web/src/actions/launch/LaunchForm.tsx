@@ -279,7 +279,9 @@ export function LaunchForm({ request, onClose }: { request: LaunchRequest; onClo
             {title}
           </h2>
           <Button variant="ghost" onClick={onClose}>
-            close · esc
+            <span>
+              close<span className="key-hint"> · esc</span>
+            </span>
           </Button>
         </div>
 
@@ -471,7 +473,9 @@ export function LaunchForm({ request, onClose }: { request: LaunchRequest; onClo
             )}
 
             <div className="lf-foot">
-              <span className="label">{blocker ?? 'ctrl enter'}</span>
+              <span className="label">
+                {blocker ?? <span className="key-hint">ctrl enter</span>}
+              </span>
               {slotNote && (
                 <span
                   className="lf-slots"

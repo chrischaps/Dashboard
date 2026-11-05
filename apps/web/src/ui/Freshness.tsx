@@ -78,7 +78,7 @@ export function shortText(view: View): string {
     case 'stale':
       return `${ageText(view.ageMs)} old`;
     case 'line':
-      return view.ageMs === null ? 'signald not heard' : `as of ${ageText(view.ageMs)} ago`;
+      return view.ageMs === null ? 'signald not heard' : `as of ${agoText(view.ageMs)}`;
     case 'error':
       return view.ageMs === null ? 'unread' : `${ageText(view.ageMs)} old`;
   }
@@ -89,13 +89,13 @@ export function longText(view: View, sources: readonly SourceName[]): string {
   const what = names(sources);
   switch (view.kind) {
     case 'fresh':
-      return `${what} read ${view.ageMs < 10_000 ? 'just now' : `${ageText(view.ageMs)} ago`}.`;
+      return `${what} read ${view.ageMs < 10_000 ? 'just now' : `${agoText(view.ageMs)}`}.`;
     case 'waiting':
       return `${what}: waiting for a first read.`;
     case 'stale':
-      return `${SOURCE_LABEL[view.source]} last read ${ageText(view.ageMs)} ago; what's here may be out of date.`;
+      return `${SOURCE_LABEL[view.source]} last read ${agoText(view.ageMs)}; what's here may be out of date.`;
     case 'line':
-      return `The line to signald is down; everything here is as of ${view.ageMs === null ? 'the last connection' : `${ageText(view.ageMs)} ago`}.`;
+      return `The line to signald is down; everything here is as of ${view.ageMs === null ? 'the last connection' : `${agoText(view.ageMs)}`}.`;
     case 'error':
       return `${SOURCE_LABEL[view.source]}: ${view.problem.message}. ${view.problem.hint}`;
   }
@@ -186,9 +186,9 @@ export function SourceAlertView({ view }: { view: View }) {
     view.kind === 'error'
       ? view.ageMs === null
         ? 'No good read since signald started.'
-        : `Showing what it read ${ageText(view.ageMs)} ago.`
+        : `Showing what it read ${agoText(view.ageMs)}.`
       : view.kind === 'line' && view.ageMs !== null
-        ? `Everything here is as of ${ageText(view.ageMs)} ago.`
+        ? `Everything here is as of ${agoText(view.ageMs)}.`
         : null;
   return (
     <div className="source-alert" data-kind={view.kind} role="status">
@@ -273,7 +273,13 @@ export function emptyWords(view: View, nothing: string): string {
   if (view.kind === 'error' || view.kind === 'line')
     return view.ageMs === null
       ? "Can't tell: no good read since signald started."
-      : `${nothing.replace(/\.$/, '')} as of ${ageText(view.ageMs)} ago, the last good read.`;
+      : `${nothing.replace(/\.$/, '')} as of ${agoText(view.ageMs)}, the last good read.`;
   if (view.kind === 'waiting') return 'Waiting for a first read…';
   return nothing;
+}
+
+/** "3 min ago", but never "just now ago". */
+function agoText(ms: number): string {
+  const age = ageText(ms);
+  return age === 'just now' ? age : `${age} ago`;
 }

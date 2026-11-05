@@ -89,6 +89,53 @@ describe('an unpaired client on the remote listener', () => {
     },
   );
 
+  // #249: Chrome's install flow may fetch these without the cookie, and they hold nothing private.
+  it('can read the manifest, named for this machine', async () => {
+    const res = await rig().remote('/manifest.webmanifest');
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toContain('application/manifest+json');
+    const manifest = (await res.json()) as Record<string, unknown>;
+    expect(manifest).toMatchObject({
+      name: 'Signal on msi',
+      short_name: 'Signal msi',
+      display: 'standalone',
+      start_url: '/',
+    });
+  });
+
+  it('gets past the gate for the exact icon paths and no others', async () => {
+    const r = rig();
+    // Past the gate means anything but its 401: there is no built UI to serve it in a test.
+    expect((await r.remote('/icons/signal-192.png')).status).not.toBe(401);
+    for (const path of [
+      '/icons/',
+      '/icons/signal.svg',
+      '/icons/../api/health',
+      '/icons/%2e%2e/api/health',
+      '/manifest.webmanifest/x',
+      '/manifest.webmanifest/../api/health',
+      '/sw.js',
+    ])
+      expect((await r.remote(path)).status, path).toBe(401);
+  });
+
+  it("can't POST to the open paths", async () => {
+    const res = await rig().remote('/manifest.webmanifest', {
+      method: 'POST',
+      headers: { origin: ORIGIN },
+    });
+    expect(res.status).toBe(401);
+  });
+
+  it('still has the Host and Funnel rules on the open paths', async () => {
+    const r = rig();
+    expect((await r.remote('/manifest.webmanifest', { host: 'evil.example' })).status).toBe(403);
+    const funnel = await r.remote('/manifest.webmanifest', {
+      headers: { 'tailscale-funnel-request': '?1' },
+    });
+    expect(funnel.status).toBe(403);
+  });
+
   it('gets the page that says how to pair when it navigates', async () => {
     const res = await rig().remote('/', { headers: { accept: 'text/html' } });
     expect(res.status).toBe(401);
