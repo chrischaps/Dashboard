@@ -76,6 +76,7 @@ const app = createApp(config, {
   vault,
   uploads,
   mergePolicy: (projectId) => mergePolicyFor(projectSettings(projectId)),
+  remoteHosts: registryConfig.remoteHosts,
 });
 
 // #126: buildCollector says which commit this is against origin/main, so a stale checkout shows.
@@ -128,12 +129,28 @@ const server = serve(
   },
 );
 
+// #247: paired devices, through `tailscale serve`. Still loopback: nothing binds the network. It
+// only opens where config.local.json names this machine, and a clash here mustn't stop Signal.
+const remoteServer =
+  registryConfig.remoteHosts.length > 0
+    ? serve({ fetch: app.fetch, hostname: config.host, port: config.remotePort }, ({ port }) =>
+        console.log(
+          `remote: paired devices on 127.0.0.1:${port}, for ${registryConfig.remoteHosts.join(', ')}. ` +
+            `Point Tailscale here: tailscale serve --bg ${port}`,
+        ),
+      )
+    : null;
+remoteServer?.on('error', (e) =>
+  console.log(`remote: can't listen on ${config.remotePort}: ${e.message}`),
+);
+
 let stopping = false;
 const shutdown = async () => {
   if (stopping) return;
   stopping = true;
   await stopCollectors();
   server.close();
+  remoteServer?.close();
   store.close();
   process.exit(0);
 };

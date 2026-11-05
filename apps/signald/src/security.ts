@@ -11,6 +11,13 @@ import { SIGNAL_PORT, TOKEN_HEADER, TOKEN_PARAM } from '@signal/shared';
 //   - guardHostAndOrigin() rejects any request whose Host or Origin names another site,
 //     which stops DNS rebinding and cross-site requests from other pages in the browser.
 //   - requireToken() demands the per-install token from ~/.signal/token.
+//   - refuseForwarded() turns away anything a proxy sent here.
+//
+// A paired phone uses none of this. It comes in on a listener of its own, under remote/gate.ts's
+// rules (#247).
+
+/** Where the remote gate leaves the device it let in (remote/gate.ts). */
+export const DEVICE_VAR = 'signalDevice';
 
 /** The hosts the UI may be reached at. Both name the same loopback listener. */
 export const ALLOWED_HOSTS: readonly string[] = [
@@ -40,6 +47,20 @@ export function guardHostAndOrigin(hosts: readonly string[] = ALLOWED_HOSTS): Mi
 }
 
 /**
+ * 403s a request a proxy forwarded (#247). `tailscale serve` passes the client's `Host` through
+ * untouched, so `Host: 127.0.0.1:4317` proves nothing once a proxy is in front. Serve belongs on
+ * the remote listener; pointed at this one by mistake, it gets a refusal and not a way in.
+ */
+export function refuseForwarded(): MiddlewareHandler {
+  const FORWARDED = ['tailscale-headers-info', 'x-forwarded-for', 'x-forwarded-host', 'forwarded'];
+  return async (c, next) => {
+    if (FORWARDED.some((name) => c.req.header(name) !== undefined))
+      return c.text('Forbidden: this listener is for this machine only', 403);
+    await next();
+  };
+}
+
+/**
  * 403s a request that doesn't carry `token`, either in the `X-Signal-Token` header (fetch,
  * every POST) or in the `?token=` query parameter (EventSource, which can't set headers).
  *
@@ -48,6 +69,8 @@ export function guardHostAndOrigin(hosts: readonly string[] = ALLOWED_HOSTS): Mi
  */
 export function requireToken(token: string): MiddlewareHandler {
   return async (c, next) => {
+    // The remote gate already checked this request's device. Only that gate ever sets this.
+    if (c.get(DEVICE_VAR)) return next();
     const given = c.req.header(TOKEN_HEADER) ?? c.req.query(TOKEN_PARAM);
     if (given === undefined || !tokensMatch(given, token)) {
       return c.text('Forbidden: missing or wrong token', 403);
@@ -62,9 +85,11 @@ export function requireTokenToAct(token: string): MiddlewareHandler {
   return (c, next) => (SAFE_METHODS.has(c.req.method) ? next() : check(c, next));
 }
 
-/** Request headers without the token, for forwarding to anything that isn't signald. */
+/** Request headers without credentials, for forwarding to anything that isn't signald. */
 export function withoutToken(headers: Record<string, string>): Record<string, string> {
-  return Object.fromEntries(Object.entries(headers).filter(([k]) => k !== TOKEN_HEADER));
+  return Object.fromEntries(
+    Object.entries(headers).filter(([k]) => k !== TOKEN_HEADER && k !== 'cookie'),
+  );
 }
 
 /** Constant-time comparison, so the token can't be guessed a byte at a time. */

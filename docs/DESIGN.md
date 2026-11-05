@@ -150,6 +150,8 @@ Signal can start agents and delete worktrees, so it is locked down:
 - It binds to `127.0.0.1` only and rejects any request whose `Host` or `Origin` isn't `localhost:4317`.
 - A per-install random token sits in `~/.signal/token`. The UI receives it once through the launch URL and keeps it in memory. Every POST must carry it.
 - Actions are allow-listed commands with structured arguments. No string is ever handed to a shell. Subprocesses are spawned with `execa` and argument arrays.
+- **Paired devices (#247).** A phone reaches this machine through `tailscale serve`, which sends it to a second loopback listener, 4318, opened only when this machine's `config.local.json` sets `remoteHosts`. The listener a connection came in on picks the rules, because Serve forwards every client header untouched, `Host` included (measured on Tailscale 1.104.5): a tailnet client sending `Host: 127.0.0.1:4317` arrives with exactly that. On 4318, `Host` must be exactly a configured name, a mutating request must carry `Origin: https://<that name>`, a Funnel request is refused, and every path needs a paired device, the UI's files and all reads included. Only the pairing page is open. The install token isn't accepted there and never leaves the machine. 4317 refuses anything a proxy forwarded. See `apps/signald/src/remote/gate.ts`.
+- **Each device has its own credential.** Its random token lives in a `Secure; HttpOnly; SameSite=Lax` cookie, and `<home>/devices.json` holds only the hash. Pairing starts from the loopback UI: a QR code for `https://<host>/pair#<code>`, single use, five minutes, held in memory. The code is in the fragment so it isn't in any URL a server sees, and only a POST spends it so a link preview can't. A device can't list, make or revoke devices.
 - Destructive actions require a plan hash: the UI can only execute a plan the daemon generated and the user saw.
 
 ## 6. Data sources
@@ -185,7 +187,7 @@ Signal runs on the laptop and on the desktop. They find slightly different repos
 | File | Where | Holds |
 |---|---|---|
 | `signal.config.json` (shared) | The Signal repo's root, so both machines get it with the code. `--config <path>` or `SIGNAL_CONFIG` overrides the location | Facts about projects: names, Vault title prefixes, hidden repos, shared-code links |
-| `config.local.json` (per machine) | `~/.signal/` (`$SIGNAL_HOME`), written with defaults on first run | Facts about this machine: `roots` and the `vault` path |
+| `config.local.json` (per machine) | `~/.signal/` (`$SIGNAL_HOME`), written with defaults on first run | Facts about this machine: `roots`, the `vault` path, and its tailnet names (`remoteHosts`, #247) |
 
 - Either file may set any field. The local file wins field by field. `projects` merges per project and per field, so one machine can rename a project without restating the rest.
 - Both files are validated, and every error is reported with its JSON path. An invalid file is skipped as a whole, and its fields fall back to the other layer or the built-in default. At startup the daemon logs which file each field came from.

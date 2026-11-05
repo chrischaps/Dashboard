@@ -32,6 +32,27 @@ pnpm --filter @signal/desktop bundle   # signed NSIS installer, in <target>/rele
 
 The build signs the exe, the installer and the uninstaller with `apps/desktop/scripts/sign.ps1`. With `SIGNAL_SIGN_THUMBPRINT` set to a code-signing certificate in `CurrentUser\My`, it uses that certificate. Without it, the script makes and uses a self-signed `CN=Signal (self-signed)` certificate: the files are signed and timestamped, but SmartScreen will still warn on other machines. `pnpm --filter @signal/desktop icons` redraws the app icons from the tray mark (`src-tauri/src/glyph.rs`).
 
+### Signal on your phone
+
+A paired phone can open the Signal on a machine over [Tailscale](https://tailscale.com) (#247). Nothing reaches the public internet, and Signal still binds `127.0.0.1` only. Phone access is off until you turn it on, on each machine:
+
+1. Install Tailscale on the machine and the phone, signed in to the same account. Enable MagicDNS and HTTPS certificates for the tailnet.
+2. Find the machine's name with `tailscale status --json` (`Self.DNSName`, without the final dot), and add it to that machine's `~/.signal/config.local.json`:
+
+   ```json
+   "remoteHosts": ["<machine>.<tailnet>.ts.net"]
+   ```
+
+3. Restart Signal. It now also listens on `127.0.0.1:4318`.
+4. Run `tailscale serve --bg 4318`. Tailscale keeps this across restarts. **Point it at 4318, never 4317, and never use Funnel.** Signal refuses both.
+5. In Signal on that machine, press `Ctrl K` and choose **Pair a phone**. Name the device, then scan the code with the phone's camera. A code works once, for five minutes.
+
+**With two machines,** do all of this on each. Each has its own address, and the phone pairs with each one separately. Revoking on one leaves the other paired.
+
+**A lost phone:** on each machine, open **Pair a phone** and revoke it, which locks it out from its next request. Removing it from your tailnet in the Tailscale admin console cuts it off from every machine at once.
+
+A paired phone can do what the desktop can, including launching agents and merging, except manage devices. A machine that's asleep can't answer, and its agents aren't running either.
+
 ### Claude usage on the Field
 
 The usage meter (#88) reads the `rate_limits` block Claude Code passes to its status line, through `scripts/usage-hook.sh`. signald keeps a copy of the hook at `~/.signal/usage-hook.sh`, refreshed on each start. On each machine, click **wire the status line** on the Field's empty meter (#158). It backs up `~/.claude/settings.json` to `~/.signal/backups/`, then sets `statusLine` to call the hook, wrapping any status line you have whole, so it runs and prints as before:

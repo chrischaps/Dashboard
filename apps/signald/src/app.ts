@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Hono } from 'hono';
+import { every } from 'hono/combine';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { proxy } from 'hono/proxy';
 import { DEFAULT_MERGE_POLICY, type Health, type MergePolicy } from '@signal/shared';
@@ -21,7 +22,15 @@ import { run } from './run.js';
 import { statusLineDefaults, type StatusLineDeps } from './statusline/wire.js';
 import { Uploads } from './uploads/uploads.js';
 import { vaultQuery, type VaultQuery } from './vault/query.js';
-import { guardHostAndOrigin, requireToken, requireTokenToAct, withoutToken } from './security.js';
+import { Devices } from './remote/devices.js';
+import { localPortOf, remoteGate } from './remote/gate.js';
+import {
+  guardHostAndOrigin,
+  refuseForwarded,
+  requireToken,
+  requireTokenToAct,
+  withoutToken,
+} from './security.js';
 
 const VERSION = '0.0.0';
 
@@ -78,6 +87,10 @@ export interface Services {
   claims?: Partial<RouteDeps['claims']>;
   /** #225: how the claims-kit install runs git, bash and gh. Tests stub the push and the PR. */
   claimsKit?: RouteDeps['claimsKit'];
+  /** #247: paired devices. Defaults to `<home>/devices.json`. */
+  devices?: Devices;
+  /** #247: this machine's tailnet names, which turn on the remote listener's rules. */
+  remoteHosts?: readonly string[];
 }
 
 export function createApp(config: Config, services: Services = {}): Hono {
@@ -87,7 +100,20 @@ export function createApp(config: Config, services: Services = {}): Hono {
 
   // 1. Middleware: Host/Origin on everything, the token on everything that acts (#2).
   //    Streams of state add it themselves: app.get('/events', requireToken(config.token), …).
-  app.use('*', guardHostAndOrigin([`127.0.0.1:${config.port}`, `localhost:${config.port}`]));
+  //    The port a connection came in on picks the rules (#247), because every header can be
+  //    forged through `tailscale serve`, Host included.
+  const devices = services.devices ?? new Devices(join(config.home, 'devices.json'));
+  const remoteHosts = services.remoteHosts ?? [];
+  const remote = remoteGate({ hosts: remoteHosts, devices });
+  const loopback = every(
+    refuseForwarded(),
+    guardHostAndOrigin([`127.0.0.1:${config.port}`, `localhost:${config.port}`]),
+  );
+  app.use('*', (c, next) =>
+    remoteHosts.length > 0 && localPortOf(c) === config.remotePort
+      ? remote(c, next)
+      : loopback(c, next),
+  );
   app.use('*', requireTokenToAct(config.token));
 
   // 2. API routes.
@@ -146,6 +172,8 @@ export function createApp(config: Config, services: Services = {}): Hono {
       now: services.claims?.now ?? Date.now,
     },
     claimsKit: services.claimsKit,
+    devices,
+    remoteHosts,
   };
   for (const mount of ROUTES) mount(api, deps);
   app.route('/api', api);

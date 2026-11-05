@@ -9,6 +9,7 @@ import { reportToTray } from './desktop/tray';
 import { openKeysHelp } from './keys/help';
 import { HelpOverlay } from './keys/HelpOverlay';
 import { HideToastSlot } from './actions/hide/HideToast';
+import { DevicesSlot } from './actions/devices/DevicesPanel';
 
 export function Shell() {
   // One live line to signald for the whole app; every screen reads the store.
@@ -44,6 +45,8 @@ export function Shell() {
       <HelpOverlay />
       {/* #154: a project hidden or brought back, with its undo. */}
       <HideToastSlot />
+      {/* #247: pair a phone with this machine, list and revoke devices. */}
+      <DevicesSlot />
     </div>
   );
 }

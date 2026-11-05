@@ -12,6 +12,8 @@ import type { Store } from '../store/store.js';
 import type { VaultQuery } from '../vault/query.js';
 import { claimRoutes } from './claims.js';
 import { claimsKitRoutes, type KitIO } from './claims-kit.js';
+import type { Devices } from '../remote/devices.js';
+import { deviceRoutes } from './devices.js';
 import { hiddenRoutes } from './hidden.js';
 import { issueRoutes } from './issue.js';
 import { launchRoutes } from './launch.js';
@@ -44,6 +46,9 @@ import { worktreeRoutes } from './worktrees.js';
 export interface RouteDeps {
   config: Config;
   store: Store;
+  /** #247: phones paired with this machine, and its tailnet names. */
+  devices: Devices;
+  remoteHosts: readonly string[];
   /** `requireToken(config.token)`, for GETs that read something private. */
   requireToken: MiddlewareHandler;
   /** Issue focus (#17): one issue in full. */
@@ -109,6 +114,8 @@ export interface RouteDeps {
 export type RouteModule = (api: Hono, deps: RouteDeps) => void;
 
 export const ROUTES: RouteModule[] = [
+  /** #247: pair a phone, list and revoke devices. */
+  deviceRoutes,
   /** #17: GET /api/issue/:owner/:repo/:n, one issue's body and comment count. */
   issueRoutes,
   /** #16: POST /api/worktrees/sizes, queue a project's worktree sizes. */

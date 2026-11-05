@@ -53,6 +53,12 @@ export interface RegistryConfig {
    * pauses below this many and paces itself down well before it. Read at startup.
    */
   githubReserve: number;
+  /**
+   * This machine's tailnet names (`msi.example.ts.net`), which open the remote listener for
+   * paired devices (#247). Empty (the default) keeps it closed. Per machine, so it belongs in
+   * `config.local.json`. Read at startup.
+   */
+  remoteHosts: string[];
 }
 
 export interface ProjectConfig {
@@ -93,6 +99,7 @@ export const CONFIG_FIELDS: ConfigField[] = [
   'laptop',
   'agentBudget',
   'githubReserve',
+  'remoteHosts',
 ];
 
 /** Where the merged config's values came from. */
@@ -110,6 +117,7 @@ export const BUILT_IN_CONFIG: RegistryConfig = {
   agentBudget: null,
   // #179: Signal alone spends ~2,100 of the 5,000 an hour; 200 left the agents nothing.
   githubReserve: 1_500,
+  remoteHosts: [],
 };
 
 /** What a fresh machine's `config.local.json` starts as. */
@@ -182,6 +190,17 @@ export function validateConfigLayer(input: unknown): Validated {
     if (typeof r !== 'number' || !Number.isInteger(r) || r < 0)
       errors.push('githubReserve must be a whole number of GitHub points, 0 or more');
     else layer.githubReserve = r;
+  }
+
+  if (input.remoteHosts !== undefined) {
+    // Each is compared with the Host header and written into a page: a bare DNS name, nothing else.
+    layer.remoteHosts = strings(input.remoteHosts, 'remoteHosts');
+    layer.remoteHosts.forEach((h, i) => {
+      if (typeof h === 'string' && !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(h))
+        errors.push(
+          `remoteHosts[${i}] must be a lowercase tailnet name, like "msi.example.ts.net"`,
+        );
+    });
   }
 
   if (input.links !== undefined) {
@@ -272,6 +291,7 @@ export function mergeConfig(
     'laptop',
     'agentBudget',
     'githubReserve',
+    'remoteHosts',
   ] as const) {
     if (local[field] !== undefined) {
       Object.assign(config, { [field]: local[field] });
