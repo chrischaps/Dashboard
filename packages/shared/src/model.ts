@@ -127,6 +127,11 @@ export interface Session {
   rssBytes: number;
   startedAt: string;
   seenAt: string;
+  /**
+   * When `status` last changed, as the sessions collector saw it (#271): how long a session has
+   * sat idle. Absent on rows from before it was kept, and from other sources.
+   */
+  statusSince?: string;
 }
 
 export interface Note {

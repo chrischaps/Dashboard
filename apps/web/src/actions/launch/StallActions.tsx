@@ -46,7 +46,11 @@ export function StallActions({
       ),
     [runs, causes, projectId, epic],
   );
-  const live = useMemo(() => liveEpicRun({ runs }, projectId, epic), [runs, projectId, epic]);
+  const sessions = useSignal((s) => s.state.sessions);
+  const live = useMemo(
+    () => liveEpicRun({ runs, sessions }, projectId, epic),
+    [runs, sessions, projectId, epic],
+  );
   const [busy, setBusy] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
 

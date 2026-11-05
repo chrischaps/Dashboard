@@ -1,5 +1,12 @@
 import { isRunLive, type Run, type RunTarget, type Skill } from './actions.ts';
-import { branchIssue, type PullRequest, type Session, type SessionStatus } from './model.ts';
+import {
+  branchIssue,
+  issueKey,
+  type Issue,
+  type PullRequest,
+  type Session,
+  type SessionStatus,
+} from './model.ts';
 
 // --- Launch (#22): the form's request and the daemon's answer ------------------------------
 //
@@ -494,6 +501,26 @@ export function epicHold(run: Run): EpicHold | null {
   // Before #202 a hold named one pause, as an object.
   if (r.paused == null || Array.isArray(r.paused)) return r as EpicHold;
   return { ...(r as EpicHold), paused: [r.paused as EpicPause] };
+}
+
+/**
+ * A started run of an epic whose issue has closed while its session rests (#271): its work has
+ * merged and nothing more is coming, so it no longer holds the epic. Such a session never exits
+ * by itself, and its run used to stay `running` until Chris found its pid. Only `idle` and
+ * `done` count as resting: a session still working, or waiting on a question, may be writing a
+ * close-out (a Vault note, a presentation) after the merge, so its run carries on until it rests.
+ * The issue's state is the one the epic graph releases blocked runs by (`state.issues`).
+ */
+export function doneOnClose(
+  run: Run,
+  issues: Readonly<Record<string, Pick<Issue, 'state'>>>,
+  sessions: ReadonlyMap<string, Pick<Session, 'status'>>,
+): boolean {
+  if (run.kind !== 'agent' || run.status !== 'running' || epicOf(run) === null) return false;
+  if (!run.projectId || run.issueN === null || !run.sessionId || pausingOf(run)) return false;
+  if (issues[issueKey(run.projectId, run.issueN)]?.state !== 'closed') return false;
+  const status = sessions.get(run.sessionId)?.status;
+  return status === 'idle' || status === 'done';
 }
 
 /** The epic a run was launched for, blocked, queued or started; null for any other run. */

@@ -307,6 +307,12 @@ export const MIGRATIONS: readonly string[] = [
   /* 15 */ `
   ALTER TABLE project ADD COLUMN claim_style TEXT;
   `,
+
+  // Migration 16 (#271): when a session's status last changed, so a page can say how long a
+  // session holding an epic has sat idle. NULL for rows written before: read as `seen_at`.
+  /* 16 */ `
+  ALTER TABLE session ADD COLUMN status_since TEXT;
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;
