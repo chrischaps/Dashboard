@@ -24,7 +24,13 @@ import {
   type IssuePage,
   type RepoData,
 } from './github/query.js';
-import { probe, probePaths, type ProbeName } from './github/probe.js';
+import {
+  pollIntervalMs,
+  probe,
+  probePaths,
+  secondaryLimited,
+  type ProbeName,
+} from './github/probe.js';
 import { quotaTracker } from './github/quota.js';
 import {
   parseGhOutput,
@@ -41,7 +47,10 @@ export interface GithubOptions {
   /** Runs `gh` with these arguments; the real one by default, a fake in tests. */
   gh?: (args: string[]) => Promise<RunResult>;
   now?: () => Date;
-  /** How often an active repo is polled. */
+  /**
+   * How often an active repo is polled, and (#274) how often every repo is probed while its probes
+   * answer: GitHub's `X-Poll-Interval` is honoured when it asks for longer.
+   */
   activeMs?: number;
   /**
    * The longest a quiet repo waits; it gets there by doubling. 5 minutes since its checks are
@@ -110,6 +119,11 @@ interface RepoState {
   unsettled: boolean;
   /** #268: the share of its checks that spent GraphQL lately, for pacing; 1 until probes skip. */
   readShare: number;
+  /**
+   * #274: how often it's probed while its probes answer: `activeMs`, or longer if GitHub's
+   * `X-Poll-Interval` asks for it.
+   */
+  probeMs: number;
 }
 
 /** When a repo is next read: its schedule, or a refresh asked for sooner (#228). */
@@ -121,14 +135,18 @@ const POLL_COST_GUESS = 4;
 /** #268: how much each check moves a repo's `readShare`: about the last four checks count. */
 const SHARE_WEIGHT = 0.25;
 
+/** #274: the longest the probes back off for a secondary rate limit that keeps refusing them. */
+const PROBE_BACKOFF_MOST = 15 * 60_000;
+
 /** Minutes of an hour's readings before the rest of the account's spend is taken as a trend. */
 const TREND_MINUTES = 3;
 
 /**
  * GitHub issues, labels, CI (#7, DESIGN.md §6) and pull requests (#77). One GraphQL query per repo through the
  * user's own `gh` sign-in, for every tracked project with a GitHub remote. Active repos are
- * checked every minute; a repo that stays quiet doubles its wait up to 5 minutes. Each check
- * asks two free ETag'd REST probes first, and reads in full only when one moved (#268). When GitHub
+ * checked every minute, and (#274) so is a quiet one, since each check asks two free ETag'd REST
+ * probes first and reads in full only when one moved (#268). A quiet repo whose probes can't
+ * answer doubles its wait up to 5 minutes, as every repo did before probes. When GitHub
  * says to wait (Retry-After, or the hourly budget spent) every repo waits. The budget is shared
  * with every agent on the account (#179), so Signal also stops itself at a reserve, and before
  * that it stretches every interval so the points above the reserve last until the reset.
@@ -266,6 +284,10 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
   const health = ctx.health('github', slowMs);
   let pausedUntil = 0;
   let pausedBy: RateLimitWait['kind'] = 'limited';
+  // #274: the pause is the probes' own: GitHub's secondary limit refused them `refusals` times in
+  // a row. Each refusal doubles the backoff from a minute, as GitHub's docs ask.
+  let pausedByProbes = false;
+  let refusals = 0;
   let firstRound = true;
   // #181: the budget as Signal's own queries and the free read see it, and Signal's share.
   const quota = quotaTracker({ reserve, now });
@@ -341,13 +363,14 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
     return true;
   };
 
-  const pauseFor = (wait: RateLimitWait, at: number) => {
+  const pauseFor = (wait: RateLimitWait, at: number, byProbes = false) => {
     // GitHub's own word wins over the reserve when both end at once.
     if (wait.untilMs > pausedUntil || (wait.untilMs === pausedUntil && wait.kind !== 'reserve')) {
       if (pausedUntil <= at)
         log(`pausing until ${new Date(wait.untilMs).toISOString()} (${wait.why})`);
       pausedUntil = wait.untilMs;
       pausedBy = wait.kind;
+      pausedByProbes = byProbes;
     }
   };
 
@@ -415,6 +438,12 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
       hour: '2-digit',
       minute: '2-digit',
     });
+    if (pausedByProbes)
+      return {
+        code: 'rate-limited',
+        message: `GitHub's secondary rate limit refused Signal's probes${refusals > 1 ? ` ${refusals} times in a row` : ''}`,
+        hint: `Signal backs off and probes again by ${until} on its own, waiting twice as long each time it's refused. The limit is per account, so a second Signal or a busy agent on the same GitHub sign-in adds to it.`,
+      };
     if (pausedBy !== 'reserve')
       return {
         code: 'rate-limited',
@@ -497,7 +526,7 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
   const probeRepo = async (
     id: string,
     state: RepoState,
-  ): Promise<{ same: boolean; etags: RepoState['etags'] } | 'limited'> => {
+  ): Promise<{ same: boolean; answered: boolean; etags: RepoState['etags'] } | 'limited'> => {
     const paths = probePaths(id);
     const names = Object.keys(paths) as ProbeName[];
     const answers = await Promise.all(names.map((n) => probe(gh, paths[n], state.etags[n])));
@@ -512,14 +541,30 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
       if (answer.kind === 'failed') {
         // Only a secondary limit stops the poller: the core hour running out costs probes, not
         // GraphQL, so the repo is simply read in full as it was before probes.
-        const wait = rateLimitWait(answer.res, now(), { reserve: 0, stderr: answer.stderr });
-        if (wait?.kind === 'retry-after') {
-          pauseFor(wait, now().getTime());
+        const at = now().getTime();
+        const wait = rateLimitWait(answer.res, new Date(at), { reserve: 0, stderr: answer.stderr });
+        if (wait?.kind === 'retry-after' || secondaryLimited(answer)) {
+          // #274: at least GitHub's Retry-After, and at least a minute doubled for each refusal
+          // in a row, so a second Signal on the account backs off as well as this one.
+          refusals++;
+          const backoff = Math.min(60_000 * 2 ** (refusals - 1), PROBE_BACKOFF_MOST);
+          const untilMs = Math.max(wait?.kind === 'retry-after' ? wait.untilMs : 0, at + backoff);
+          const why = `secondary rate limit on the probes, ${refusals} in a row; backing off ${Math.round((untilMs - at) / 1000)}s`;
+          pauseFor({ untilMs, why, kind: 'retry-after' }, at, true);
           return 'limited';
         }
+      } else {
+        // #274: GitHub may ask to be polled less often; never more often than every activeMs.
+        const asked = pollIntervalMs(answer.res);
+        if (asked) state.probeMs = Math.max(activeMs, asked);
       }
     }
-    return { same: answers.every((a) => a.kind === 'same'), etags };
+    refusals = 0;
+    return {
+      same: answers.every((a) => a.kind === 'same'),
+      answered: answers.every((a) => a.kind !== 'failed'),
+      etags,
+    };
   };
 
   /** Moves a repo's `readShare` toward 1 for a check that read in full, toward 0 for a skip. */
@@ -548,10 +593,9 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
       checkedAt - state.readAt < safetyMs
     ) {
       state.readShare = shareOf(state, false);
-      state.intervalMs =
-        checkedAt <= state.activeUntil
-          ? activeMs
-          : Math.min(Math.max(state.intervalMs, activeMs) * 2, quietMs);
+      // #274: nothing moved, and asking cost nothing, so ask again at GitHub's pace: a quiet repo
+      // is probed as often as an active one. Pacing still stretches it, for the read it may lead to.
+      state.intervalMs = state.probeMs;
       state.nextAt = Math.max(nextPoll(checkedAt, state.intervalMs), pausedUntil);
       return 'ok';
     }
@@ -626,9 +670,15 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
       return 'ok';
     }
     const active = events.length > 0 || at <= state.activeUntil;
+    // #274: a read the probes didn't ask for (the safety read, an unsettled PR) leaves the next
+    // check a free probe at GitHub's pace. Without probes (off, or one failed), or when a list
+    // moved for something the Field doesn't show, a quiet repo doubles its wait as it did (#268),
+    // so a list that keeps moving can't turn into a GraphQL read every minute.
     state.intervalMs = active
       ? activeMs
-      : Math.min(Math.max(state.intervalMs, activeMs) * 2, quietMs);
+      : probed?.answered && probed.same
+        ? state.probeMs
+        : Math.min(Math.max(state.intervalMs, activeMs) * 2, quietMs);
     state.nextAt = Math.max(nextPoll(at, state.intervalMs), pausedUntil);
     return 'ok';
   };
@@ -659,6 +709,7 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
             activeUntil: 0,
             unsettled: false,
             readShare: 1,
+            probeMs: activeMs,
           });
 
       const due = [...repos]
