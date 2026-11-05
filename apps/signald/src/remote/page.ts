@@ -1,13 +1,14 @@
-import { PAIR_PAGE_PATH } from '@signal/shared';
+import { PAIR_PAGE_PATH, type Machine } from '@signal/shared';
 
 /**
  * What a phone sees until it's paired (#247), and where a QR code lands. It has to stand alone:
  * the UI's files are behind the gate. The code rides in the URL's fragment, which never reaches a
- * server or a log, and only this page's POST spends it, so a link preview can't. `host` has passed
- * the gate's exact match against this machine's names, so it's safe to write into the page.
+ * server or a log, and only this page's POST spends it, so a link preview can't. Labels and names
+ * come from a validated config (letters, digits, spaces, dots, dashes), so they're safe to write
+ * into the page. A phone that switched here (#248) gets a way back to the machines it came from.
  */
-export function pairPage(host: string): string {
-  const machine = host.split('.')[0] ?? host;
+export function pairPage({ label: machine, peers }: Machine): string {
+  const elsewhere = peers.map((p) => `<a href="https://${p.host}/">${p.label}</a>`).join(' · ');
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -28,6 +29,8 @@ export function pairPage(host: string): string {
     border-radius: 50%; background: var(--dot, var(--muted)); box-shadow: 0 0 12px var(--dot, transparent); }
   h1 { margin: 0 0 8px; font-size: 24px; font-weight: 600; overflow-wrap: anywhere; }
   p { margin: 0; color: var(--muted); }
+  .elsewhere { margin-top: 20px; }
+  .elsewhere a { display: inline-block; padding: 10px 0; color: var(--signal); }
   body[data-state='pairing'] { --dot: var(--signal); }
   body[data-state='failed'] { --dot: var(--attention); }
 </style>
@@ -37,6 +40,7 @@ export function pairPage(host: string): string {
   <p class="mark">SIGNAL</p>
   <h1 id="title">This phone isn't paired with ${machine}</h1>
   <p id="line">On ${machine}, open Signal and press Ctrl K, then choose Pair a phone. Scan the code it shows.</p>
+  ${elsewhere && `<p class="elsewhere">Meanwhile, back to ${elsewhere}</p>`}
 </main>
 <script>
   (async () => {

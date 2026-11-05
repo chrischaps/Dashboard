@@ -1,6 +1,6 @@
 import type { Snapshot } from './events.ts';
-import { stalls } from './epic-runs.ts';
-import { reviewQueue } from './review-queue.ts';
+import { stalls } from './field/epicRuns.ts';
+import { reviewQueue } from './field/pulls.ts';
 
 // Telling a phone when something needs you (#250, DESIGN.md §5). The selector here is the one
 // truth about what's alertable: signald reads it to decide when to push, and the /alerts page

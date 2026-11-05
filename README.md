@@ -49,6 +49,17 @@ A paired phone can open the Signal on a machine over [Tailscale](https://tailsca
 
 **With two machines,** do all of this on each. Each has its own address, and the phone pairs with each one separately. Revoking on one leaves the other paired.
 
+**To move between them,** list the machines in `peers` in each machine's `config.local.json`. The same list works on all of them, since each finds itself in it by name:
+
+```json
+"peers": [
+  { "label": "laptop", "host": "<laptop>.<tailnet>.ts.net" },
+  { "label": "desktop", "host": "<desktop>.<tailnet>.ts.net" }
+]
+```
+
+Restart Signal. Each page then shows which machine it is, and a link to the other that says how it stands: its numbers when this phone is paired with it, `not paired`, `awake` (it answered, but its Signal is off, or doesn't list this machine) or `asleep`. One tap goes there, with no second sign-in once paired. Only names go in this list. The phone holds its own token for each machine, and no Signal ever holds another's.
+
 **A lost phone:** on each machine, open **Pair a phone** and revoke it, which locks it out from its next request. Removing it from your tailnet in the Tailscale admin console cuts it off from every machine at once.
 
 A paired phone can do what the desktop can, including launching agents and merging, except manage devices. A machine that's asleep can't answer, and its agents aren't running either.

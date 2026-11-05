@@ -1,5 +1,5 @@
 import type { Hono, MiddlewareHandler } from 'hono';
-import type { MergePolicy } from '@signal/shared';
+import type { Machine, MergePolicy } from '@signal/shared';
 import type { Claude } from '../actions/claude.js';
 import type { LauncherDeps } from '../actions/launch.js';
 import type { Runs } from '../actions/runs.js';
@@ -19,6 +19,7 @@ import { deviceRoutes } from './devices.js';
 import { hiddenRoutes } from './hidden.js';
 import { issueRoutes } from './issue.js';
 import { launchRoutes } from './launch.js';
+import { machineRoutes } from './machine.js';
 import { prActionRoutes } from './pr-actions.js';
 import { pullRoutes } from './pull.js';
 import { requestWorkRoutes, type CarriedSkillDeps } from './request-work.js';
@@ -53,6 +54,8 @@ export interface RouteDeps {
   remoteHosts: readonly string[];
   /** #250: what tells a paired phone that something needs it. */
   alerts: Alerts;
+  /** #248: which Signal this is, and the other machines'. */
+  machine: Machine;
   /** `requireToken(config.token)`, for GETs that read something private. */
   requireToken: MiddlewareHandler;
   /** Issue focus (#17): one issue in full. */
@@ -122,6 +125,8 @@ export const ROUTES: RouteModule[] = [
   deviceRoutes,
   /** #250: a paired phone turns its alerts on and off, and says what it has dismissed. */
   alertRoutes,
+  /** #248: GET /api/machine, which Signal this is and the machines to switch to. */
+  machineRoutes,
   /** #17: GET /api/issue/:owner/:repo/:n, one issue's body and comment count. */
   issueRoutes,
   /** #16: POST /api/worktrees/sizes, queue a project's worktree sizes. */

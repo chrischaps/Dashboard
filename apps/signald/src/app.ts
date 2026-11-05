@@ -6,7 +6,7 @@ import { Hono } from 'hono';
 import { every } from 'hono/combine';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { proxy } from 'hono/proxy';
-import { DEFAULT_MERGE_POLICY, type Health, type MergePolicy } from '@signal/shared';
+import { DEFAULT_MERGE_POLICY, type Health, type MergePolicy, type Peer } from '@signal/shared';
 import { claudeCli, type Claude } from './actions/claude.js';
 import { runsOf } from './actions/runs.js';
 import type { Config } from './config.js';
@@ -25,6 +25,7 @@ import { vaultQuery, type VaultQuery } from './vault/query.js';
 import { Alerts } from './remote/alerts.js';
 import { Devices } from './remote/devices.js';
 import { localPortOf, remoteGate } from './remote/gate.js';
+import { machineOf, peerCounts } from './remote/machine.js';
 import {
   guardHostAndOrigin,
   refuseForwarded,
@@ -94,6 +95,8 @@ export interface Services {
   alerts?: Alerts;
   /** #247: this machine's tailnet names, which turn on the remote listener's rules. */
   remoteHosts?: readonly string[];
+  /** #248: the machines to switch between, from `peers` in config.local.json. */
+  peers?: readonly Peer[];
 }
 
 export function createApp(config: Config, services: Services = {}): Hono {
@@ -107,7 +110,13 @@ export function createApp(config: Config, services: Services = {}): Hono {
   //    forged through `tailscale serve`, Host included.
   const devices = services.devices ?? new Devices(join(config.home, 'devices.json'));
   const remoteHosts = services.remoteHosts ?? [];
-  const remote = remoteGate({ hosts: remoteHosts, devices });
+  const machine = machineOf(remoteHosts, services.peers ?? []);
+  const remote = remoteGate({
+    hosts: remoteHosts,
+    devices,
+    machine,
+    counts: peerCounts(() => store.snapshot()),
+  });
   const loopback = every(
     refuseForwarded(),
     guardHostAndOrigin([`127.0.0.1:${config.port}`, `localhost:${config.port}`]),
@@ -185,6 +194,7 @@ export function createApp(config: Config, services: Services = {}): Hono {
         snapshot: () => store.snapshot(),
         deviceIds: () => devices.list().map((d) => d.id),
       }),
+    machine,
   };
   for (const mount of ROUTES) mount(api, deps);
   app.route('/api', api);
