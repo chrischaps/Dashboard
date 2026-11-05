@@ -55,7 +55,8 @@ interface RateLimitBody {
 export interface QuotaTracker {
   /**
    * One of Signal's GraphQL responses: its `X-RateLimit-*` headers are a reading of the GraphQL
-   * budget, and its `rateLimit.cost` is what Signal spent on it.
+   * budget, and its `rateLimit.cost` is what Signal spent on it. A REST probe's (#268), marked
+   * `X-RateLimit-Resource: core`, is a reading of the core budget instead.
    */
   observe(res: GhResponse): void;
   /** `gh api rate_limit`'s output, which reads both budgets and costs nothing. */
@@ -83,6 +84,11 @@ export function quotaTracker(options: { reserve: number; now: () => Date }): Quo
         : limit - Number(h['x-ratelimit-remaining']);
       if ((!resource || resource === 'graphql') && [limit, used, resetMs].every(Number.isFinite)) {
         graphql = trackBucket(graphql, limit, used, resetMs);
+        seen();
+      }
+      // #268: a probe's answer is a reading of the REST budget, which its 200s spend from.
+      if (resource === 'core' && [limit, used, resetMs].every(Number.isFinite)) {
+        core = trackBucket(core, limit, used, resetMs);
         seen();
       }
       const rate = res.body?.data?.rateLimit;

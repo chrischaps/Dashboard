@@ -151,7 +151,7 @@ describe('quotaTracker', () => {
     expect(q.reading(NOW, RESET_MS)!.reserve).toBe(200);
   });
 
-  it('ignores the headers of a REST response', () => {
+  it("reads a REST response (a probe's, #268) as the core budget, never GraphQL's", () => {
     const q = tracker();
     q.observe(
       parseGhOutput(
@@ -166,6 +166,10 @@ describe('quotaTracker', () => {
         ].join('\r\n'),
       ),
     );
-    expect(q.reading(NOW, 0)).toBeNull();
+    expect(q.reading(NOW, 0)).toMatchObject({
+      graphql: null,
+      core: { limit: 5000, used: 33 },
+      signalUsed: 0,
+    });
   });
 });

@@ -13,8 +13,11 @@ export interface GhResponse {
  */
 export function parseGhOutput(stdout: string): GhResponse {
   const text = stdout.replace(/^\uFEFF/, '');
-  const split = text.search(/\r?\n\r?\n/);
-  const head = split >= 0 && /^HTTP\//.test(text) ? text.slice(0, split) : '';
+  const isHttp = /^HTTP\//.test(text);
+  // #268: a 304 has no body, and some gh builds print its headers with no blank line after.
+  const found = text.search(/\r?\n\r?\n/);
+  const split = found >= 0 ? found : isHttp ? text.length : -1;
+  const head = split >= 0 && isHttp ? text.slice(0, split).trimEnd() : '';
   const rest = head ? text.slice(split).trimStart() : text.trim();
   const [statusLine, ...lines] = head ? head.split(/\r?\n/) : [];
   const headers: Record<string, string> = {};

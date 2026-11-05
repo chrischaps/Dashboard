@@ -24,6 +24,7 @@ import {
   type IssuePage,
   type RepoData,
 } from './github/query.js';
+import { probe, probePaths, type ProbeName } from './github/probe.js';
 import { quotaTracker } from './github/quota.js';
 import {
   parseGhOutput,
@@ -42,8 +43,23 @@ export interface GithubOptions {
   now?: () => Date;
   /** How often an active repo is polled. */
   activeMs?: number;
-  /** The longest a quiet repo waits; it gets there by doubling. */
+  /**
+   * The longest a quiet repo waits; it gets there by doubling. 5 minutes since its checks are
+   * free probes (#268); it was 15.
+   */
   quietMs?: number;
+  /**
+   * The longest pacing (#179) stretches a repo's wait when the hour's points run short (#265):
+   * the 15 minutes the quiet wait used to be. A probe that's free still waits its turn.
+   */
+  slowMs?: number;
+  /**
+   * #268: ask GitHub whether a repo changed (two ETag'd REST lists, free when they answer 304)
+   * before spending GraphQL points on it. On by default.
+   */
+  probes?: boolean;
+  /** #268: the longest a repo goes without a full read, whatever its probes say. */
+  safetyMs?: number;
   /** A repo whose issues or CI moved this recently counts as active. */
   activeWindowMs?: number;
   /** How far back "recently closed" reaches. */
@@ -78,6 +94,22 @@ interface RepoState {
   soon: number[];
   /** #228: the PRs those reads are for; once none of them is open, the rest are dropped. */
   awaiting: Set<number>;
+  /** #268: the ETag each probe last returned with a 200, kept in memory only. */
+  etags: Partial<Record<ProbeName, string>>;
+  /** #268: when it was last read in full; 0 until it has been, since a start. */
+  readAt: number;
+  /**
+   * #268: until when it counts as active: a minute's wait, not a doubling one. From its last full
+   * read: the newest change it showed, plus `activeWindowMs`; Infinity while CI is pending.
+   */
+  activeUntil: number;
+  /**
+   * #268: a 304 can't be trusted for it: an open PR's mergeability is `unknown`, which GitHub
+   * works out without bumping either probe. Every check reads it in full until that settles.
+   */
+  unsettled: boolean;
+  /** #268: the share of its checks that spent GraphQL lately, for pacing; 1 until probes skip. */
+  readShare: number;
 }
 
 /** When a repo is next read: its schedule, or a refresh asked for sooner (#228). */
@@ -86,13 +118,17 @@ const dueAt = (s: RepoState): number => Math.min(s.nextAt, s.soon[0] ?? Infinity
 /** What a repo's poll is taken to cost before it has said: 3–4 points, more with epics. */
 const POLL_COST_GUESS = 4;
 
+/** #268: how much each check moves a repo's `readShare`: about the last four checks count. */
+const SHARE_WEIGHT = 0.25;
+
 /** Minutes of an hour's readings before the rest of the account's spend is taken as a trend. */
 const TREND_MINUTES = 3;
 
 /**
  * GitHub issues, labels, CI (#7, DESIGN.md §6) and pull requests (#77). One GraphQL query per repo through the
  * user's own `gh` sign-in, for every tracked project with a GitHub remote. Active repos are
- * polled every minute; a repo that stays quiet doubles its wait up to 15 minutes. When GitHub
+ * checked every minute; a repo that stays quiet doubles its wait up to 5 minutes. Each check
+ * asks two free ETag'd REST probes first, and reads in full only when one moved (#268). When GitHub
  * says to wait (Retry-After, or the hourly budget spent) every repo waits. The budget is shared
  * with every agent on the account (#179), so Signal also stops itself at a reserve, and before
  * that it stretches every interval so the points above the reserve last until the reset.
@@ -184,7 +220,10 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
   const gh = options.gh ?? ((args) => run('gh', args));
   const now = options.now ?? (() => new Date());
   const activeMs = options.activeMs ?? 60_000;
-  const quietMs = options.quietMs ?? 15 * 60_000;
+  const quietMs = options.quietMs ?? 5 * 60_000;
+  const slowMs = Math.max(options.slowMs ?? 15 * 60_000, quietMs);
+  const probes = options.probes ?? true;
+  const safetyMs = options.safetyMs ?? 60 * 60_000;
   const activeWindowMs = options.activeWindowMs ?? 60 * 60_000;
   const closedWindowMs = options.closedWindowMs ?? 48 * 60 * 60_000;
   const reserve = options.reserve ?? BUILT_IN_CONFIG.githubReserve;
@@ -194,8 +233,8 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
   const log = options.log ?? (() => {});
 
   const repos = new Map<string, RepoState>();
-  // #31: GitHub reads as well as its best repo this tick. A quiet repo waits up to quietMs.
-  const health = ctx.health('github', quietMs);
+  // #31: GitHub reads as well as its best repo this tick. A paced repo waits up to slowMs.
+  const health = ctx.health('github', slowMs);
   let pausedUntil = 0;
   let pausedBy: RateLimitWait['kind'] = 'limited';
   let firstRound = true;
@@ -269,6 +308,11 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
         ? { untilMs: low.resetMs, why: `${low.remaining} points left`, kind: 'reserve' }
         : null);
     if (!wait) return false;
+    pauseFor(wait, at);
+    return true;
+  };
+
+  const pauseFor = (wait: RateLimitWait, at: number) => {
     // GitHub's own word wins over the reserve when both end at once.
     if (wait.untilMs > pausedUntil || (wait.untilMs === pausedUntil && wait.kind !== 'reserve')) {
       if (pausedUntil <= at)
@@ -276,7 +320,6 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
       pausedUntil = wait.untilMs;
       pausedBy = wait.kind;
     }
-    return true;
   };
 
   /**
@@ -291,11 +334,16 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
     if (spare <= 0) return Infinity;
     const minutes = (c.resetMs - at) / 60_000;
     // All of Signal's spend is counted against each counter, though it splits across both:
-    // GitHub's choice of counter isn't known, so the guess errs toward leaving points.
+    // GitHub's choice of counter isn't known, so the guess errs toward leaving points. A repo
+    // whose probes mostly say 304 (#268) spends on only that share of its checks.
     const wanted =
-      minutes * [...repos.values()].reduce((sum, s) => sum + s.cost / (s.intervalMs / 60_000), 0);
+      minutes *
+      [...repos.values()].reduce(
+        (sum, s) => sum + (s.cost * s.readShare) / (s.intervalMs / 60_000),
+        0,
+      );
     const left = spare - othersPerMinute(c, at) * minutes;
-    const most = quietMs / activeMs;
+    const most = slowMs / activeMs;
     return left <= 0 ? most : Math.min(most, Math.max(1, wanted / left));
   };
 
@@ -328,7 +376,7 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
       );
     }
     if (p === 1 || !on) return at + intervalMs;
-    const ceiling = Number.isFinite(p) ? Math.min(on.resetMs, at + quietMs) : on.resetMs;
+    const ceiling = Number.isFinite(p) ? Math.min(on.resetMs, at + slowMs) : on.resetMs;
     return Math.min(at + intervalMs * p, Math.max(at + intervalMs, ceiling));
   };
 
@@ -412,10 +460,73 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
     return outcome;
   };
 
+  /**
+   * #268: asks both probes whether the repo moved. `same` only when both said 304; `etags` are
+   * what to ask with next time, kept by the caller only once a full read has seen the change.
+   * 'limited' when GitHub said to wait (a secondary limit's Retry-After counts 304s too).
+   */
+  const probeRepo = async (
+    id: string,
+    state: RepoState,
+  ): Promise<{ same: boolean; etags: RepoState['etags'] } | 'limited'> => {
+    const paths = probePaths(id);
+    const names = Object.keys(paths) as ProbeName[];
+    const answers = await Promise.all(names.map((n) => probe(gh, paths[n], state.etags[n])));
+    const etags = { ...state.etags };
+    for (const [i, answer] of answers.entries()) {
+      // REST readings feed the meter's core bucket; they never touch the GraphQL counters.
+      quota.observe(answer.res);
+      if (answer.kind === 'changed') {
+        if (answer.etag) etags[names[i]!] = answer.etag;
+        else delete etags[names[i]!];
+      }
+      if (answer.kind === 'failed') {
+        // Only a secondary limit stops the poller: the core hour running out costs probes, not
+        // GraphQL, so the repo is simply read in full as it was before probes.
+        const wait = rateLimitWait(answer.res, now(), { reserve: 0, stderr: answer.stderr });
+        if (wait?.kind === 'retry-after') {
+          pauseFor(wait, now().getTime());
+          return 'limited';
+        }
+      }
+    }
+    return { same: answers.every((a) => a.kind === 'same'), etags };
+  };
+
+  /** Moves a repo's `readShare` toward 1 for a check that read in full, toward 0 for a skip. */
+  const shareOf = (state: RepoState, read: boolean) =>
+    state.readShare * (1 - SHARE_WEIGHT) + (read ? SHARE_WEIGHT : 0);
+
   const readRepo = async (id: string, state: RepoState, outOfTurn: boolean): Promise<Outcome> => {
     const [owner, name] = id.split('/') as [string, string];
     // #228: a refresh reads out of turn; with nothing new, the repo keeps the schedule it had.
     const scheduled = { nextAt: state.nextAt, intervalMs: state.intervalMs };
+
+    // #268: ask first. A 304 from both is trusted only after a full read since the start, within
+    // the hourly safety read, with no PR's mergeability still being worked out, and never for a
+    // refresh, which was asked for because something just changed.
+    const probed = probes ? await probeRepo(id, state) : null;
+    if (probed === 'limited') {
+      state.nextAt = pausedUntil;
+      return 'limited';
+    }
+    const checkedAt = now().getTime();
+    if (
+      probed?.same &&
+      !outOfTurn &&
+      state.readAt > 0 &&
+      !state.unsettled &&
+      checkedAt - state.readAt < safetyMs
+    ) {
+      state.readShare = shareOf(state, false);
+      state.intervalMs =
+        checkedAt <= state.activeUntil
+          ? activeMs
+          : Math.min(Math.max(state.intervalMs, activeMs) * 2, quietMs);
+      state.nextAt = Math.max(nextPoll(checkedAt, state.intervalMs), pausedUntil);
+      return 'ok';
+    }
+
     const since = new Date(now().getTime() - closedWindowMs).toISOString();
     const vars = ['-f', `owner=${owner}`, '-f', `name=${name}`];
     const tally = { points: 0 };
@@ -470,13 +581,22 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
     const events = diffGithub(ctx.snapshot(), id, repo, open, complete, startOfDay(now()), links);
     if (events.length > 0) ctx.publish(...events);
 
+    // #268: the read has seen whatever the probes saw move, so their ETags can be kept now. A
+    // read that failed above keeps the old ones, and the next probe says "changed" again.
+    const at = now().getTime();
+    if (probed) state.etags = probed.etags;
+    state.readAt = at;
+    state.readShare = shareOf(state, true);
+    state.activeUntil = activeUntil(id, repo, open, activeWindowMs, startOfDay(now()));
+    state.unsettled = Object.values(ctx.snapshot().pulls).some(
+      (p) => p.projectId === id && p.state === 'open' && p.mergeable === 'unknown',
+    );
+
     if (outOfTurn && events.length === 0) {
       Object.assign(state, scheduled);
       return 'ok';
     }
-    const at = now().getTime();
-    const active =
-      events.length > 0 || recentlyActive(id, repo, open, at - activeWindowMs, startOfDay(now()));
+    const active = events.length > 0 || at <= state.activeUntil;
     state.intervalMs = active
       ? activeMs
       : Math.min(Math.max(state.intervalMs, activeMs) * 2, quietMs);
@@ -505,6 +625,11 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
             cost: POLL_COST_GUESS,
             soon: [],
             awaiting: new Set(),
+            etags: {},
+            readAt: 0,
+            activeUntil: 0,
+            unsettled: false,
+            readShare: 1,
           });
 
       const due = [...repos]
@@ -731,24 +856,27 @@ export function startOfDay(at: Date): Date {
   return new Date(at.getFullYear(), at.getMonth(), at.getDate());
 }
 
-function recentlyActive(
+/**
+ * Until when a repo counts as active: its newest change plus `windowMs`. Infinity while something
+ * is about to change: a CI run not finished, a PR whose checks are running, or whose mergeability
+ * GitHub is still working out. Those keep it at a minute's wait until they settle.
+ */
+function activeUntil(
   projectId: string,
   repo: RepoData,
   open: RepoData['open']['nodes'],
-  sinceMs: number,
+  windowMs: number,
   midnight: Date,
-): boolean {
+): number {
   const runs = toCiRuns('', repo);
-  if (runs.some((r) => r.status !== 'completed')) return true;
-  // A PR whose checks are running, or whose mergeability GitHub is still working out, is about
-  // to change: keep polling every minute until it settles.
+  if (runs.some((r) => r.status !== 'completed')) return Infinity;
   const pulls = (repo.openPulls?.nodes ?? []).map((p) => toPullRequest(projectId, p));
   if (
     pulls.some(
       (p) => p.mergeable === 'unknown' || p.checks === 'pending' || p.checks === 'expected',
     )
   )
-    return true;
+    return Infinity;
   const times = [
     ...pulls.map((p) => p.updatedAt),
     ...(repo.mergedPulls?.nodes ?? [])
@@ -758,7 +886,8 @@ function recentlyActive(
     ...(repo.closed?.nodes ?? []).map((i) => i.updatedAt),
     ...runs.map((r) => r.updatedAt),
   ];
-  return times.some((t) => Date.parse(t) >= sinceMs);
+  const newest = Math.max(0, ...times.map((t) => Date.parse(t)).filter(Number.isFinite));
+  return newest > 0 ? newest + windowMs : 0;
 }
 
 function sameIssue(a: Issue | undefined, b: Issue): boolean {
