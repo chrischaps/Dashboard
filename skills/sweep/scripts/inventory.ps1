@@ -41,9 +41,12 @@ foreach ($rp in (Get-MainRepos $Root)) {
 }
 
 $caches = @(Get-ChildItem -LiteralPath $Root -Directory -Filter 'target-*' | ForEach-Object { $_.FullName })
-$repoTargets = @($repos.Values | ForEach-Object { Join-Path $_.path 'target' } | Where-Object { Test-Path -LiteralPath $_ -PathType Container })
+$repoTargets = @($repos.Values | ForEach-Object {
+    $info = $_
+    Get-RepoTargets $info.path | ForEach-Object { $_ | Add-Member -NotePropertyName repo -NotePropertyValue $info -PassThru }
+})
 
-$sizeTargets = @($worktrees | Where-Object { Test-Path -LiteralPath $_.wt.path -PathType Container } | ForEach-Object { $_.wt.path }) + $caches + $repoTargets
+$sizeTargets = @($worktrees | Where-Object { Test-Path -LiteralPath $_.wt.path -PathType Container } | ForEach-Object { $_.wt.path }) + $caches + @($repoTargets | ForEach-Object { $_.path })
 Note ("sizing {0} folders with robocopy (x{1})" -f $sizeTargets.Count, $Throttle)
 $sizing = Start-DirSizes $sizeTargets $Throttle
 
@@ -206,16 +209,24 @@ foreach ($c in $caches) {
     })
 }
 
-foreach ($t in $repoTargets) {
-    $repoPath = Split-Path -Parent $t
-    $info = $repos[(ConvertTo-NormPath $repoPath)]
+foreach ($rt in $repoTargets) {
+    $t = $rt.path
+    $info = $rt.repo
+    $repoName = Split-Path -Leaf $info.path
+    if ($rt.dir) {
+        $reason = "Information only: the main checkout's build output for $($rt.dir)/. To clean it, run ``cargo clean`` in $($rt.dir)/ yourself, not in the repo root."
+        $label = "$repoName/$($rt.dir)/target"
+    } else {
+        $reason = 'Information only: the main checkout''s build output. Run `cargo clean` in the repo yourself if you want it back.'
+        $label = "$repoName/target"
+    }
     [void]$items.Add([ordered]@{
         id = "repo-target:$(ConvertTo-NormPath $t)"; kind = 'repo-target'; verdict = 'keep'
-        reason = 'Information only: the main checkout''s build output. Run `cargo clean` in the repo yourself if you want it back.'
-        label = "$(Split-Path -Leaf $repoPath)/target"; path = $t; repo = "$($info.owner)/$($info.name)"; issue = $null
+        reason = $reason
+        label = $label; path = $t; repo = "$($info.owner)/$($info.name)"; issue = $null
         sizeBytes = (SizeOf $t); ramBytes = $null
         evidence = [ordered]@{ lastWriteAt = (Get-LastWrite $t).ToString('o'); files = (FilesOf $t) }
-        action = [ordered]@{ type = 'cargo-clean'; manual = $true; command = @('cargo', 'clean', '--manifest-path', (Join-Path $repoPath 'Cargo.toml')); note = 'Never run by Sweep.' }
+        action = [ordered]@{ type = 'cargo-clean'; manual = $true; command = @('cargo', 'clean', '--manifest-path', (Join-Path (Split-Path -Parent $t) 'Cargo.toml')); note = 'Never run by Sweep.' }
     })
 }
 
