@@ -32,7 +32,11 @@ Three measurements decide it:
    24 of 56 hours (43%), most nights and one morning. A hub on MSI would leave the phone with *nothing* for most of a week,
    where today Legion's Signal still answers. Only a new always-on box fixes that, and even
    it can show only the shared part while the machines sleep.
-3. **The saving is one Signal's GitHub spend, and it is small now.** RESULT_SPEND
+3. **The saving is one Signal's GitHub spend, and it is small now.** For an hour of two Signals
+   (22:22–23:28 UTC), MSI's Signal spent **111 points, about 100 an hour, 2% of the account's
+   5,000.** The whole account spent about 2,440 an hour across GitHub's two counters. A second,
+   current Signal adds one more of those ~100–220 (#268 measured 222 on a busy hour). The other
+   ~2,200 an hour were Legion's Signal and the agent sessions, which no hub would touch.
 
 So a hub would save little, cost a new protocol, a machine column through the store and most
 of the UI, and a new kind of power on the tailnet, and on most days it would be asleep.
@@ -64,7 +68,7 @@ of the UI, and a new kind of power on the tailnet, and on most days it would be 
 
 | | today, two Signals | one Signal |
 | --- | --- | --- |
-| GitHub GraphQL | RESULT_GH_TWO | RESULT_GH_ONE |
+| GitHub GraphQL | MSI's ~100 an hour measured, plus Legion's (unread; ~100–220 if it runs current code, ~1,600 if it predates #268) | one of those: 2–4% of the hour saved, if Legion is current |
 | Claims (`git ls-remote` every 25 s) | two, free of any API budget | one |
 | The Vault | two indexes of one OneDrive folder, read from local disk, free | one |
 | Lag | each machine paces on its own view of the shared hour: on 5 Nov Flint#245 reached Legion's Board in 17.5 min and MSI's in 34 s (#267) | one view. #265 and #268 have since closed most of that gap |
@@ -99,7 +103,8 @@ Events are per daemon, and much of the store assumes one machine:
   stream needs a cursor per source, and the web's reducer (`packages/shared/src/reduce.ts`)
   replays one sequence.
 - **The UI.** Of 75 components, the ones reading local slices: `sessions` in 17 files,
-  `runs` 22, `skills` 12, `worktrees` 9. Each would need a machine filter or label. The shared
+  `runs` 22, `skills` 12, `worktrees` 9: 42 files in all that name a local slice (a grep
+  count, so a few may be false hits). Each would need a machine filter or label. The shared
   slices (`issues` 17, `pulls` 7, `ci` 5, `notes` 12) would not.
 - **Actions.** 33 handlers change something. About 23 act on this machine (launch, pause,
   stop, Sweep, worktrees, status line, skill runs, claims-kit installs, uploads), 8 are per
@@ -194,7 +199,27 @@ Gaps of more than 45 minutes with no event, from the same log: Signal off or MSI
 
 ### GitHub, an hour of two Signals
 
-RESULT_SPEND_TABLE
+2026-11-05 22:22:45 to 23:28:39 UTC, 65 readings a minute apart (`one-signal-spend.mjs`).
+Both Signals were awake; on MSI three agent sessions were working (#270, #271 and this one)
+and two were waiting.
+
+| | points | per hour |
+| --- | --- | --- |
+| MSI's Signal, its own `rateLimit.cost` | 111 | 101 |
+| low counter (`gh api rate_limit`) | 666 | 606 |
+| high counter (response headers) | 2,018 | 1,838 |
+| **the account, both counters** | **2,684** | **2,444** |
+| this script, 2 a minute | 128 | 117 |
+| everything else: Legion's Signal, every agent, Chris | 2,445 | 2,226 |
+
+Each of GitHub's two counters has its own reset (#186), 22:27:31 and 22:29:48 here, so each
+series is summed as increments, a drop starting a new window. MSI's Signal was quiet for 16
+minutes of it (65 points from 22:58 to 23:14), which is #268's probes at work: 304s cost
+nothing.
+
+**What a hub would save is the smaller Signal's share, and today's measured Signal is 2% of
+the hour.** The 2,226 an hour that isn't MSI's Signal is Legion's Signal and the agents. No
+hub reduces what agents spend.
 
 ## Not answered here
 
