@@ -70,13 +70,24 @@ describe('the GitHub nudger (#269)', () => {
     advanceTo(10 * 60_000);
     const at = reads.map((r) => r.at);
     expect(at).toEqual([0, 20_000, 40_000, 60_000, 80_000]);
-    // Every push is seen by a read no more than 20 s after it, and again 20 s or more after it.
+    // Every push is seen by a read no more than 20 s after it, and again 15 s or more after it.
     for (const p of pushes) {
       expect(at.some((r) => r >= p && r - p <= 20_000)).toBe(true);
-      expect(at.some((r) => r >= p + 20_000)).toBe(true);
+      expect(at.some((r) => r >= p + 15_000)).toBe(true);
     }
     // The minute itself held three reads; the last two are the linger after the last push.
     expect(at.filter((r) => r < 60_000)).toHaveLength(3);
+  });
+
+  it('spends two reads, not three, on a push and a session settling just after it (live, 2026-11-05)', () => {
+    // As chrischaps/Dashboard#273 landed: the push read at 20.7 s, #265's session settled at 22.1.
+    const { nudger, reads, advanceTo } = rig();
+    advanceTo(20_700);
+    nudger.nudge('a/b', 'push');
+    advanceTo(22_100);
+    nudger.nudge('a/b', 'a session settled');
+    advanceTo(10 * 60_000);
+    expect(reads.map((r) => r.at)).toEqual([20_700, 40_700]);
   });
 
   it('keeps repos apart: one repo busy does not hold another back', () => {

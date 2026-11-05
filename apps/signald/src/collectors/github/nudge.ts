@@ -16,6 +16,9 @@ export interface NudgeOptions {
   /**
    * How long after a trigger one more read is still wanted. A push lands before `gh pr create`
    * does (14 s apart on Flint#245), so the read at the push can't see the PR; the one after can.
+   * Shorter than the gap on purpose: a trigger just after a read is then covered by the next
+   * gap-spaced read, instead of owing one more 20 s on (seen live: a session settled 1.4 s after
+   * a push's read, and a 20 s linger bought a third read that found nothing).
    */
   lingerMs?: number;
   now?: () => number;
@@ -44,7 +47,7 @@ interface RepoNudge {
 
 /**
  * Reads a repo as soon as this machine changes it (#269), without spending the hour on it. Each
- * trigger owes a read now and one `lingerMs` later. Triggers that land while a read is owed fold
+ * trigger owes a read now and one at least `lingerMs` later. Triggers that land while a read is owed fold
  * into it, and reads of one repo are at least `gapMs` apart (stretched by pacing), so a burst of
  * ten pushes in a minute costs a read every 20 s, not ten. When the collector says no (a pause,
  * the reserve, a repo it doesn't read) the owed reads are dropped: the scheduled poll after the
@@ -52,7 +55,7 @@ interface RepoNudge {
  */
 export function githubNudger(target: NudgeTarget, options: NudgeOptions = {}): Nudger {
   const gapMs = options.gapMs ?? 20_000;
-  const lingerMs = options.lingerMs ?? 20_000;
+  const lingerMs = options.lingerMs ?? 15_000;
   const now = options.now ?? Date.now;
   const setTimer = options.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
   const clearTimer = options.clearTimer ?? ((t) => clearTimeout(t as NodeJS.Timeout));
