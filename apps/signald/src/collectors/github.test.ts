@@ -1,4 +1,4 @@
-import { mkdtempSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -21,6 +21,9 @@ import { githubCollector, githubPoller, githubProjects, type GithubOptions } fro
 import { parseGhOutput, rateLimitWait } from './github/response.js';
 import { BUILT_IN_CONFIG } from '../registry/config.js';
 import { toCiRuns } from './github/query.js';
+import { githubNudger, watchSettling } from './github/nudge.js';
+import { gitCollector } from './git.js';
+import { run } from '../run.js';
 
 const T0 = Date.parse('2026-10-28T12:00:00Z');
 const RESET = Math.floor(T0 / 1000) + 30 * 60; // half an hour after T0, in epoch seconds
@@ -1120,6 +1123,163 @@ describe('a refresh after Approve & merge (#228, simulated)', () => {
       await vi.waitFor(() => expect(reads()).toBe(2), { timeout: 500 });
     } finally {
       await stop();
+    }
+  });
+});
+
+describe("this machine's own changes ask for a read (#269, simulated GitHub)", () => {
+  /** PR 91, opened by an agent today; in the answer once `opened` is set. */
+  const prNode = () => ({
+    number: 91,
+    title: 'PR 91',
+    url: 'https://github.com/a/b/pull/91',
+    body: 'Closes #81',
+    isDraft: false,
+    headRefName: 'issue-81',
+    headRefOid: 'b'.repeat(40),
+    baseRefName: 'main',
+    mergeable: 'MERGEABLE',
+    mergeStateStatus: 'CLEAN',
+    additions: 1,
+    deletions: 0,
+    changedFiles: 1,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    mergedAt: null,
+    comments: { totalCount: 0 },
+    commits: { nodes: [{ commit: { statusCheckRollup: { state: 'SUCCESS' } } }] },
+    closingIssuesReferences: { nodes: [{ number: 81, repository: { nameWithOwner: 'a/b' } }] },
+  });
+  const answer = (opened: boolean, remaining = 4000): RunResult => {
+    const json = body({ open: [issueNode(81)] });
+    Object.assign(json.data.repository, {
+      openPulls: { totalCount: opened ? 1 : 0, nodes: opened ? [prNode()] : [] },
+      mergedPulls: { nodes: [] },
+    });
+    const headers = { 'X-Ratelimit-Remaining': remaining, 'X-Ratelimit-Reset': RESET };
+    return { stdout: http(200, headers, json), stderr: '', exitCode: 0 };
+  };
+
+  it('reads once, with no follow-up, and keeps the schedule when nothing moved', async () => {
+    const { store, poller, clock, calls } = setup(() => answer(false));
+    store.publish({ kind: 'project.upserted', project: project('a/b') });
+    await poller.tick();
+    const before = { ...poller.schedule().get('a/b')! };
+    clock.advance(2_000);
+    expect(poller.read('a/b')).toBe(true);
+    // Asked twice before the tick: still one read.
+    expect(poller.read('a/b')).toBe(true);
+    expect(poller.schedule().get('a/b')!.soon).toEqual([clock.at()]);
+    await poller.tick();
+    expect(calls).toHaveLength(2);
+    expect(poller.schedule().get('a/b')).toMatchObject({
+      nextAt: before.nextAt,
+      intervalMs: before.intervalMs,
+      soon: [],
+    });
+    // A repo it doesn't read says no.
+    expect(poller.read('x/y')).toBe(false);
+  });
+
+  it('queues nothing under a reserve pause, so no out-of-turn read happens', async () => {
+    let remaining = 4000;
+    const { store, poller, clock, calls } = setup(() => answer(false, remaining));
+    store.publish({ kind: 'project.upserted', project: project('a/b') });
+    await poller.tick();
+    // Below the 1,500-point reserve: Signal pauses until the reset.
+    remaining = 1_000;
+    clock.advance(60_000);
+    await poller.tick();
+    expect(poller.pausedUntil()).toBe(RESET * 1000);
+    expect(calls).toHaveLength(2);
+
+    expect(poller.read('a/b')).toBe(false);
+    expect(poller.schedule().get('a/b')!.soon).toEqual([]);
+    for (let i = 0; i < 10; i++) {
+      clock.advance(60_000);
+      expect(poller.read('a/b')).toBe(false);
+      await poller.tick();
+    }
+    expect(calls).toHaveLength(2);
+  });
+
+  it("a push and a session settling bring an agent's new PR to Review in seconds", async () => {
+    const root = mkdtempSync(join(tmpdir(), 'signal-nudge-')).replaceAll('\\', '/');
+    const repo = `${root}/b`;
+    const bare = `${root}/b.git`;
+    const git = async (cwd: string, ...args: string[]) => {
+      const r = await run('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args]);
+      if (r.exitCode !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`);
+    };
+    mkdirSync(repo);
+    await git(root, 'init', '-q', '--bare', bare);
+    await git(repo, 'init', '-q', '-b', 'main');
+    await git(repo, 'remote', 'add', 'origin', bare);
+    await git(repo, 'commit', '-q', '--allow-empty', '-m', 'first');
+
+    const store = Store.open({ path: ':memory:' });
+    store.publish({ kind: 'project.upserted', project: project('a/b', { path: repo }) });
+    const github = { opened: false };
+    const { gh, calls } = fakeGh(() => answer(github.opened));
+    const reads = () => calls.filter((args) => args[1] === 'graphql').length;
+    // The scheduled poll is a minute away and the loop sleeps that long: only a nudge reads sooner.
+    const collector = githubCollector({ gh, wakeMs: 60_000, log: () => {} });
+    const logs: string[] = [];
+    const nudges = githubNudger(collector, { gapMs: 200, lingerMs: 200, log: (m) => logs.push(m) });
+    const stops = [
+      await collector.start(contextFor(store, 'github')),
+      await gitCollector({
+        log: () => {},
+        debounceMs: 50,
+        onRemoteMoved: (id) => nudges.nudge(id, 'push'),
+      }).start(contextFor(store, 'git')),
+      watchSettling(
+        store.snapshot().sessions,
+        (l) => store.subscribe(l),
+        (id) => nudges.nudge(id, 'a session settled'),
+      ),
+    ];
+    const pr = () => store.snapshot().pulls[pullKey('a/b', 91)];
+    try {
+      await vi.waitFor(() => expect(reads()).toBe(1));
+      await vi.waitFor(() => expect(store.snapshot().git['a/b']).toBeDefined());
+      await new Promise((r) => setTimeout(r, 100));
+      expect(reads()).toBe(1);
+
+      // The agent pushes its branch: refs/remotes/origin/main moves, and GitHub is read at once.
+      const pushed = Date.now();
+      await git(repo, 'push', '-q', 'origin', 'main');
+      await vi.waitFor(() => expect(reads()).toBeGreaterThanOrEqual(2), { timeout: 5_000 });
+      expect(logs).toContain('reading a/b now (push)');
+      // `gh pr create` lands after the push; the read the push still owes sees it.
+      github.opened = true;
+      await vi.waitFor(() => expect(pr()?.state).toBe('open'), { timeout: 5_000 });
+      expect(Date.now() - pushed).toBeLessThan(30_000);
+
+      // Then the session that did it settles, and that asks for a read too.
+      await new Promise((r) => setTimeout(r, 300));
+      const n = reads();
+      const session = {
+        sessionId: 's1',
+        pid: 1,
+        projectId: 'a/b',
+        cwd: repo,
+        kind: 'bg',
+        name: '#81',
+        status: 'working' as const,
+        issueN: 81,
+        rssBytes: 0,
+        startedAt: new Date().toISOString(),
+        seenAt: new Date().toISOString(),
+      };
+      store.publish({ kind: 'session.status', session });
+      store.publish({ kind: 'session.status', session: { ...session, status: 'idle' } });
+      await vi.waitFor(() => expect(reads()).toBeGreaterThan(n), { timeout: 5_000 });
+      expect(logs).toContain('reading a/b now (a session settled)');
+    } finally {
+      nudges.stop();
+      for (const stop of stops) await stop();
+      rmSync(root, { recursive: true, force: true });
     }
   });
 });

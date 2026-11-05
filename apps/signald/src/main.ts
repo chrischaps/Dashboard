@@ -9,6 +9,7 @@ import { claimsCollector } from './collectors/claims.js';
 import { fakeCollector, fakeIssueDetails } from './collectors/fake.js';
 import { gitCollector } from './collectors/git.js';
 import { githubCollector } from './collectors/github.js';
+import { githubNudger, watchSettling } from './collectors/github/nudge.js';
 import { registryCollector } from './collectors/registry.js';
 import { sessionsCollector } from './collectors/sessions.js';
 import { skillsCollector } from './collectors/skills.js';
@@ -67,6 +68,9 @@ const registry = registryCollector({
 });
 // #228: Approve & merge asks it to read the merged PR's repo at once.
 const github = githubCollector({ reserve: registryConfig.githubReserve });
+// #269: and this machine's own changes (a push, a session settling) ask for a read too, spaced
+// out per repo, so an agent's PR reaches Review in seconds instead of at the next poll.
+const nudges = githubNudger(github);
 // #250: one Devices and one Alerts, shared with the routes, so main.ts can start the watching.
 const devices = new Devices(join(config.home, 'devices.json'));
 const alerts = new Alerts({
@@ -98,7 +102,7 @@ const collectors: Collector[] = config.fake
   : [
       buildCollector(),
       registry,
-      gitCollector(),
+      gitCollector({ onRemoteMoved: (id) => nudges.nudge(id, 'push') }),
       claimsCollector(),
       sessionsCollector(),
       github,
@@ -128,6 +132,13 @@ function retireAfter(projectId: string): number | null {
 
 const stopCollectors = await startCollectors(store, collectors);
 collectorsReady();
+const stopSettling = config.fake
+  ? () => {}
+  : watchSettling(
+      store.snapshot().sessions,
+      (l) => store.subscribe(l),
+      (id) => nudges.nudge(id, 'a session settled'),
+    );
 // #250: a phone only hears from a machine that can be reached, and only after a first full look.
 const stopAlerts =
   registryConfig.remoteHosts.length > 0 ? alerts.start((l) => store.subscribe(l)) : () => {};
@@ -165,6 +176,8 @@ const shutdown = async () => {
   if (stopping) return;
   stopping = true;
   stopAlerts();
+  stopSettling();
+  nudges.stop();
   await stopCollectors();
   server.close();
   remoteServer?.close();

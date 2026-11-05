@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { emptySnapshot, reduce, type GitState, type Patch } from '@signal/shared';
-import { classify, gitCollector } from '../collectors/git.js';
+import { classify, gitCollector, remoteRef } from '../collectors/git.js';
 import { contextFor } from '../collectors/collector.js';
 import { run } from '../run.js';
 import { Store } from '../store/store.js';
@@ -84,6 +84,15 @@ describe('classify', () => {
     expect(classify('worktrees\\wt\\index')).toEqual({ worktree: 'wt', commit: false });
     expect(classify('worktrees/wt/logs/HEAD')).toEqual({ worktree: 'wt', commit: true });
     expect(classify(null)).toBe('repo');
+  });
+
+  it('knows a remote-tracking ref, which a push moves (#269)', () => {
+    expect(remoteRef('refs\\remotes\\origin\\issue-269')).toBe(true);
+    expect(remoteRef('refs/remotes/origin/claim/issue-269')).toBe(true);
+    expect(remoteRef('refs/remotes/origin/main.lock')).toBe(false);
+    expect(remoteRef('refs/heads/main')).toBe(false);
+    expect(remoteRef('logs/refs/remotes/origin/main')).toBe(false);
+    expect(remoteRef(null)).toBe(false);
   });
 });
 
