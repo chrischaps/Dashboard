@@ -3,7 +3,7 @@ import { bodyLimit } from 'hono/body-limit';
 import { getCookie, setCookie } from 'hono/cookie';
 import { DEVICES_PATH, PAIR_PAGE_PATH } from '@signal/shared';
 import { DEVICE_VAR, SAFE_METHODS } from '../security.js';
-import type { Devices } from './devices.js';
+import type { Connection, Devices } from './devices.js';
 import { pairPage } from './page.js';
 
 // The remote listener's rules (#247). `tailscale serve` sends a phone's requests to a loopback
@@ -55,7 +55,12 @@ export function remoteGate(options: {
       return c.text('Forbidden: devices are managed on the machine itself', 403);
 
     c.set(DEVICE_VAR, device);
+    const socket = (c.env as { incoming?: { socket?: Connection } } | undefined)?.incoming?.socket;
+    if (socket) devices.track(device.id, socket);
     await next();
+    // Nothing private stays in a phone's browser cache, and a revoked phone gets the page that
+    // says so, not a cached shell. Vite's hashed bundles are public code, safe to keep.
+    if (!c.req.path.startsWith('/assets/')) c.res.headers.set('Cache-Control', 'no-store');
   };
 }
 

@@ -8,6 +8,12 @@ import { PAIR_CODE_MS, type Device } from '@signal/shared';
 // down: reading devices.json doesn't let anyone in. Each machine has its own file, so a phone
 // pairs with the laptop and the desktop separately, and revoking on one leaves the other alone.
 
+/** The part of a socket this needs. */
+export interface Connection {
+  once(event: 'close', listener: () => void): unknown;
+  destroy(): unknown;
+}
+
 interface StoredDevice extends Device {
   hash: string;
 }
@@ -22,6 +28,8 @@ export class Devices {
   /** The one live pairing code, in memory only: a restart ends it. */
   private pending: { hash: Buffer; name: string; expiresAt: number } | null = null;
   private savedLastSeen = new Map<string, number>();
+  /** Each device's open connections, so revoking can end a stream that's already running. */
+  private connections = new Map<string, Set<Connection>>();
 
   constructor(
     private readonly path: string,
@@ -81,12 +89,27 @@ export class Devices {
     return found;
   }
 
-  /** Whether there was such a device. It's locked out from its next request. */
+  /** Notes a connection this device is using, until it closes. */
+  track(id: string, connection: Connection): void {
+    let open = this.connections.get(id);
+    if (!open) this.connections.set(id, (open = new Set()));
+    if (open.has(connection)) return;
+    open.add(connection);
+    connection.once('close', () => open.delete(connection));
+  }
+
+  /**
+   * Whether there was such a device. It's locked out at once: its next request is refused, and
+   * whatever it has open is cut, because a live event stream passed the gate when it started and
+   * would otherwise go on delivering to a phone that's been revoked.
+   */
   revoke(id: string): boolean {
     const kept = this.devices.filter((d) => d.id !== id);
     if (kept.length === this.devices.length) return false;
     this.devices = kept;
     this.save();
+    for (const connection of this.connections.get(id) ?? []) connection.destroy();
+    this.connections.delete(id);
     return true;
   }
 

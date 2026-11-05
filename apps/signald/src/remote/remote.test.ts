@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { createServer, request } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -27,8 +28,12 @@ function rig(remoteHosts: string[] = [HOST]) {
   const config = { ...loadConfig([], { SIGNAL_HOME: home }) };
   let clock = 1_000_000;
   const devices = new Devices(join(home, 'devices.json'), () => clock);
-  const app = createApp(config, { devices, remoteHosts });
-  const socket = (port: number) => ({ incoming: { socket: { localPort: port } } });
+  // The status line routes write to Claude's real settings unless told otherwise.
+  const statusline = { settingsPath: join(home, 'settings.json') };
+  const app = createApp(config, { devices, remoteHosts, statusline });
+  const socket = (port: number) => ({
+    incoming: { socket: Object.assign(new EventEmitter(), { localPort: port, destroy() {} }) },
+  });
   const remote = (path: string, init: RequestInit & { host?: string } = {}) => {
     const { host = HOST, ...rest } = init;
     return app.request(
@@ -215,6 +220,38 @@ describe('a paired device', () => {
     });
     expect(res.status).toBe(200);
     expect((await r.remote('/api/health', { headers: { cookie } })).status).toBe(401);
+  });
+
+  it('has what it holds open cut when revoked, and only its own', () => {
+    const r = rig();
+    const connection = () => {
+      const c = new EventEmitter() as EventEmitter & { destroyed: boolean; destroy(): void };
+      c.destroyed = false;
+      c.destroy = () => {
+        c.destroyed = true;
+        c.emit('close');
+      };
+      return c;
+    };
+    const mine = r.devices.redeem(r.devices.startPairing('mine').code)!.device;
+    const other = r.devices.redeem(r.devices.startPairing('other').code)!.device;
+    const [stream, closed, others] = [connection(), connection(), connection()];
+    r.devices.track(mine.id, stream);
+    r.devices.track(mine.id, closed);
+    r.devices.track(other.id, others);
+    closed.emit('close');
+
+    r.devices.revoke(mine.id);
+    expect(stream.destroyed).toBe(true);
+    expect(closed.destroyed).toBe(false);
+    expect(others.destroyed).toBe(false);
+  });
+
+  it('keeps nothing private in the browser cache', async () => {
+    const r = rig();
+    const { cookie } = await r.paired();
+    const res = await r.remote('/api/health', { headers: { cookie } });
+    expect(res.headers.get('cache-control')).toBe('no-store');
   });
 
   it('survives a restart, with only a hash on disk', async () => {
