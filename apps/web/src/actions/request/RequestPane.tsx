@@ -142,7 +142,10 @@ function RequestPane({ projectId }: { projectId: string }) {
             onClick={close}
             title={live ? 'It keeps going; the corner says when it’s ready' : 'Your draft is kept'}
           >
-            {live ? 'keep running in background · esc' : 'close · esc'}
+            <span>
+              {live ? 'keep running in background' : 'close'}
+              <span className="key-hint"> · esc</span>
+            </span>
           </Button>
         </div>
 

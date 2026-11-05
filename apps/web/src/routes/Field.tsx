@@ -4,6 +4,7 @@ import { useSignal } from '../store/signal';
 import { BuildNotice } from '../ui/BuildNotice';
 import { SourceBar } from '../ui/Freshness';
 import { Chip } from '../ui/primitives';
+import { PHONE_WIDTH, useMedia } from '../ui/useMedia';
 import { layoutField, pinFor, type Pin, type Rect } from './field/layout';
 import { fieldProjects, PANE_PX, type FieldProject } from './field/model';
 import { loadPins, loadView, savePins, saveView, type FieldView } from './field/prefs';
@@ -30,7 +31,7 @@ export function Field() {
   const link = useSignal((s) => s.link);
   const [now, setNow] = useState(() => Date.now());
   const projects = useMemo(() => fieldProjects(state, now), [state, now]);
-  const narrow = useMedia('(max-width: 760px)');
+  const narrow = useMedia(PHONE_WIDTH);
   const [view, setView] = useState<FieldView>(loadView);
   const [pins, setPins] = useState<Record<string, Pin>>(loadPins);
   const root = useRef<HTMLDivElement>(null);
@@ -136,7 +137,10 @@ export function Field() {
         {FIELD_SIDE.length > 0 && (
           <aside className="field-side">
             {FIELD_SIDE.map(({ key, Pane }) => (
-              <Pane key={key} />
+              // No box of its own at desktop widths. On a phone it's what orders the page (#249).
+              <div key={key} className="field-side-item" data-side={key}>
+                <Pane />
+              </div>
             ))}
           </aside>
         )}
@@ -354,18 +358,6 @@ function ProjectList({ projects }: { projects: FieldProject[] }) {
       ))}
     </ol>
   );
-}
-
-function useMedia(query: string): boolean {
-  const [match, setMatch] = useState(() => window.matchMedia(query).matches);
-  useEffect(() => {
-    const mq = window.matchMedia(query);
-    const on = () => setMatch(mq.matches);
-    mq.addEventListener('change', on);
-    on();
-    return () => mq.removeEventListener('change', on);
-  }, [query]);
-  return match;
 }
 
 /** When a pane was dropped; only ever called from event handlers. */

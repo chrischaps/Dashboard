@@ -38,7 +38,7 @@ Run them with the **Bash tool**, as `powershell -NoProfile -ExecutionPolicy Bypa
 - **Worktrees**: `git worktree list --porcelain` for every repo directly under `~/dev`, including worktrees that live elsewhere, such as scratchpads. For each one it checks the issue state (from an `issue-N` branch, Signal's `signal-N-<tag>` folder, or a `-N` folder suffix, though never a random tag such as the 6 hex characters the Claude app ends a name with), `git status --porcelain`, commits not in origin's default branch (`git cherry`, plus merge commits), live `claim/issue-N` branches on origin (`git ls-remote`), Claude sessions in it, and processes whose command line names it.
 - **A kept worktree's `target/`**: its own item, when the worktree itself isn't `safe`. It's the git-ignored build output of a worktree that stays for what it holds, so on a nearly full disk the space comes back and the work doesn't move. The worktree's size then leaves that folder out, so nothing is counted twice.
 - **Cargo caches**: `~/dev/target-*`, with the last write time and any process using them.
-- **Main-repo `target/` dirs**: information only.
+- **Main-repo `target/` dirs**: information only. Includes a git-ignored `target/` beside any `Cargo.toml` git tracks deeper in the repo, such as a game repo's `engine/target`. Its reason names the folder to run `cargo clean` in (#255).
 - **Claude data for deleted paths**: `claude purge <path> --dry-run` for project paths that no longer exist. These are for review only.
 
 Folders are sized with parallel `robocopy <dir> NULL /L /S /BYTES /NFL /NDL /NJH` in a runspace pool. `du` takes more than 20 minutes on these folders, and robocopy takes seconds.

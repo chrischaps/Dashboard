@@ -147,7 +147,9 @@ export function ProjectShell({
           </a>
         )}
         <button type="button" className="chip pshell-back" onClick={onClose}>
-          ← field · esc
+          <span>
+            ← field<span className="key-hint"> · esc</span>
+          </span>
         </button>
       </header>
 

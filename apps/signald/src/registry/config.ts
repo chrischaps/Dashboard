@@ -7,6 +7,7 @@ import {
   MERGE_METHODS,
   type MergeMethod,
   type MergePolicy,
+  type Peer,
 } from '@signal/shared';
 
 /**
@@ -59,6 +60,13 @@ export interface RegistryConfig {
    * `config.local.json`. Read at startup.
    */
   remoteHosts: string[];
+  /**
+   * The machines to switch between on a phone (#248): a label and a tailnet name each. List this
+   * machine too, and the same list works everywhere, with this entry naming this machine. Names
+   * only: a phone holds its own device token for each machine, and no Signal holds another's.
+   * Also the only pages allowed to ask this machine how it stands. Read at startup.
+   */
+  peers: Peer[];
 }
 
 export interface ProjectConfig {
@@ -100,7 +108,11 @@ export const CONFIG_FIELDS: ConfigField[] = [
   'agentBudget',
   'githubReserve',
   'remoteHosts',
+  'peers',
 ];
+
+const TAILNET_NAME = /^[a-z0-9-]+(\.[a-z0-9-]+)+$/;
+const PEER_LABEL = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,23}$/;
 
 /** Where the merged config's values came from. */
 export type ConfigSource = 'built-in' | 'shared' | 'local' | 'shared+local';
@@ -118,6 +130,7 @@ export const BUILT_IN_CONFIG: RegistryConfig = {
   // #179: Signal alone spends ~2,100 of the 5,000 an hour; 200 left the agents nothing.
   githubReserve: 1_500,
   remoteHosts: [],
+  peers: [],
 };
 
 /** What a fresh machine's `config.local.json` starts as. */
@@ -196,11 +209,33 @@ export function validateConfigLayer(input: unknown): Validated {
     // Each is compared with the Host header and written into a page: a bare DNS name, nothing else.
     layer.remoteHosts = strings(input.remoteHosts, 'remoteHosts');
     layer.remoteHosts.forEach((h, i) => {
-      if (typeof h === 'string' && !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(h))
+      if (typeof h === 'string' && !TAILNET_NAME.test(h))
         errors.push(
           `remoteHosts[${i}] must be a lowercase tailnet name, like "msi.example.ts.net"`,
         );
     });
+  }
+
+  if (input.peers !== undefined) {
+    if (!Array.isArray(input.peers)) errors.push('peers must be an array of { label, host }');
+    else {
+      layer.peers = [];
+      input.peers.forEach((peer, i) => {
+        // No other key is welcome, a token least of all. Both are written into a page.
+        const ok =
+          isObject(peer) &&
+          Object.keys(peer).every((k) => k === 'label' || k === 'host') &&
+          typeof peer.label === 'string' &&
+          PEER_LABEL.test(peer.label) &&
+          typeof peer.host === 'string' &&
+          TAILNET_NAME.test(peer.host);
+        if (ok) layer.peers!.push({ label: peer.label as string, host: peer.host as string });
+        else
+          errors.push(
+            `peers[${i}] must be { "label": "desktop", "host": "legion.example.ts.net" }: a short label of letters, digits, spaces, dots or dashes, and a lowercase tailnet name`,
+          );
+      });
+    }
   }
 
   if (input.links !== undefined) {
@@ -292,6 +327,7 @@ export function mergeConfig(
     'agentBudget',
     'githubReserve',
     'remoteHosts',
+    'peers',
   ] as const) {
     if (local[field] !== undefined) {
       Object.assign(config, { [field]: local[field] });

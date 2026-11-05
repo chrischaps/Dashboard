@@ -22,6 +22,8 @@ export * from './launch.ts';
 export * from './uploads.ts';
 // #247: phones paired over the tailnet.
 export * from './devices.ts';
+// #248: which Signal this is, and the other machines' from a phone.
+export * from './peers.ts';
 
 /** signald listens here, on 127.0.0.1 only (DESIGN.md §5). */
 export const SIGNAL_HOST = '127.0.0.1';
@@ -80,5 +82,7 @@ export * from './claims-kit.ts';
 export * from './decision-memo.ts';
 // Epics (#134): tracking issues, and when one is ready to close out.
 export * from './epics.ts';
+// #250: what tells a phone, and what it may say.
+export * from './alerts.ts';
 // #154: hiding a project from the UI, and bringing it back.
 export * from './hidden.ts';

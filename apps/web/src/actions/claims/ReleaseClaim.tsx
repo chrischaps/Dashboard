@@ -108,13 +108,17 @@ export function ReleaseClaim({ projectId, n }: { projectId: string; n: number })
               {busy ? 'Releasing…' : 'Release'}
             </Button>
             <Button variant="ghost" disabled={busy} onClick={() => setStep({ at: 'idle' })}>
-              cancel · esc
+              <span>
+                cancel<span className="key-hint"> · esc</span>
+              </span>
             </Button>
           </div>
         ) : (
           <div className="rc-do">
             <Button data-go variant="ghost" onClick={() => setStep({ at: 'idle' })}>
-              close · esc
+              <span>
+                close<span className="key-hint"> · esc</span>
+              </span>
             </Button>
           </div>
         )}

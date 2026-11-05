@@ -47,11 +47,28 @@ A paired phone can open the Signal on a machine over [Tailscale](https://tailsca
 4. Run `tailscale serve --bg 4318`. Tailscale keeps this across restarts. **Point it at 4318, never 4317, and never use Funnel.** Signal refuses both.
 5. In Signal on that machine, press `Ctrl K` and choose **Pair a phone**. Name the device, then scan the code with the phone's camera. A code works once, for five minutes.
 
+**On the home screen:** with Signal open on the phone, open Chrome's menu and choose **Install**. It opens without browser chrome, named for its machine (`Signal msi`). The bar along the bottom has what's waiting, what's running, and **Go**, the command bar. If the machine can't be reached, Signal says which one and tries again by itself.
+
 **With two machines,** do all of this on each. Each has its own address, and the phone pairs with each one separately. Revoking on one leaves the other paired.
+
+**To move between them,** list the machines in `peers` in each machine's `config.local.json`. The same list works on all of them, since each finds itself in it by name:
+
+```json
+"peers": [
+  { "label": "laptop", "host": "<laptop>.<tailnet>.ts.net" },
+  { "label": "desktop", "host": "<desktop>.<tailnet>.ts.net" }
+]
+```
+
+Restart Signal. Each page then shows which machine it is, and a link to the other that says how it stands: its numbers when this phone is paired with it, `not paired`, `awake` (it answered, but its Signal is off, or doesn't list this machine) or `asleep`. One tap goes there, with no second sign-in once paired. Only names go in this list. The phone holds its own token for each machine, and no Signal ever holds another's.
 
 **A lost phone:** on each machine, open **Pair a phone** and revoke it, which locks it out from its next request. Removing it from your tailnet in the Tailscale admin console cuts it off from every machine at once.
 
 A paired phone can do what the desktop can, including launching agents and merging, except manage devices. A machine that's asleep can't answer, and its agents aren't running either.
+
+**Alerts (#250).** On the phone, open Signal on a machine, tap **alerts**, then **Turn on alerts**, and allow notifications. **Send a test** proves the path. Do this for each machine: each alert says which machine it's from, and a tap opens that machine's Signal. Only sessions waiting on you alert at first; PRs ready, runs failed and epics stalled are choices on the same page.
+
+An alert goes through your browser's push service (Google's, on Android), sealed so only the phone can read it. It holds a count, and no machine name, project or issue. [DESIGN.md](docs/DESIGN.md#telling-the-phone-250) says exactly what leaves the machine, and why it's this and not a relay.
 
 ### Claude usage on the Field
 

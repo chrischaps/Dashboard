@@ -231,7 +231,9 @@ export function PrFocus({
             {title ?? `#${pr}`}
           </h2>
           <Button variant="ghost" className="ifocus-close" onClick={onClose}>
-            close · esc
+            <span>
+              close<span className="key-hint"> · esc</span>
+            </span>
           </Button>
         </div>
 
@@ -265,7 +267,11 @@ export function PrFocus({
               {detail && !showingSince && (
                 <span className="prfocus-sub">
                   {detail.files.length} files · +{detail.additions} −{detail.deletions} · against{' '}
-                  {detail.baseRef} · <kbd>j</kbd> <kbd>k</kbd> step through files
+                  {detail.baseRef}
+                  <span className="key-hint">
+                    {' '}
+                    · <kbd>j</kbd> <kbd>k</kbd> step through files
+                  </span>
                   {commentable && ' · click a line number to comment'}
                 </span>
               )}

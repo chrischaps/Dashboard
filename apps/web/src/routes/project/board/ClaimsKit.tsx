@@ -241,7 +241,9 @@ export function InstallKitStep({
           </Button>
           {!busy && (
             <Button variant="ghost" onClick={onCancel}>
-              cancel · esc
+              <span>
+                cancel<span className="key-hint"> · esc</span>
+              </span>
             </Button>
           )}
         </div>

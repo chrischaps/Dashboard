@@ -5,7 +5,8 @@
   "description": "Types and the event schema shared by signald and the web UI.",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./field/*": "./src/field/*.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

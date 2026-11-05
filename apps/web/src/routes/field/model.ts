@@ -1,4 +1,5 @@
 import type { CiRun, Snapshot } from '@signal/shared';
+import { webUrl } from '@signal/shared/field/webUrl';
 import { depthForDays, sizeForOpen, type PaneDepth, type PaneSize } from '../../ui/encodings';
 import { stalls } from './epicRuns';
 import { readyByProject } from './pulls';
@@ -94,13 +95,7 @@ export function fieldProjects(state: Snapshot, now = Date.now()): FieldProject[]
     .sort((a, b) => b.open - a.open || a.days - b.days || a.name.localeCompare(b.name));
 }
 
-/** A remote as a page: `https://…/x.git` and `git@host:owner/x.git` both become `https://host/owner/x`. */
-export function webUrl(remote: string | null): string | null {
-  if (!remote) return null;
-  const ssh = /^git@([^:]+):(.+?)(\.git)?$/.exec(remote);
-  if (ssh) return `https://${ssh[1]}/${ssh[2]}`;
-  return /^https?:\/\//.test(remote) ? remote.replace(/\.git$/, '') : null;
-}
+export { webUrl };
 
 /** "now", "40m", "8h", "3 days": how long since the last touch. */
 export function age(days: number): string {
