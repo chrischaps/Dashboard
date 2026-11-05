@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- Signal's mark (#249): a pane's two lit corners, and an agent's trace running through it.
+       Everything sits inside the central 80% circle, so a launcher can crop it to any shape. -->
+  <defs>
+    <radialGradient id="ground" cx="45%" cy="30%" r="85%">
+      <stop offset="0" stop-color="#12303f"/>
+      <stop offset="0.55" stop-color="#071019"/>
+      <stop offset="1" stop-color="#03060b"/>
+    </radialGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5ce1ff" stop-opacity="0.2"/>
+      <stop offset="1" stop-color="#5ce1ff" stop-opacity="0.04"/>
+    </linearGradient>
+    <linearGradient id="trace" gradientUnits="userSpaceOnUse" x1="146" y1="256" x2="306" y2="256">
+      <stop offset="0" stop-color="#b6ff5c" stop-opacity="0"/>
+      <stop offset="1" stop-color="#b6ff5c"/>
+    </linearGradient>
+    <filter id="bloom" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="9"/>
+    </filter>
+  </defs>
+  <rect width="512" height="512" fill="url(#ground)"/>
+  <rect x="124" y="148" width="264" height="216" fill="url(#glass)" stroke="#5ce1ff" stroke-opacity="0.32" stroke-width="3"/>
+  <path d="M124 196V148h48M388 316v48h-48" fill="none" stroke="#5ce1ff" stroke-width="11" filter="url(#bloom)" opacity="0.7"/>
+  <path d="M124 196V148h48M388 316v48h-48" fill="none" stroke="#5ce1ff" stroke-width="11"/>
+  <path d="M146 256h160" fill="none" stroke="url(#trace)" stroke-width="7" stroke-linecap="round"/>
+  <circle cx="306" cy="256" r="19" fill="#b6ff5c" filter="url(#bloom)"/>
+  <circle cx="306" cy="256" r="13" fill="#b6ff5c"/>
+</svg>

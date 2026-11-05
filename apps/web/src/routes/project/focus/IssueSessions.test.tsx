@@ -135,7 +135,7 @@ describe('IssueSessions (#217): the section in Issue focus', () => {
     useSessionConfirm.getState().ask(LIVE.sessionId, 'stop');
     const html = render();
     expect(html).toContain('role="alertdialog"');
-    expect(html).toContain('cancel · esc');
+    expect(html).toContain('cancel<span class="key-hint"> · esc</span>');
   });
 
   it('is gone once the collector stops listing the session', () => {

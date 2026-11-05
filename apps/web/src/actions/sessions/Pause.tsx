@@ -114,7 +114,9 @@ export function Pause({ session, name }: { session: Session; name: string }) {
               Pause now
             </Button>
             <Button variant="ghost" onClick={() => setAsking(false)}>
-              cancel · esc
+              <span>
+                cancel<span className="key-hint"> · esc</span>
+              </span>
             </Button>
           </div>
           <p className="ses-confirm-path label">{STOP_NOW_LINES[0]}</p>

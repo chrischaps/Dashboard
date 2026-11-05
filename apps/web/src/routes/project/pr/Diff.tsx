@@ -422,7 +422,9 @@ function Composer({ lines, pick }: { lines: DiffLine[]; pick: Pick }) {
           Add to review <kbd>ctrl</kbd> <kbd>enter</kbd>
         </button>
         <button type="button" className="chip" onClick={comments.cancel}>
-          cancel · esc
+          <span>
+            cancel<span className="key-hint"> · esc</span>
+          </span>
         </button>
       </div>
     </div>

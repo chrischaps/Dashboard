@@ -41,9 +41,14 @@ foreach ($rp in (Get-MainRepos $Root)) {
 }
 
 $caches = @(Get-ChildItem -LiteralPath $Root -Directory -Filter 'target-*' | ForEach-Object { $_.FullName })
-$repoTargets = @($repos.Values | ForEach-Object { Join-Path $_.path 'target' } | Where-Object { Test-Path -LiteralPath $_ -PathType Container })
+$repoTargets = @($repos.Values | ForEach-Object {
+    $info = $_
+    Get-RepoTargets $info.path | ForEach-Object { $_ | Add-Member -NotePropertyName repo -NotePropertyValue $info -PassThru }
+})
 
-$sizeTargets = @($worktrees | Where-Object { Test-Path -LiteralPath $_.wt.path -PathType Container } | ForEach-Object { $_.wt.path }) + $caches + $repoTargets
+$liveWorktrees = @($worktrees | Where-Object { Test-Path -LiteralPath $_.wt.path -PathType Container })
+$worktreeTargets = @($liveWorktrees | ForEach-Object { Join-Path $_.wt.path 'target' } | Where-Object { Test-Path -LiteralPath $_ -PathType Container })
+$sizeTargets = @($liveWorktrees | ForEach-Object { $_.wt.path }) + $worktreeTargets + $caches + @($repoTargets | ForEach-Object { $_.path })
 Note ("sizing {0} folders with robocopy (x{1})" -f $sizeTargets.Count, $Throttle)
 $sizing = Start-DirSizes $sizeTargets $Throttle
 
@@ -178,10 +183,17 @@ foreach ($w in $worktrees) {
     } else {
         [ordered]@{ type = 'worktree-remove'; manual = $false; command = @('git', '-C', $w.repo.path, 'worktree', 'remove', $w.wt.path); note = "$($lockNote)git refuses if anything is uncommitted; the branch is kept." }
     })
+    # A worktree that stays has its target/ decided on its own (#254). A safe one needs no such
+    # item: its target/ goes with it. Bytes are counted once, on whichever item owns them, so
+    # the worktree's size leaves out a target/ that has an item, and every total still adds up.
+    $target = $(if ($vr[0] -ne 'safe' -and -not $gone) { Get-WorktreeTargetFacts $w.wt.path } else { $null })
+    $targetBytes = $(if ($target -and -not $target.isLink) { SizeOf $target.path } else { $null })
+    $ownBytes = SizeOf $w.wt.path
+    if ($null -ne $ownBytes -and $null -ne $targetBytes) { $ownBytes = [math]::Max([int64]0, [int64]$ownBytes - [int64]$targetBytes) }
     [void]$items.Add([ordered]@{
         id = "worktree:$(ConvertTo-NormPath $w.wt.path)"; kind = 'worktree'; verdict = $vr[0]; reason = $vr[1]
         label = (Split-Path -Leaf $w.wt.path); path = $w.wt.path; repo = "$($w.repo.owner)/$($w.repo.name)"
-        issue = $issue; sizeBytes = (SizeOf $w.wt.path); ramBytes = $null
+        issue = $issue; sizeBytes = $ownBytes; ramBytes = $null
         evidence = [ordered]@{
             repoPath = $w.repo.path; branch = $w.wt.branch; head = $w.wt.head; detached = $w.wt.detached; locked = $w.wt.locked; lockReason = $lock.reason; lockPid = $lock.pid; lockPidAlive = $lock.pidAlive; prunable = $w.wt.prunable
             exists = $w.git.exists; issueNumber = $w.issueNumber; defaultRef = $w.repo.defaultRef
@@ -189,10 +201,29 @@ foreach ($w in $worktrees) {
             aheadCount = $w.git.aheadCount; unmergedCount = $w.git.unmergedCount; onDefault = $w.git.onDefault
             claimsKnown = $e.claimsKnown; claim = $e.claim; usedBy = $e.usedBy
             liveSessions = @($live | ForEach-Object { [ordered]@{ sessionId = $_.sessionId; name = $_.name; status = $_.status } })
-            lastCommitAt = $w.git.lastCommitAt; lastIndexWriteAt = $w.git.lastIndexWriteAt; files = (FilesOf $w.wt.path)
+            lastCommitAt = $w.git.lastCommitAt; lastIndexWriteAt = $w.git.lastIndexWriteAt; files = (FilesOf $w.wt.path); targetBytes = $targetBytes
         }
         action = $action
     })
+    if ($target) {
+        $tv = Get-WorktreeTargetVerdict $e $target
+        [void]$items.Add([ordered]@{
+            id = "worktree-target:$(ConvertTo-NormPath $target.path)"; kind = 'worktree-target'; verdict = $tv[0]; reason = $tv[1]
+            label = "$(Split-Path -Leaf $w.wt.path)/target"; path = $target.path; repo = "$($w.repo.owner)/$($w.repo.name)"
+            issue = $issue; sizeBytes = $targetBytes; ramBytes = $null
+            evidence = [ordered]@{
+                repoPath = $w.repo.path; worktreePath = $w.wt.path; worktreeVerdict = $vr[0]; worktreeReason = $vr[1]
+                branch = $w.wt.branch; head = $w.wt.head; issueNumber = $w.issueNumber
+                isLink = $target.isLink; ignored = $target.ignored; trackedCount = $target.trackedCount
+                lastWriteAt = $target.lastWriteAt
+                hoursSinceWrite = $(if ($null -ne $target.hoursSinceWrite) { [math]::Round($target.hoursSinceWrite, 1) } else { $null })
+                locked = $w.wt.locked; claimsKnown = $e.claimsKnown; claim = $e.claim; usedBy = $e.usedBy
+                liveSessions = @($live | ForEach-Object { [ordered]@{ sessionId = $_.sessionId; name = $_.name; status = $_.status } })
+                files = $(if (-not $target.isLink) { FilesOf $target.path } else { $null })
+            }
+            action = [ordered]@{ type = 'delete-dir'; manual = $false; command = @('cmd', '/c', 'rd', '/s', '/q', $target.path); note = 'Only the build output: the worktree, its branch and its files stay, and the next build makes it again.' }
+        })
+    }
 }
 
 foreach ($c in $caches) {
@@ -208,16 +239,24 @@ foreach ($c in $caches) {
     })
 }
 
-foreach ($t in $repoTargets) {
-    $repoPath = Split-Path -Parent $t
-    $info = $repos[(ConvertTo-NormPath $repoPath)]
+foreach ($rt in $repoTargets) {
+    $t = $rt.path
+    $info = $rt.repo
+    $repoName = Split-Path -Leaf $info.path
+    if ($rt.dir) {
+        $reason = "Information only: the main checkout's build output for $($rt.dir)/. To clean it, run ``cargo clean`` in $($rt.dir)/ yourself, not in the repo root."
+        $label = "$repoName/$($rt.dir)/target"
+    } else {
+        $reason = 'Information only: the main checkout''s build output. Run `cargo clean` in the repo yourself if you want it back.'
+        $label = "$repoName/target"
+    }
     [void]$items.Add([ordered]@{
         id = "repo-target:$(ConvertTo-NormPath $t)"; kind = 'repo-target'; verdict = 'keep'
-        reason = 'Information only: the main checkout''s build output. Run `cargo clean` in the repo yourself if you want it back.'
-        label = "$(Split-Path -Leaf $repoPath)/target"; path = $t; repo = "$($info.owner)/$($info.name)"; issue = $null
+        reason = $reason
+        label = $label; path = $t; repo = "$($info.owner)/$($info.name)"; issue = $null
         sizeBytes = (SizeOf $t); ramBytes = $null
         evidence = [ordered]@{ lastWriteAt = (Get-LastWrite $t).ToString('o'); files = (FilesOf $t) }
-        action = [ordered]@{ type = 'cargo-clean'; manual = $true; command = @('cargo', 'clean', '--manifest-path', (Join-Path $repoPath 'Cargo.toml')); note = 'Never run by Sweep.' }
+        action = [ordered]@{ type = 'cargo-clean'; manual = $true; command = @('cargo', 'clean', '--manifest-path', (Join-Path (Split-Path -Parent $t) 'Cargo.toml')); note = 'Never run by Sweep.' }
     })
 }
 
@@ -250,7 +289,7 @@ foreach ($v in 'safe', 'review', 'keep') {
     $byVerdict[$v] = [ordered]@{ count = $sel.Count; bytes = (SumOf $sel 'sizeBytes'); ramBytes = (SumOf $sel 'ramBytes') }
 }
 $byKind = [ordered]@{}
-foreach ($k in 'session', 'worktree', 'cargo-cache', 'repo-target', 'claude-data') {
+foreach ($k in 'session', 'worktree', 'worktree-target', 'cargo-cache', 'repo-target', 'claude-data') {
     $sel = @($items | Where-Object { $_.kind -eq $k })
     $byKind[$k] = [ordered]@{ count = $sel.Count; bytes = (SumOf $sel 'sizeBytes'); ramBytes = (SumOf $sel 'ramBytes')
         safeCount = @($sel | Where-Object { $_.verdict -eq 'safe' }).Count; safeBytes = (SumOf @($sel | Where-Object { $_.verdict -eq 'safe' }) 'sizeBytes') }
@@ -290,7 +329,7 @@ Write-Host ("  review  {0,3} items  {1,10}   <- work in them, you decide" -f $by
 Write-Host ("  keep    {0,3} items  {1,10}" -f $byVerdict.keep.count, (& $gb $byVerdict.keep.bytes)) -ForegroundColor DarkGray
 $idle = @($items | Where-Object { $_.kind -eq 'session' -and $_.verdict -eq 'safe' })
 Write-Host ("  idle sessions on closed issues: {0}, holding {1} of RAM" -f $idle.Count, (& $gb (SumOf $idle 'ramBytes')))
-foreach ($k in 'worktree', 'cargo-cache', 'session', 'repo-target', 'claude-data') {
+foreach ($k in 'worktree', 'worktree-target', 'cargo-cache', 'session', 'repo-target', 'claude-data') {
     $sel = @($items | Where-Object { $_.kind -eq $k } | Sort-Object @{ e = { @{ safe = 0; review = 1; keep = 2 }[$_.verdict] } }, @{ e = { -1 * [double]$(if ($_.sizeBytes) { $_.sizeBytes } elseif ($_.ramBytes) { $_.ramBytes } else { 0 }) } })
     if ($sel.Count -eq 0) { continue }
     Write-Host ''

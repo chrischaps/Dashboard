@@ -22,8 +22,10 @@ import { run } from './run.js';
 import { statusLineDefaults, type StatusLineDeps } from './statusline/wire.js';
 import { Uploads } from './uploads/uploads.js';
 import { vaultQuery, type VaultQuery } from './vault/query.js';
+import { Alerts } from './remote/alerts.js';
 import { Devices } from './remote/devices.js';
 import { localPortOf, remoteGate } from './remote/gate.js';
+import { MANIFEST_PATH, manifestFor } from './remote/manifest.js';
 import { machineOf, peerCounts } from './remote/machine.js';
 import {
   guardHostAndOrigin,
@@ -90,6 +92,8 @@ export interface Services {
   claimsKit?: RouteDeps['claimsKit'];
   /** #247: paired devices. Defaults to `<home>/devices.json`. */
   devices?: Devices;
+  /** #250: what tells a paired phone. Defaults to `<home>/alerts.json`, and never starts itself. */
+  alerts?: Alerts;
   /** #247: this machine's tailnet names, which turn on the remote listener's rules. */
   remoteHosts?: readonly string[];
   /** #248: the machines to switch between, from `peers` in config.local.json. */
@@ -124,6 +128,13 @@ export function createApp(config: Config, services: Services = {}): Hono {
       : loopback(c, next),
   );
   app.use('*', requireTokenToAct(config.token));
+
+  // #249: what makes Signal installable, named for this machine when a phone is asking.
+  app.get(MANIFEST_PATH, (c) => {
+    const overTailnet = remoteHosts.length > 0 && localPortOf(c) === config.remotePort;
+    c.header('Content-Type', 'application/manifest+json');
+    return c.body(JSON.stringify(manifestFor(overTailnet ? machine.label : null)));
+  });
 
   // 2. API routes.
   const api = new Hono();
@@ -183,6 +194,14 @@ export function createApp(config: Config, services: Services = {}): Hono {
     claimsKit: services.claimsKit,
     devices,
     remoteHosts,
+    alerts:
+      services.alerts ??
+      new Alerts({
+        path: join(config.home, 'alerts.json'),
+        vapidPath: join(config.home, 'vapid.json'),
+        snapshot: () => store.snapshot(),
+        deviceIds: () => devices.list().map((d) => d.id),
+      }),
     machine,
   };
   for (const mount of ROUTES) mount(api, deps);

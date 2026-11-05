@@ -22,7 +22,7 @@ The data moves quickly: claims changed twice while the mock-ups were being drawn
 - **Size means work, depth means time, light means activity.** The visual encodings are few and the same everywhere.
 - **Every action is safe by default.** Destructive actions show a dry-run plan first, re-check before they act, and log what they did.
 - **Use the tools you already have.** Signal calls `git`, `gh` and `claude` with your existing sign-ins. It doesn't add OAuth apps or tokens of its own.
-- **Local first.** Signal binds to `127.0.0.1` only, keeps its cache on this machine and syncs nothing.
+- **Local first.** Signal binds to `127.0.0.1` only, keeps its cache on this machine and syncs nothing. One exception, opt-in per phone: a sealed alert through the phone's push service, which [§5](#telling-the-phone-250) says exactly.
 
 ### Non-goals (v1)
 
@@ -94,6 +94,8 @@ A pane has corner brackets at top-left and bottom-right, a tracked-caps title, a
 - `?` opens the keys overlay: every binding, from one list (`apps/web/src/keys/keymap.ts`), with the groups that work where you are lit. The bindings are the same everywhere: `Esc` steps back one layer, `j` / `k` move a cursor in every table, `x` picks, `/` searches, `Ctrl K` opens the command bar.
 - Text contrast is at least 4.5:1. Amber and lime differ in lightness, not only in hue.
 - Below 760 px the Field turns into a stacked list of panes with no 3D.
+- **On a phone (#249).** `apps/web/src/styles/phone.css` holds it all, inside media queries, so desktop layouts can't change: `max-width: 760px` for layout and `hover: none` for hiding hints about keys. The Field leads with Needs you, then Working, then the projects. Every target is at least 44 px, tables stack as cards, and Issue focus, PR focus and the launch form take the whole screen, with PR focus's verbs ahead of its reading. A thumb bar (`ui/PhoneDock.tsx`), which isn't in the page at desktop widths, has Field (Close while a focus is open), Needs you, Working and Go, the command bar.
+- **The line down (#249).** A phone's line fails in ways a desktop's doesn't. A proxy's 502 closes an EventSource for good, and a sleeping machine can leave it open and silent, so `store/connect.ts` reopens a closed stream, treats 45 s of silence as gone (signald beats every 15 s), and looks at once when the phone wakes. Over the tailnet, `ui/LinkNotice.tsx` then names the machine and says how old the page is.
 
 ## 4. Information architecture
 
@@ -150,10 +152,55 @@ Signal can start agents and delete worktrees, so it is locked down:
 - It binds to `127.0.0.1` only and rejects any request whose `Host` or `Origin` isn't `localhost:4317`.
 - A per-install random token sits in `~/.signal/token`. The UI receives it once through the launch URL and keeps it in memory. Every POST must carry it.
 - Actions are allow-listed commands with structured arguments. No string is ever handed to a shell. Subprocesses are spawned with `execa` and argument arrays.
-- **Paired devices (#247).** A phone reaches this machine through `tailscale serve`, which sends it to a second loopback listener, 4318, opened only when this machine's `config.local.json` sets `remoteHosts`. The listener a connection came in on picks the rules, because Serve forwards every client header untouched, `Host` included (measured on Tailscale 1.104.5): a tailnet client sending `Host: 127.0.0.1:4317` arrives with exactly that. On 4318, `Host` must be exactly a configured name, a mutating request must carry `Origin: https://<that name>`, a Funnel request is refused, and every path needs a paired device, the UI's files and all reads included. Only the pairing page is open. The install token isn't accepted there and never leaves the machine. 4317 refuses anything a proxy forwarded. See `apps/signald/src/remote/gate.ts`.
+- **Paired devices (#247).** A phone reaches this machine through `tailscale serve`, which sends it to a second loopback listener, 4318, opened only when this machine's `config.local.json` sets `remoteHosts`. The listener a connection came in on picks the rules, because Serve forwards every client header untouched, `Host` included (measured on Tailscale 1.104.5): a tailnet client sending `Host: 127.0.0.1:4317` arrives with exactly that. On 4318, `Host` must be exactly a configured name, a mutating request must carry `Origin: https://<that name>`, a Funnel request is refused, and every path needs a paired device, the UI's files and all reads included. Only the pairing page is open, and what installing needs (#249): the manifest and three icons, by exact path, since the install flow may fetch them without the cookie and they hold nothing private. The install token isn't accepted there and never leaves the machine. 4317 refuses anything a proxy forwarded. See `apps/signald/src/remote/gate.ts`.
+- **Installed on a phone (#249).** The manifest is built per request (`remote/manifest.ts`), so each machine's install is named for it, `Signal msi`. The service worker (`apps/web/public/sw.js`), registered only over https, caches nothing. It answers one thing: a page load that gets no answer, or a 502, 503 or 504 from Tailscale, gets a page built into the worker saying which machine can't be reached and retrying by itself. A 401 passes through, so a revoked phone still gets the pairing page and nothing private sits on the phone.
 - **Moving between machines (#248).** Each machine's `peers` in `config.local.json` names the others: a label and a tailnet name, and nothing else, which the validator enforces. It's a list and not discovery from `tailscale status` because it is also an allowlist, and because the tailnet can't say which of its nodes run Signal. The phone's browser asks each machine directly, at `GET /peer` on the remote listener, every 3 seconds while the page is on screen, and gives up on a request after 3. No Signal talks to another, so none needs another's token. The device cookie has no `Domain`, so it goes only to the machine that set it, and because `ts.net` is on the public suffix list, two names on one tailnet are the same site and that `SameSite=Lax` cookie does go along on the cross-origin read. `/peer` is the only path open across origins, it only reads, and only a named peer's exact `https://` origin gets CORS headers. An unpaired asker learns the machine's label and `paired: false`, no more than the pairing page says. A paired one also gets `working` and `waiting`, counted by the Field bar's own `fieldCounts`, moved to `packages/shared` so the two can't disagree. A request the browser can't read is followed by a `no-cors` one, whose answer is opaque but still comes: that's how `awake` (its Signal is off, too old, or doesn't list this machine) differs from `asleep` (nothing answers). A look at `/peer` doesn't move a device's `lastSeenAt`.
 - **Each device has its own credential.** Its random token lives in a `Secure; HttpOnly; SameSite=Lax` cookie, and `<home>/devices.json` holds only the hash. Pairing starts from the loopback UI: a QR code for `https://<host>/pair#<code>`, single use, five minutes, held in memory. The code is in the fragment so it isn't in any URL a server sees, and only a POST spends it so a link preview can't. A device can't list, make or revoke devices.
 - Destructive actions require a plan hash: the UI can only execute a plan the daemon generated and the user saw.
+
+### Telling the phone (#250)
+
+A phone with Signal closed can't be reached over the tailnet: nothing on Android keeps a connection open for a closed web page. So an alert has to go through something that holds one, and that means something leaves the machine. This section is what, and why that route.
+
+**Web Push, not a relay.**
+
+| | Web Push from Signal's own page | ntfy.sh, hosted | ntfy, self-hosted |
+|---|---|---|---|
+| Who can read the message | Only the phone. It's encrypted to a key the browser made (RFC 8291) | ntfy.sh: it holds the text in the clear | Whoever runs it, so you |
+| What the carrier learns | That this subscription got something, when, and that it's a fixed size | The text, the topic, the tap link | Nothing beyond you, until Android delivery brings FCM back |
+| New things to run or install | None. The service worker comes with Signal, the HTTPS with the tailnet | An app, and a topic that works as a shared secret | An app and a server that stays up, when both machines sleep |
+| Waking a sleeping phone | FCM, which Android gives priority | FCM, through ntfy.sh | ntfy.sh's FCM relay, or a permanent connection that costs battery |
+| Two machines | Separate by construction: each origin has its own subscription, and a tap opens that origin | One topic per machine, by convention | The same |
+| Knowing it was dismissed | Yes: the worker tells the machine | No | No |
+| Lost phone | Revoke on the machine, and its subscription goes with it | Change the topic everywhere | Change the topic everywhere |
+
+A relay's appeal is not touching Google, but on a stock Pixel it only gets there by running a server that stays up and holding a connection open. Web Push sends Google less than hosted ntfy would send anyone: ciphertext, not text.
+
+**What leaves the machine, in full.** Only after you turn alerts on, on that phone, for that machine. One HTTPS POST per alert to the endpoint the browser was given, which signald checks is a real browser push service (`isPushEndpoint`), so a paired phone can't aim it at anything on the machine or the network:
+
+| What | Holds | Who can read it |
+|---|---|---|
+| Body | 359 bytes, always the same size. Inside: "2 sessions waiting · 1 PR ready", and a sequence number | Only the phone |
+| Endpoint | An opaque id for that phone's browser | Google |
+| `TTL`, `Urgency`, `Topic` | `21600`, `high`, `signal-alerts`, the same on every push | Google |
+| VAPID token | This machine's public key, an expiry, the push service's origin, and `https://signal.invalid/` as the contact, which names nobody | Google |
+| The connection | This machine's public IP, and when | Google, and the network between |
+
+So Google can see that a phone got an alert from a key at a time, how often, and from where. It can't see what about, and it isn't told a machine name, tailnet name, project, issue, PR, session or path. **The machine's name isn't in the push at all**: the service worker reads it from its own origin. Tapping opens that origin over the tailnet, and only there does the phone learn what's waiting. So a tap without Tailscale on fails, and tells nobody anything.
+
+**What's kept.** Per machine, in `<home>`, like its devices: `alerts.json` holds each phone's subscription, its choices and which items it's been told about, and `vapid.json` holds this machine's private key. Neither leaves the machine. Revoking a device deletes its subscription.
+
+**What counts, and when.** `alertItems` in `@signal/shared`, built on the same selectors as the Field's counts, so a phone and Needs you can't disagree:
+
+- **Sessions waiting** is `claude agents` reporting `waiting` (`blocked` on a permission prompt or a question). A session that finished its turn by asking something in plain words reads as `idle` and doesn't count: there's no way to tell it from one that's simply done.
+- **PRs ready** is the Review lane's `ready`, once per head commit.
+- **Runs failed** is a workflow whose newest finished run on the default branch failed, or an agent or skill run Signal started that nothing later has answered, within a day.
+- **Epics stalled** is the Field's `stalls`, once per stall.
+- **Quiet by default.** Nothing is sent until a phone turns alerts on, and then only sessions waiting. The rest are per-phone, per-machine choices. What's already true when alerts or a kind are turned on counts as known, so turning something on is never a flood.
+- **Bursts group.** A first item waits 15 s for others, and pushes stay 45 s apart, which keeps the worst case under a minute. One notification per machine, replaced by the next, and a newer push replaces an undelivered one at the push service. A session answered inside the hold never buzzes.
+- **Nothing repeats.** Every item told is written down per phone, across restarts. Dismissing or opening an alert takes its items out of later counts. Each item's key is one occurrence: a new commit on a PR is new, the same commit going grey and green isn't. A session that stops waiting is forgotten after two minutes, so its next question is news and a collector's hiccup isn't.
+- **A machine that's asleep says nothing**, and its agents aren't running either.
+- **A stale count stays until it's replaced.** An alert for a session answered at the desk stays on the phone. Clearing it would take a push with nothing to show, which Chrome rations and answers with its own notification. A tap on it says what's true now.
 
 ## 6. Data sources
 
@@ -363,7 +410,7 @@ Request Work, Sweep and the decision memo each run a skill that lives in this re
 | Soba worktrees, issue closed | 2 (`-325` has 1 unmerged commit, `-366` is dirty) | 6.6 GB | Held for review because of the work in them |
 | Standalone cargo targets `~/dev/target-*` | 15 dirs, 8–13 days old | **98.8 GB** | Always rebuildable; shown as a cache, with the rebuild cost noted |
 | Kept | Capitol `-302`, `-410`, `-479`, `-566` (open issues, claims), `Modular-nightly` | 41.9 GB | Never offered |
-| Main-repo `target/` dirs | TheCapitol 23.6 GB, Modular 29.0 GB, Flint 17.2 GB | 69.9 GB | Information only; `cargo clean` is offered per repo, never by default |
+| Main-repo `target/` dirs, nested ones such as `engine/target` included | TheCapitol 23.6 GB, Modular 29.0 GB, Flint 17.2 GB | 69.9 GB | Information only; `cargo clean` is offered per folder, never by default |
 | Claude project data for deleted paths | `claude purge <path> --dry-run` per missing path | small | The project path no longer exists. Never `purge --all`, and never purge a path inside a repo: `claude purge <worktree>` resolves to the **main repo's** project (found while building #27), so Sweep keeps any purge whose plan names another path |
 
 **In total, 38 items and 214 GB can be reclaimed safely, against 244 GB free on C: (1,596 GB used).** Four items worth 7.1 GB need a look. A Sweep would almost double the free space.
@@ -378,9 +425,27 @@ Request Work, Sweep and the decision memo each run a skill that lives in this re
 
 Interactive desktop sessions can't be stopped from outside safely. For those, Sweep lists them with "close in the Claude app" and doesn't act on them itself.
 
+### A kept worktree's build output (#254)
+
+A worktree is decided as a whole, so one unmerged commit used to keep all of its `target/`. On 2026-11-05 C: had 2.1 GB free and the safe list held 0 bytes; deleting only `target/` in 12 idle Flint worktrees, by hand, freed 127.8 GB and risked no commit. So the plan now has a `worktree-target` item for the `target/` of any worktree that isn't `safe`. `Get-WorktreeVerdict` hasn't changed: the worktree keeps its verdict, and the folder gets its own from `Get-WorktreeTargetVerdict`.
+
+| `target/` verdict | When |
+|---|---|
+| `keep` | It's a link, holds tracked files, or isn't git-ignored. A process or Claude session is in the worktree. The worktree is locked, or its issue has a live claim |
+| `review` | It was written in the last 24 h, the rule cargo caches follow, since a rebuild costs whoever is working there. Its issue is open, so someone may come back to it. Or the issue's state or the claims can't be read |
+| `safe` | Otherwise. The worktree stays only for what it holds (uncommitted files, unmerged commits, no issue tie), all of it outside the folder |
+
+Measured on 2026-11-05, with 128 GB free on C:, the inventory found 69 such folders across 125 kept worktrees. 35 were `safe`, for 234.3 GB, against 265.5 GB in everything else that was safe. Those 35 were held by unmerged commits (167.0 GB), uncommitted files (47.5 GB) and no issue tie (19.8 GB).
+
+- **Two questions to git.** `check-ignore -q target` says no for a folder that isn't ignored or that holds a tracked file. `ls-files -- target` tells those apart, so the plan can say which it was.
+- **A running process is read from its image too.** `cargo run` starts `target\debug\game.exe` by a relative path, so no command line names the worktree. `Get-ProcessesUsing` now also reads `ExecutablePath`, which makes every kind's check stricter.
+- **Bytes are counted once.** The worktree's `sizeBytes` leaves out a `target/` that has its own item (`evidence.targetBytes` says how much), so the drive bar, the totals and the kept groups still add up. A `safe` worktree has no such item: its `target/` goes with it, and its size is whole.
+- **Execution reuses phase 2's remover**, in its parallel pool. Each item is re-checked once a slot is free, so sessions, processes, claims and the lock are read as its delete starts, not when it was queued. Its path has to be the `target/` directly inside a linked worktree that git lists for its repo, so a plan forged to name a main checkout, or any other folder, deletes nothing. Its HEAD must not have moved since the plan.
+- **The panel and the note show these apart.** They have their own strip group and kind filter (`Worktree target/ dirs`), and a line in the report. The note lists them under *Build output cleared, worktrees kept*, not under *Removed*.
+
 ### Executing a plan (#29)
 
-- **By its hash, from the daemon's copy.** `POST /api/sweep/execute { runId, planHash, ids, dryRun? }`. signald takes the plan from the finished `sweep` run in its store, never from the request. It recomputes `Get-PlanHash` (sha256 of each item's `id|verdict|reason`, `apps/signald/src/sweep/hash.ts`) and refuses the plan when its items don't hash to the hash it carries, or to the hash the panel showed. This matters because the plan comes back retyped by the model (#28's finding): a changed verdict with the old hash kept is refused whole. Every id must be a safe, non-manual worktree, cache or session item. `execute.ps1` checks the hash a second time, and it now requires `-PlanHash`.
+- **By its hash, from the daemon's copy.** `POST /api/sweep/execute { runId, planHash, ids, dryRun? }`. signald takes the plan from the finished `sweep` run in its store, never from the request. It recomputes `Get-PlanHash` (sha256 of each item's `id|verdict|reason`, `apps/signald/src/sweep/hash.ts`) and refuses the plan when its items don't hash to the hash it carries, or to the hash the panel showed. This matters because the plan comes back retyped by the model (#28's finding): a changed verdict with the old hash kept is refused whole. Every id must be a safe, non-manual worktree, worktree `target/`, cache or session item. `execute.ps1` checks the hash a second time, and it now requires `-PlanHash`.
 - **Live state decides.** Whatever the plan says, the executor re-derives each verdict from live state just before acting. The guarantee holds even for a plan that hashes correctly and is still wrong. `skills/sweep/scripts/execute.test.ps1` shows it against a throwaway repo (vitest runs it on Windows and in CI): an inventory, then a plan forged to call everything safe with a matching hash. The dirty worktree, the unmerged commit, the live claim and the busy session are all skipped. The clean worktree and the old cache, the controls, go.
 - **Sessions are stopped, not removed.** `claude stop` frees the RAM and keeps the conversation resumable, as the retirer does (#86). `claude rm` would also delete the session's worktree, which is a worktree decision, and those go through `git worktree remove`.
 - **The report is a note.** The run's result is `SweepExecuted`: the report, what was kept grouped by reason (`sweepKept`), and the note. The note, "Sweep - reclaimed 58.1 GB, kept 44 with work in them - 2026-10-29", goes into the configured Vault folder, and the Vault collector announces it as `note.added` in the Stream. A dry run writes no note.

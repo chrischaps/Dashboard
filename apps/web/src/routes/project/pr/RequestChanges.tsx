@@ -305,7 +305,9 @@ export function RequestChanges({
               Send review &amp; hand over
             </Button>
             <Button variant="ghost" onClick={() => setStep(false)}>
-              cancel · esc
+              <span>
+                cancel<span className="key-hint"> · esc</span>
+              </span>
             </Button>
           </div>
         </div>

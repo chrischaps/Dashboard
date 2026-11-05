@@ -5,6 +5,7 @@ import { routes } from './router';
 import { captureToken } from './token';
 import { holdWhenHidden } from './ui/visibility';
 import './index.css';
+import './styles/phone.css';
 
 captureToken();
 // #232: nothing animates while the window is hidden, minimised or in the tray.

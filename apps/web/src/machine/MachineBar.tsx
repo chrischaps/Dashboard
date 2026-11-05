@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { MACHINE_PATH, type Machine, type Peer } from '@signal/shared';
 import { onLoopback } from '../actions/devices/devices';
 import { signalFetch } from '../token';
+import { registerOfflinePage } from '../ui/remote';
 import { PROBE_EVERY_MS, probePeer, standingText, type PeerStanding } from './machine';
 import './machine.css';
 
@@ -112,7 +113,10 @@ export function MachineMarker({ machine }: { machine: Machine }) {
 export function MachineBar() {
   const machine = useMachine();
   useEffect(() => {
-    if (machine) document.title = `Signal · ${machine.label}`;
+    if (!machine) return;
+    document.title = `Signal · ${machine.label}`;
+    // #249: so what's said when this machine can't be reached uses the name shown here.
+    registerOfflinePage(machine.label);
   }, [machine]);
   if (!machine || (machine.peers.length === 0 && onLoopback())) return null;
   return (

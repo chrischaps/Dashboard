@@ -120,7 +120,9 @@ export function IssueFocus({
             {title ?? `#${issue}`}
           </h2>
           <Button variant="ghost" className="ifocus-close" onClick={onClose}>
-            close · esc
+            <span>
+              close<span className="key-hint"> · esc</span>
+            </span>
           </Button>
         </div>
 
