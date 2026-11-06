@@ -244,8 +244,18 @@ copy of MSI's `signal.db`, from #274's merge to 02:28 UTC on 6 Nov:
 | Anything | never over 15 min | max 35 min | **max 60 s** |
 
 The sample is thin: an evening, MSI's signald restarted 26 times by agents, and no source reached
-the meter's 5 samples in any one hour. The close-out's live trial (below) adds the path the epic
-was filed for.
+the meter's 5 samples in any one hour. Quiet repos had two samples, 16 s and 42 s (before: 1.5–14
+min).
+
+**The live trial** is the case the epic was filed for: an agent here opens a PR. The close-out
+pushed `close-out/epic-266` at 02:32:02 and opened PR #285 at 02:32:07 (GitHub's `createdAt`). The
+push asked for a read (#269: `github: reading chrischaps/dashboard now (push)`), and the read 20 s
+later found the PR. MSI's running signald had it at 02:32:26 (**19 s**), a second signald built
+from main at 02:32:28.5 (**21.5 s**), both inside the 30 s target. The project page's source line
+then read "GitHub 10 s · behind by ~21 s (p90 42 s)".
+
+The meter tagged that sample `unknown`, not `here`: the branch had no claim, and the meter reads
+"here" off a claim. A chore PR from this machine therefore counts against the 90 s target, not 30.
 
 ## Follow-ups (sub-issues of #266)
 
