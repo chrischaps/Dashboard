@@ -176,7 +176,8 @@ export function diffClaims(
   const events: SignalEvent[] = [];
   for (const [n, holder] of claims) {
     const issue = state.issues[issueKey(projectId, n)];
-    if (!issue) events.push({ kind: 'issue.updated', issue: stubIssue(projectId, n, at) });
+    if (!issue)
+      events.push({ kind: 'issue.updated', issue: stubIssue(projectId, n, at), local: true });
     if (issue?.claimedBy === holder.by && issue.claimedAt === holder.at) continue;
     events.push({ kind: 'claim.taken', projectId, n, by: holder.by, at: holder.at });
   }

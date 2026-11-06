@@ -20,6 +20,7 @@
     "vault": "node --import tsx scripts/vault.ts",
     "quota": "node --import tsx scripts/quota.ts",
     "probes": "node --import tsx scripts/probes.ts",
+    "lag-replay": "node --import tsx scripts/lag-replay.ts",
     "quiet-lag": "node --import tsx scripts/quiet-lag.ts"
   },
   "dependencies": {

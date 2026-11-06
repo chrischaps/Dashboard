@@ -338,6 +338,7 @@ export const launchRoutesWith =
         store.publish({
           kind: 'issue.updated',
           issue: { ...issue, state: 'closed', closedAt: at, updatedAt: at },
+          local: true,
         });
       return c.json({ run: actions.runs.finish(record.id, 'done', { closed: n, pr: pause.pr }) });
     });

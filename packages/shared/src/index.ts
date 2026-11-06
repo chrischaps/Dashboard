@@ -88,3 +88,5 @@ export * from './epics.ts';
 export * from './alerts.ts';
 // #154: hiding a project from the UI, and bringing it back.
 export * from './hidden.ts';
+// #275: how far Signal trails GitHub, per source, against the targets spike #267 set.
+export * from './lag.ts';

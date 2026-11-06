@@ -106,6 +106,18 @@
 .source-line-item[data-kind='error'] > [aria-hidden] {
   color: var(--alarm);
 }
+/* #275: how far GitHub trails, beside its age. Quiet while every target holds; amber, with
+   the ◆ that means "behind" everywhere else, once one is missed over the hour. */
+.source-line-lag {
+  cursor: help;
+  color: var(--muted);
+}
+.source-line-lag[data-warn='true'] {
+  color: var(--attention-ink);
+}
+.source-line-lag[data-warn='true'] > [aria-hidden] {
+  color: var(--attention);
+}
 
 /* The Field's strip of failing sources, under its header. */
 .source-bar {

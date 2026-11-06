@@ -20,6 +20,7 @@ import { hiddenRoutes } from './hidden.js';
 import { issueRoutes } from './issue.js';
 import { launchRoutes } from './launch.js';
 import { machineRoutes } from './machine.js';
+import { githubLagRoutes } from './github-lag.js';
 import { prActionRoutes } from './pr-actions.js';
 import { pullRoutes } from './pull.js';
 import { requestWorkRoutes, type CarriedSkillDeps } from './request-work.js';
@@ -127,6 +128,8 @@ export const ROUTES: RouteModule[] = [
   alertRoutes,
   /** #248: GET /api/machine, which Signal this is and the machines to switch to. */
   machineRoutes,
+  /** #275: GET /api/github/lag, how far Signal trails GitHub, per source. */
+  githubLagRoutes,
   /** #17: GET /api/issue/:owner/:repo/:n, one issue's body and comment count. */
   issueRoutes,
   /** #16: POST /api/worktrees/sizes, queue a project's worktree sizes. */

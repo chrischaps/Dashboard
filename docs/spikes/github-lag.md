@@ -17,6 +17,12 @@ node docs/spikes/github-lag-probe.mjs chrischaps/dashboard 267 5 --hook   # + a 
 `--checks` reads each PR head's check runs once (1 core request each, cached) to time `pr.checks`.
 The probe posts a comment on the issue, times it, and deletes it.
 
+**Live since #275:** signald keeps these samples as it runs (`apps/signald/src/store/lag.ts`, the
+same rules but `pr.checks`), serves an hour and a day of them at `GET /api/github/lag`, and the
+Board's GitHub health line says "behind by ~40 s (p90 1.6 min)", amber when a target below is
+missed. `pnpm --filter @signal/signald lag-replay --db <copy> --spike <github-lag.mjs --json>
+--until <time>` replays a log through the meter and prints it beside this script's hour.
+
 ## Answer
 
 **Signal lags GitHub by about 40 seconds at the median and 1–2 minutes at p90, in an active repo,

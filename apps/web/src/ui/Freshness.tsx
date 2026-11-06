@@ -9,6 +9,7 @@ import {
   type Sources,
 } from '@signal/shared';
 import { useSignal, type Link } from '../store/signal';
+import { lagLine, useGithubLag } from './lag';
 import './Freshness.css';
 
 // #31: real data only. Every pane and tab can say how old what it shows is, and when a source
@@ -215,9 +216,15 @@ export function SourceLine({ sources }: { sources: readonly SourceName[] }) {
   const link = useSignal((s) => s.link);
   const heardAt = useSignal((s) => s.heardAt);
   const now = useClock();
+  const quota = useSignal((s) => s.state.github);
+  const githubLag = useGithubLag(sources.includes('github'));
   const views = sources.map((name) => [name, viewOf(all, [name], link, heardAt, now)] as const);
   const line = views.find(([, v]) => v.kind === 'line')?.[1];
   const bad = views.filter(([, v]) => v.kind === 'error' || v.kind === 'stale');
+  // #275: how far GitHub's data trails GitHub, beside how old it is. A failing or stale source
+  // says more, so the lag waits until GitHub reads again.
+  const githubView = views.find(([name]) => name === 'github')?.[1];
+  const lag = githubView?.kind === 'fresh' ? lagLine(githubLag, quota, now) : null;
   return (
     <div className="source-line">
       <span className="source-line-list label">
@@ -230,6 +237,13 @@ export function SourceLine({ sources }: { sources: readonly SourceName[] }) {
           >
             <span aria-hidden="true">{GLYPH[view.kind]} </span>
             {SOURCE_LABEL[name]} {view.kind === 'error' ? 'failing' : shortText(view)}
+            {name === 'github' && lag && (
+              <span className="source-line-lag" data-warn={lag.warn} title={lag.title}>
+                {' · '}
+                {lag.warn && <span aria-hidden="true">◆ </span>}
+                {lag.text}
+              </span>
+            )}
           </span>
         ))}
       </span>
