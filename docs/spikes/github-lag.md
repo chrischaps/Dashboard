@@ -228,6 +228,25 @@ numbers are MSI's, all repos.
 | **Anything, any repo, while Signal runs** | **never over 15 min** | max 35 min (pacing) | **#265**: a paced wait is capped at the quiet wait |
 | Shown on the running Board | the numbers above, live | not shown anywhere | **the lag meter** (#275) |
 
+## After the layers (#266 close-out, 2026-11-06)
+
+Every layer above landed on 5 Nov (#265 20:30, #269 21:39, #268 22:13, #274 23:18, #275 02:26
+UTC). The same script and the meter's replay (`lag-replay`, 0.0 s apart on every source) over a
+copy of MSI's `signal.db`, from #274's merge to 02:28 UTC on 6 Nov:
+
+| Source | Target | Before (spike, 30 Oct – 5 Nov) | After (23:20 – 02:28, 23 samples) |
+| --- | --- | --- | --- |
+| An agent here | 30 s p90 | 41 s p50, 2.0 min p90 | 14 s p50, 16 s p90 |
+| An agent elsewhere | 90 s p90 | 36–47 s p50, up to 2.4 min p90 | 26 s p50, 42 s max |
+| Chris (merges) | 90 s p90 | | 33 s p50, 53 s p90 |
+| CI | 90 s p90 | | 8 s p50, 16 s p90 |
+| Other issue edits | 90 s p90 | | 19 s p50, 60 s max |
+| Anything | never over 15 min | max 35 min | **max 60 s** |
+
+The sample is thin: an evening, MSI's signald restarted 26 times by agents, and no source reached
+the meter's 5 samples in any one hour. The close-out's live trial (below) adds the path the epic
+was filed for.
+
 ## Follow-ups (sub-issues of #266)
 
 1. **#274**, [`every-minute-probe.md`](github-lag-tickets/every-minute-probe.md): once a probe is free, probe
