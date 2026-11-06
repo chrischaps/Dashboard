@@ -228,6 +228,35 @@ numbers are MSI's, all repos.
 | **Anything, any repo, while Signal runs** | **never over 15 min** | max 35 min (pacing) | **#265**: a paced wait is capped at the quiet wait |
 | Shown on the running Board | the numbers above, live | not shown anywhere | **the lag meter** (#275) |
 
+## After the layers (#266 close-out, 2026-11-06)
+
+Every layer above landed on 5 Nov (#265 20:30, #269 21:39, #268 22:13, #274 23:18, #275 02:26
+UTC). The same script and the meter's replay (`lag-replay`, 0.0 s apart on every source) over a
+copy of MSI's `signal.db`, from #274's merge to 02:28 UTC on 6 Nov:
+
+| Source | Target | Before (spike, 30 Oct – 5 Nov) | After (23:20 – 02:28, 23 samples) |
+| --- | --- | --- | --- |
+| An agent here | 30 s p90 | 41 s p50, 2.0 min p90 | 14 s p50, 16 s p90 |
+| An agent elsewhere | 90 s p90 | 36–47 s p50, up to 2.4 min p90 | 26 s p50, 42 s max |
+| Chris (merges) | 90 s p90 | | 33 s p50, 53 s p90 |
+| CI | 90 s p90 | | 8 s p50, 16 s p90 |
+| Other issue edits | 90 s p90 | | 19 s p50, 60 s max |
+| Anything | never over 15 min | max 35 min | **max 60 s** |
+
+The sample is thin: an evening, MSI's signald restarted 26 times by agents, and no source reached
+the meter's 5 samples in any one hour. Quiet repos had two samples, 16 s and 42 s (before: 1.5–14
+min).
+
+**The live trial** is the case the epic was filed for: an agent here opens a PR. The close-out
+pushed `close-out/epic-266` at 02:32:02 and opened PR #285 at 02:32:07 (GitHub's `createdAt`). The
+push asked for a read (#269: `github: reading chrischaps/dashboard now (push)`), and the read 20 s
+later found the PR. MSI's running signald had it at 02:32:26 (**19 s**), a second signald built
+from main at 02:32:28.5 (**21.5 s**), both inside the 30 s target. The project page's source line
+then read "GitHub 10 s · behind by ~21 s (p90 42 s)".
+
+The meter tagged that sample `unknown`, not `here`: the branch had no claim, and the meter reads
+"here" off a claim. A chore PR from this machine therefore counts against the 90 s target, not 30.
+
 ## Follow-ups (sub-issues of #266)
 
 1. **#274**, [`every-minute-probe.md`](github-lag-tickets/every-minute-probe.md): once a probe is free, probe
