@@ -19,6 +19,7 @@ import type {
 } from '@signal/shared';
 import {
   CANCEL_EPIC_PATH,
+  EXTEND_EPIC_PATH,
   CLOSE_MERGED_PATH,
   closeOutBrief,
   epicBaseBrief,
@@ -2219,6 +2220,136 @@ describe('the agent budget and the launch queue (#132)', () => {
         expect(store.liveRuns()).toEqual([]);
         expect(launches).toHaveLength(0);
         store.close();
+      });
+
+      describe('a sub-issue linked while the run is live (#291)', () => {
+        // Epic #600 launched with two sub-issues, A (#601) and D (#604), neither waiting. B
+        // (#602), which depends on A, is linked to the epic once the run is live: a follow-up one
+        // of its sessions filed, as flint#260's runs filed 80.
+        const twoSubs = () => {
+          const links = [link(A), link(D)];
+          return [issue(EPIC, 'open', links), ...links.map((l) => issue(l.n))];
+        };
+        const linkB = () => [issue(EPIC, 'open', [link(A), link(D), link(B, [A])]), issue(B)];
+        const holdOf = (store: Store, id: string) => store.run(id)!.result as EpicHold;
+        const launched = async () => {
+          const store = seeded();
+          store.publishAll([...twoSubs(), closeEpicSkill]);
+          const { claude, launches } = manyClaude();
+          const { l } = epicLauncher(store, claude, null);
+          const answer = await l.launchEpic(epicBody({ brief: 'Keep it small.', model: 'opus' }));
+          if (!answer.ok) throw new Error(answer.error);
+          const ids = idsOf(answer.outcomes);
+          return { store, l, ids, launches };
+        };
+
+        it('gains a run once added, blocked by what it depends on, and the close-out waits on it', async () => {
+          const { store, l, ids, launches } = await launched();
+          expect(holdOf(store, ids.close)).toMatchObject({
+            blockedBy: [A, D],
+            members: [A, D],
+            launch: { brief: 'Keep it small.', model: 'opus', present: false },
+          });
+          store.publishAll(linkB());
+          // Linked, B isn't in the run: a release leaves the close-out waiting on A and D alone.
+          expect(l.release()).toEqual({ released: [], ended: [], paused: [] });
+          expect(holdOf(store, ids.close).blockedBy).toEqual([A, D]);
+
+          const added = await l.extendEpic(CAP, EPIC);
+          if (!added.ok) throw new Error(added.error);
+          expect(
+            added.outcomes.map((o) => [o.run.issueN, o.run.status, o.blocked ?? null]),
+          ).toEqual([[B, 'blocked', { blockedBy: [A] }]]);
+          const b = added.outcomes[0]!.run;
+          // Launched as the run was: its model, and its brief in the prompt.
+          expect(b.args).toEqual(expect.arrayContaining(['--model', 'opus']));
+          expect(b.args.at(-1)).toContain('Keep it small.');
+          expect(holdOf(store, ids.close)).toMatchObject({
+            blockedBy: [A, B, D],
+            members: [A, B, D],
+          });
+          // Nothing new is left to add.
+          expect(await l.extendEpic(CAP, EPIC)).toMatchObject({ ok: false, status: 409 });
+
+          // A and D merge: B is released, and the close-out still waits on it.
+          store.publishAll([issue(A, 'closed'), issue(D, 'closed')]);
+          expect(l.release().released.map((r) => r.issueN)).toEqual([B]);
+          expect(store.run(ids.close)!.status).toBe('blocked');
+          expect(holdOf(store, ids.close).blockedBy).toEqual([B]);
+          await l.drain().started;
+          expect(launches.map((x) => whatFor(x.args))).toEqual(['#601', '#604', '#602']);
+          // B merges: now the close-out goes.
+          store.publish(issue(B, 'closed'));
+          expect(l.release().released.map((r) => r.issueN)).toEqual([EPIC]);
+          store.close();
+        });
+
+        it("left out, it doesn't hold the close-out, and can't join once that has started", async () => {
+          const { store, l, ids } = await launched();
+          store.publishAll(linkB());
+          store.publishAll([issue(A, 'closed'), issue(D, 'closed')]);
+          // Before #291 the close-out waited on B, which had no run: the epic never closed out.
+          expect(l.release().released.map((r) => r.issueN)).toEqual([EPIC]);
+          expect(store.run(ids.close)!.status).toBe('queued');
+          expect(store.liveRuns().some((r) => r.issueN === B)).toBe(false);
+          expect(await l.extendEpic(CAP, EPIC)).toMatchObject({
+            ok: false,
+            status: 409,
+            error: expect.stringContaining('close-out has started'),
+          });
+          store.close();
+        });
+
+        it('a close-out stored before #291 reads its members from the runs, and its settings from their args', async () => {
+          const { store, l, ids } = await launched();
+          // As signald stored it before #291: no members, no launch settings.
+          const old: Partial<EpicHold> = { ...holdOf(store, ids.close) };
+          delete old.members;
+          delete old.launch;
+          runsOf(store).update(ids.close, { result: old });
+          store.publishAll(linkB());
+          expect(l.release()).toEqual({ released: [], ended: [], paused: [] });
+          const added = await l.extendEpic(CAP, EPIC);
+          if (!added.ok) throw new Error(added.error);
+          const b = added.outcomes[0]!.run;
+          expect(b.args).toEqual(expect.arrayContaining(['--model', 'opus']));
+          // The brief can't be read back from a prompt: the default stands in for it.
+          expect(b.args.at(-1)).not.toContain('Keep it small.');
+          expect(holdOf(store, ids.close)).toMatchObject({
+            members: [A, B, D],
+            launch: { model: 'opus', brief: '' },
+          });
+          store.close();
+        });
+
+        it('through the route: Add posts the extend, and a second press is refused', async () => {
+          const { config, dbPath } = setup(null);
+          const store = opened(dbPath);
+          store.publishAll(twoSubs());
+          const { claude } = manyClaude();
+          const app = createApp(config, { store, claude, spawn: noGit });
+          const { l } = epicLauncher(store, claude, null);
+          const answer = await l.launchEpic(epicBody());
+          if (!answer.ok) throw new Error(answer.error);
+          store.publishAll(linkB());
+          const added = await call(app, config.token, EXTEND_EPIC_PATH, {
+            projectId: CAP,
+            epic: EPIC,
+          });
+          expect(added.status).toBe(200);
+          expect(
+            (added.json as EpicRunAnswer).outcomes.map((o) => [o.run.issueN, o.run.status]),
+          ).toEqual([[B, 'blocked']]);
+          const again = await call(app, config.token, EXTEND_EPIC_PATH, {
+            projectId: CAP,
+            epic: EPIC,
+          });
+          expect(again.status).toBe(409);
+          expect((await call(app, config.token, EXTEND_EPIC_PATH, { epic: EPIC })).status).toBe(
+            400,
+          );
+          store.close();
+        });
       });
     });
   });

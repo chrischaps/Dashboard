@@ -8,6 +8,7 @@ import {
   type PullRequest,
   type SubIssues,
 } from '@signal/shared';
+import { AddToEpicRun } from '../../../actions/launch/AddToEpicRun';
 import { CancelEpicRun } from '../../../actions/launch/CancelEpicRun';
 import { runnableEpic } from '../../../actions/launch/model';
 import { CarriedSkillNote } from '../../../actions/skills/InstallSkill';
@@ -297,7 +298,7 @@ const STEP_WORD: Record<EpicStep, string> = {
 
 /**
  * An epic Signal is running (#165, #167): where each sub-issue stands, and the close-out after
- * them. Drawn while any run of it is live; Cancel epic run (#182) takes back what still waits,
+ * them. Sub-issues linked since it launched are listed as not in this run, with Add (#291). Drawn while any run of it is live; Cancel epic run (#182) takes back what still waits,
  * and the section with it once no session of the run carries on.
  */
 export function EpicRun({ projectId, epic }: { projectId: string; epic: number }) {
@@ -338,6 +339,12 @@ export function EpicRun({ projectId, epic }: { projectId: string; epic: number }
           </li>
         ))}
       </ol>
+      <AddToEpicRun
+        projectId={projectId}
+        epic={epic}
+        outside={progress.outside}
+        canAdd={progress.canAdd}
+      />
       {live && <CancelEpicRun projectId={projectId} epic={epic} live={live} />}
     </section>
   );
