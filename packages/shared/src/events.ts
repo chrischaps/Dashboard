@@ -97,7 +97,7 @@ export interface Snapshot {
   pulls: Record<string, PullRequest>;
   /** Every skill the registry found, keyed by `Skill.id` (#24). */
   skills: Record<string, Skill>;
-  /** The newest `RUN_WINDOW` runs, keyed by `Run.id` (#24). */
+  /** Every live run and the newest `RUN_WINDOW` ended ones, keyed by `Run.id` (#24, #290). */
   runs: Record<string, Run>;
   /** The latest Claude usage reading and a week of session peaks (#88). */
   usage: Usage;

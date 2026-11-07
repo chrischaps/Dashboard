@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { RUN_WINDOW, emptySnapshot, reduce, type Patch } from '@signal/shared';
+import { liveEpicRun } from '@signal/shared/field/epicRuns';
 import { SCHEMA_VERSION } from '../store/migrations.js';
 import { Store } from '../store/store.js';
 import { claudeCli, parseClaudeJson, permissionDenials, slashPrompt } from './claude.js';
+import { finishEndedRuns } from './launch.js';
 import { endOrphanedSkillRuns, runsOf } from './runs.js';
 
 describe('claude.ts', () => {
@@ -126,9 +128,63 @@ describe('runs.ts and migration 6', () => {
     const runs = runsOf(store, () => new Date(Date.UTC(2026, 0, 1) + 1000 * t++));
     let state = emptySnapshot();
     store.subscribe((p) => (state = reduce(state, p)));
-    for (let i = 0; i < RUN_WINDOW + 5; i++) runs.create({ kind: 'action', args: [String(i)] });
+    for (let i = 0; i < RUN_WINDOW + 5; i++)
+      runs.create({ kind: 'action', args: [String(i)], status: 'done' });
     expect(Object.keys(store.snapshot().runs)).toHaveLength(RUN_WINDOW);
     expect(Object.keys(state.runs).sort()).toEqual(Object.keys(store.snapshot().runs).sort());
+    store.close();
+  });
+
+  it('keeps every live run however old, beside the newest RUN_WINDOW ended (#290)', () => {
+    const store = Store.open({ path: ':memory:' });
+    let t = 0;
+    const runs = runsOf(store, () => new Date(Date.UTC(2026, 10, 6, 16, 46) + 1000 * t++));
+    let state = emptySnapshot();
+    store.subscribe((p) => (state = reduce(state, p)));
+    // flint#260's close-out, blocked at launch; then a busy day: 150 runs start and end.
+    const P = 'chrischaps/flint';
+    const held = runs.create({
+      kind: 'agent',
+      args: ['--bg', '/next-issue 260'],
+      status: 'blocked',
+      projectId: P,
+      issueN: 260,
+      result: { epic: 260, blockedBy: [274, 275], closeOut: true },
+    });
+    const day = Array.from({ length: 150 }, (_, i) =>
+      runs.create({ kind: 'action', args: [String(i)], status: 'done' }),
+    );
+    const snap = store.snapshot();
+    expect(snap.runs[held.id]).toEqual(held);
+    expect(Object.keys(snap.runs)).toHaveLength(RUN_WINDOW + 1);
+    expect(snap.runs[day[149]!.id]).toBeDefined();
+    expect(snap.runs[day[49]!.id]).toBeUndefined(); // the 101st newest ended run
+    expect(Object.keys(state.runs).sort()).toEqual(Object.keys(snap.runs).sort());
+    expect(liveEpicRun(snap, P, 260)).toMatchObject({ waiting: 1 });
+    expect(liveEpicRun(state, P, 260)).toMatchObject({ waiting: 1 });
+
+    // Once it ends it's one of the ended runs, and the oldest of them: it goes.
+    runs.finish(held.id, 'stopped', { epic: 260, epicCancelled: true });
+    expect(store.snapshot().runs[held.id]).toBeUndefined();
+    expect(state.runs[held.id]).toBeUndefined();
+    expect(liveEpicRun(state, P, 260)).toBeNull();
+    store.close();
+  });
+
+  it('ends a run older than the window when its session ends (#290)', () => {
+    const store = Store.open({ path: ':memory:' });
+    let t = 0;
+    const runs = runsOf(store, () => new Date(Date.UTC(2026, 9, 30) + 1000 * t++));
+    const old = runs.create({
+      kind: 'agent',
+      args: ['--bg'],
+      status: 'running',
+      sessionId: 's-old',
+    });
+    for (let i = 0; i < RUN_WINDOW + 50; i++)
+      runs.create({ kind: 'action', args: [String(i)], status: 'done' });
+    finishEndedRuns(store.liveRuns(), 's-old', runs);
+    expect(store.run(old.id)!.status).toBe('done');
     store.close();
   });
 });

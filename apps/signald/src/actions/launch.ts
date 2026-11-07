@@ -524,7 +524,7 @@ export interface LauncherDeps {
   agentBudget?: () => number | null;
   /**
    * The sessions and live runs the budget counts (`Store.sessions`, `Store.liveRuns`). Defaults
-   * to the snapshot's, whose run list is only the latest few hundred.
+   * to the snapshot's, which carries every live run beside the newest ended ones (#290).
    */
   occupancy?: () => Occupancy;
   /** Issue text for cloud prompts (Issue focus's fetcher and its cache). */
@@ -1329,7 +1329,11 @@ export function launcher(deps: LauncherDeps): Launcher {
       // their sub-issues stay open, and what's behind them would start from a default that hasn't
       // got the work. Each holds its branch of the graph, as a failure does, until it's closed.
       const offDefault = Object.values(state.pulls).filter(mergedOffDefault);
-      const allRuns = Object.values(state.runs);
+      // The live runs from `occupancy()`, which has no window, beside the snapshot's ended ones
+      // (#290): a sub-issue's run that made the PR must not be lost to RUN_WINDOW.
+      const live = occupancy().runs;
+      const liveIds = new Set(live.map((r) => r.id));
+      const allRuns = [...live, ...Object.values(state.runs).filter((r) => !liveIds.has(r.id))];
       // Every such merge behind a run is kept, beside its failures (#202). One already recorded
       // as merged is left as it is; a failure of the same sub-issue gives way to its merge, since
       // the merge is the later word on it.
@@ -1356,7 +1360,7 @@ export function launcher(deps: LauncherDeps): Launcher {
         }
         return found;
       };
-      for (const run of occupancy().runs) {
+      for (const run of live) {
         const hold = epicHold(run);
         if (!hold || !run.projectId) continue;
         const key = issueKey(run.projectId, hold.epic);
@@ -1640,15 +1644,16 @@ export function launcher(deps: LauncherDeps): Launcher {
 /**
  * Agent runs follow their session: when the sessions collector says a linked session ended
  * (stopped or removed), its run is done. Cloud runs have no session to follow (#21 §6), and a
- * paused one (#153) stays paused.
+ * paused one (#153) stays paused. `live` is `Store.liveRuns()`, however old (#290): a windowed
+ * list let a run older than the newest hundred miss its session's end and stay `running`.
  */
 export function finishEndedRuns(
-  state: Snapshot,
+  live: Iterable<Run>,
   sessionId: string,
   runs: Runs,
   now = Date.now(),
 ): void {
-  for (const run of Object.values(state.runs)) {
+  for (const run of live) {
     // A paused run (#153) isn't `running`, so the stop that paused it never ends it.
     if (run.kind !== 'agent' || run.sessionId !== sessionId || run.status !== 'running') continue;
     // Just resumed: the end is its stop catching up with the collector. `settle` ends it later

@@ -134,7 +134,7 @@ export const launchRoutesWith =
     };
     store.subscribe(({ event }) => {
       if (event.kind === 'session.ended')
-        finishEndedRuns(store.snapshot(), event.sessionId, actions.runs);
+        finishEndedRuns(store.liveRuns(), event.sessionId, actions.runs);
       if (event.kind === 'pr.merged') {
         // A merge off the default branch closes nothing on GitHub (#199), whatever it links:
         // release() reads it as a stall instead.
