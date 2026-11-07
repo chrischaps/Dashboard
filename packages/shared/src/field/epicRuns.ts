@@ -1,6 +1,7 @@
 import {
   cycleText,
   epicHold,
+  epicMembers,
   epicOf,
   isRunLive,
   issueKey,
@@ -343,7 +344,7 @@ export type EpicStep =
   | 'stalled' // in a dependency cycle, or behind one (#288)
   | 'failed'
   | 'stopped'
-  | 'outside'; // open, and not one this run launched (it had a session of its own)
+  | 'outside'; // open, and not in this run: linked to the epic after it launched (#291)
 
 /** In the order the progress line says them. */
 export const EPIC_STEPS: readonly EpicStep[] = [
@@ -379,6 +380,13 @@ export interface EpicProgress {
    * name it; null when none does. The close-out's comes first: it's held by any.
    */
   stalled: number[] | null;
+  /**
+   * The open sub-issues not in this run (#291), in the epic's order: linked after it launched,
+   * often a follow-up one of its sessions filed. The close-out doesn't wait on them.
+   */
+  outside: number[];
+  /** Whether they can still join: only while the close-out is blocked, waiting on the run. */
+  canAdd: boolean;
 }
 
 function stepOf(run: Run | undefined, closed: boolean, blocked: BlockedRun | undefined): EpicStep {
@@ -431,8 +439,16 @@ export function epicProgress(
         .sort((a, b) => a - b)
         .map((n) => ({ n, title: state.issues[issueKey(projectId, n)]?.title ?? `#${n}` }));
 
+  // In the run (#291): what the close-out waits on. A member with no run of the epic had a
+  // session of its own at launch, and is shown by its newest run.
+  const all = Object.values(state.runs);
+  const members = epicMembers(all, projectId, epic);
+  const own = (n: number): Run | undefined =>
+    all
+      .filter((r) => r.projectId === projectId && r.kind === 'agent' && r.issueN === n)
+      .sort((a, b) => b.startedAt.localeCompare(a.startedAt) || b.id.localeCompare(a.id))[0];
   const item = (n: number, title: string, closeOut: boolean): EpicItem => {
-    const run = latest.get(n);
+    const run = latest.get(n) ?? (members.has(n) ? own(n) : undefined);
     const closed = !closeOut && state.issues[issueKey(projectId, n)]?.state === 'closed';
     const b = run ? blocked.get(run.id) : undefined;
     return {
@@ -457,15 +473,27 @@ export function epicProgress(
     (a, b) => Number(!!b.hold.closeOut) - Number(!!a.hold.closeOut) || a.n - b.n,
   );
   const stalled = held.find((b) => b.stalled)?.stalled ?? null;
-  return { items, counts, stalled };
+  const outside = items.filter((i) => i.step === 'outside').map((i) => i.n);
+  const canAdd = !!closer && !!epicHold(closer)?.closeOut;
+  return { items, counts, stalled, outside, canAdd };
 }
 
-/** "2 done · 1 running · 2 blocked": the progress line, in step order. */
-export function progressText(p: EpicProgress): string {
+/** How the progress line says a step, where its name alone isn't plain. */
+const STEP_COUNT: Partial<Record<EpicStep, string>> = {
+  review: 'to merge',
+  outside: 'not in this run',
+};
+
+/** "2 done · 1 running · 2 blocked · 3 not in this run": the progress line, in step order. */
+export function progressText(p: Pick<EpicProgress, 'counts'>): string {
   return EPIC_STEPS.filter((s) => p.counts[s])
-    .map((s) => `${p.counts[s]} ${s === 'review' ? 'to merge' : s}`)
+    .map((s) => `${p.counts[s]} ${STEP_COUNT[s] ?? s}`)
     .join(' · ');
 }
+
+/** "Add 3 new sub-issues to this run": the epic-run section's button (#291). */
+export const addSubsText = (n: number): string =>
+  `Add ${n === 1 ? '1 new sub-issue' : `${n} new sub-issues`} to this run`;
 
 /**
  * What of an epic run is live (#182), or null when none is: how many runs a cancel takes back

@@ -240,7 +240,8 @@ export interface BodyContext {
 
 /**
  * A ticket's issue body, in the shape of #101's sub-issues: the why (and its images), Scope,
- * Done when, Depends on, a Risks table, Sizing, and the request it came from, quoted.
+ * Done when, Depends on, Related (the epic, what it blocks, a likely duplicate), a Risks table,
+ * Sizing, and the request it came from, quoted.
  */
 export function ticketBody(p: RequestProposal, t: ProposedTicket, ctx: BodyContext = {}): string {
   const numbers = ctx.numbers ?? {};
@@ -263,12 +264,15 @@ export function ticketBody(p: RequestProposal, t: ProposedTicket, ctx: BodyConte
   out.push('### Done when\n' + done.map((d) => `- [ ] ${d}`).join('\n'));
 
   const blocks = p.tickets.filter((o) => o.key !== t.key && o.dependsOn.includes(t.key));
-  const deps: string[] = [];
-  deps.push(t.dependsOn.length ? `${t.dependsOn.map(name).join(', ')}.` : 'Nothing.');
-  if (ctx.epic) deps.push(`Part of ${ctx.epic}.`);
-  if (blocks.length) deps.push(`Blocks ${blocks.map((o) => name(o.key)).join(', ')}.`);
-  if (t.duplicateOf) deps.push(`May duplicate ${t.duplicateOf}.`);
-  out.push('### Depends on\n' + deps.join(' '));
+  out.push(
+    '### Depends on\n' + (t.dependsOn.length ? `${t.dependsOn.map(name).join(', ')}.` : 'Nothing.'),
+  );
+  // Every other relation under its own heading, so no `#n` in it reads as a dependency (#289).
+  const related: string[] = [];
+  if (ctx.epic) related.push(`Part of ${ctx.epic}.`);
+  if (blocks.length) related.push(`Blocks ${blocks.map((o) => name(o.key)).join(', ')}.`);
+  if (t.duplicateOf) related.push(`May duplicate ${t.duplicateOf}.`);
+  if (related.length) out.push('### Related\n' + related.join(' '));
 
   if (t.risks.length)
     out.push(

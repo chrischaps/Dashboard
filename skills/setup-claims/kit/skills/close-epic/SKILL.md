@@ -41,6 +41,8 @@ id=$(gh api repos/{owner}/{repo}/issues/<new> --jq .id)
 gh api -X POST repos/{owner}/{repo}/issues/<epic>/sub_issues -F sub_issue_id=$id
 ```
 
+End the body with a `### Depends on` that names only the issues that must close before this one can start, or `Nothing.` Signal reads every `#n` in that section as a blocker. Put `Part of #<epic>`, `Relates to …` and `See also …` under a `### Related` heading of their own: a "Relates to" inside Depends on once made a cycle that froze a whole epic (Dashboard#289).
+
 Don't fix them inside the close-out. Release the epic's claim with a comment listing the boxes that pass, the ones that fail and the sub-issues filed. The epic goes back to having open sub-issues; when they land, close-out runs again. (A one-line fix you're sure of can go in its own PR, linked as a sub-issue the same way. Then go on with the close-out after it merges.)
 
 ## 4. Present and leave a trail

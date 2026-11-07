@@ -374,7 +374,9 @@ export const epicBaseBrief = (epic: number, defaultBranch?: string | null): stri
   return (
     `This issue is a sub-issue of epic #${epic}. Open its pull request against ${base}, even ` +
     `where a plan or doc in the repo names another branch: only a merge into ${base} closes the ` +
-    'issue, and the sub-issues waiting on it start from there.'
+    'issue, and the sub-issues waiting on it start from there. File anything you find to do ' +
+    `later as a new issue that names epic #${epic} in its text, not as a sub-issue of it: ` +
+    'Chris decides which follow-ups join the run (#291).'
   );
 };
 
@@ -392,6 +394,14 @@ export const CANCEL_EPIC_PATH = '/api/launch/epic/cancel';
  * pause it put on the runs behind it. 409 while #n has a live run, or once it's closed.
  */
 export const RELAUNCH_EPIC_PATH = '/api/launch/epic/relaunch';
+
+/**
+ * `POST` (token required): `{ projectId, epic }` → `EpicRunAnswer` (#291). Adds the sub-issues
+ * linked to an epic after its run launched: a run for each, blocked or queued by what it depends
+ * on as at launch, and the close-out waits on them too. 409 once the close-out has started, or
+ * when there's nothing new.
+ */
+export const EXTEND_EPIC_PATH = '/api/launch/epic/extend';
 
 /** What a relaunch answers: the new run's outcome, and the blocked runs whose pause it lifted. */
 export interface RelaunchAnswer {
@@ -427,8 +437,20 @@ export interface EpicHold {
   blockedBy: number[];
   /** Open blockers in other repos, `owner/repo#n`. They count as open until seen closed. */
   elsewhere?: string[];
-  /** The close-out: blocked by every open sub-issue, it runs `/close-epic <epic>`. */
+  /** The close-out: blocked by every open sub-issue in the run, it runs `/close-epic <epic>`. */
   closeOut?: boolean;
+  /**
+   * The close-out's: the sub-issues this run covers (#291), those open at launch and those added
+   * since. The close-out waits on these alone, so a follow-up linked to the epic mid-run is
+   * shown as not in the run until Chris adds it. Close-outs stored before #291 have none, and
+   * their members are read from the epic's runs (`epicMembers`).
+   */
+  members?: number[];
+  /**
+   * The close-out's: how the run was launched (#291), so a sub-issue added later is launched the
+   * same way. Model, mode and the target are in the runs' own args; these aren't.
+   */
+  launch?: EpicLaunchSettings;
   /**
    * Everything it depends on that holds it back, one entry per sub-issue, so this branch of the
    * graph waits on Chris: a run that failed or was stopped, or a PR merged off the default branch
@@ -446,6 +468,28 @@ export interface EpicHold {
   name: string;
   cwd: string | null;
   worktree: string | null;
+}
+
+/** What an epic run was launched with, kept on its close-out (#291). */
+export type EpicLaunchSettings = Pick<
+  LaunchBody,
+  'skillId' | 'brief' | 'model' | 'mode' | 'present'
+>;
+
+/**
+ * The sub-issues an epic run covers (#291): what its blocked close-out names as members, or,
+ * for a close-out stored before #291 or one already released, every sub-issue a run of the epic
+ * was made for. The close-out waits on these and no others.
+ */
+export function epicMembers(runs: Iterable<Run>, projectId: string, epic: number): Set<number> {
+  const found = new Set<number>();
+  for (const r of runs) {
+    if (r.projectId !== projectId || epicOf(r) !== epic) continue;
+    const hold = epicHold(r);
+    if (hold?.closeOut && hold.members) return new Set(hold.members);
+    if (r.issueN !== null && r.issueN !== epic) found.add(r.issueN);
+  }
+  return found;
 }
 
 /**

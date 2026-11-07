@@ -263,6 +263,26 @@ describe('dependsOnIssues (#164)', () => {
     expect(dependsOnIssues('### Depends on\r\n#4.\r\n\r\n---\r\n> Depends on #8')).toEqual([4]);
   });
 
+  it('stops at a Relates to, Related to or See also, which are not dependencies (#289)', () => {
+    // chrischaps/flint#313 as an agent first filed it: read as depending on #317 too, and #317
+    // said the same of #313, a cycle that froze epic flint#260 (#288).
+    expect(
+      dependsOnIssues(
+        '### Depends on\n#265. Relates to #270 and #317 (its per-cell target is what a text ' +
+          'readback needs). Part of #260.\n\n### Sizing\n**Impact: low.**',
+      ),
+    ).toEqual([265]);
+    expect(dependsOnIssues('### Depends on\n#4, #5. Related to #6.')).toEqual([4, 5]);
+    expect(dependsOnIssues('### Depends on\nNothing. See also #7.')).toEqual([]);
+    expect(dependsOnIssues('**Depends on:** #3; relates to #9')).toEqual([3]);
+    // As #313 reads now, and as Request Work writes it: the relations under their own heading.
+    expect(
+      dependsOnIssues(
+        '### Depends on\n#265. Part of #260.\n\n### Related\nRelates to #270 and #317.',
+      ),
+    ).toEqual([265]);
+  });
+
   it('skips a ticket named by its title, and a ref into another repo', () => {
     expect(dependsOnIssues('### Depends on\n"Add the thing", #12, other/repo#4.')).toEqual([12]);
   });
@@ -295,5 +315,6 @@ describe('saysDependsOn (#183)', () => {
     expect(saysDependsOn('### Depends on\n"Add the thing", other/repo#4.')).toBe(false);
     // Other relations are not dependencies.
     expect(saysDependsOn('### Depends on\nPart of #163. Blocks #165.')).toBe(false);
+    expect(saysDependsOn('### Depends on\nRelates to #270. See also #317.')).toBe(false);
   });
 });

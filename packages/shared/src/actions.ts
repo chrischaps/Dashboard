@@ -2,7 +2,8 @@
 //
 // What the skills registry knows (DESIGN.md §8) and the `run` rows every M4 action writes.
 // Skills ride the snapshot (`state.skills`), kept fresh by `skills.synced`; runs ride it too
-// (`state.runs`, the newest RUN_WINDOW), kept fresh by `run.updated`.
+// (`state.runs`: every live run and the newest RUN_WINDOW that have ended, #290), kept fresh
+// by `run.updated`.
 
 /** Where a SKILL.md was found. */
 export type SkillSource =
@@ -153,14 +154,30 @@ export interface Run {
   skillId: string | null;
 }
 
-/** How many runs the snapshot carries and the UI keeps, newest first. */
+/**
+ * How many ended runs the snapshot carries and the UI keeps, newest first. Live runs ride on top
+ * of it, however old (#290): an epic's blocked runs can wait a day while a hundred others start.
+ */
 export const RUN_WINDOW = 100;
 
+/** The statuses of a run that hasn't ended. */
+export const LIVE_RUN_STATUSES = ['blocked', 'queued', 'running', 'paused'] as const;
+
 export const isRunLive = (run: Pick<Run, 'status'>): boolean =>
-  run.status === 'blocked' ||
-  run.status === 'queued' ||
-  run.status === 'running' ||
-  run.status === 'paused';
+  (LIVE_RUN_STATUSES as readonly string[]).includes(run.status);
+
+/**
+ * Every live run, and the newest `RUN_WINDOW` of the rest (#290): what the store's snapshot
+ * carries and the client keeps. Returns `runs` itself when there's nothing to trim.
+ */
+export function windowRuns(runs: Record<string, Run>): Record<string, Run> {
+  const all = Object.values(runs);
+  const ended = all.filter((r) => !isRunLive(r));
+  if (ended.length <= RUN_WINDOW) return runs;
+  ended.sort((a, b) => b.startedAt.localeCompare(a.startedAt) || b.id.localeCompare(a.id));
+  const kept = new Set(ended.slice(0, RUN_WINDOW));
+  return Object.fromEntries(all.filter((r) => isRunLive(r) || kept.has(r)).map((r) => [r.id, r]));
+}
 
 // --- The dock's peek ---------------------------------------------------------------------
 

@@ -1,4 +1,4 @@
-import { RUN_WINDOW } from './actions.ts';
+import { windowRuns } from './actions.ts';
 import { STREAM_WINDOW, type Patch, type SignalEvent, type Snapshot } from './events.ts';
 import { issueKey, pullKey } from './model.ts';
 import { emptyUsage, withReading } from './usage.ts';
@@ -99,7 +99,7 @@ function applyEvent(s: Snapshot, e: SignalEvent): Snapshot {
       return { ...s, skills };
     }
     case 'run.updated':
-      return { ...s, runs: newestRuns({ ...s.runs, [e.run.id]: e.run }) };
+      return { ...s, runs: windowRuns({ ...s.runs, [e.run.id]: e.run }) };
     // Claude usage (#88)
     case 'usage.reading':
       return { ...s, usage: withReading(s.usage, e.reading) };
@@ -123,12 +123,4 @@ function without<T>(record: Record<string, T>, key: string): Record<string, T> {
   const copy = { ...record };
   delete copy[key];
   return copy;
-}
-
-/** Keeps the newest `RUN_WINDOW` runs, as the store's snapshot does. */
-function newestRuns(runs: Snapshot['runs']): Snapshot['runs'] {
-  const all = Object.values(runs);
-  if (all.length <= RUN_WINDOW) return runs;
-  all.sort((a, b) => b.startedAt.localeCompare(a.startedAt) || b.id.localeCompare(a.id));
-  return Object.fromEntries(all.slice(0, RUN_WINDOW).map((r) => [r.id, r]));
 }

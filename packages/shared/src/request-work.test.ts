@@ -108,7 +108,10 @@ describe('ticketBody', () => {
         `- [ ] ${PRESENTED_LINE}`,
         '',
         '### Depends on',
-        '#120. Part of #119. Blocks "Pinned projects first in the phone list".',
+        '#120.',
+        '',
+        '### Related',
+        'Part of #119. Blocks "Pinned projects first in the phone list".',
         '',
         '### Risks',
         '| Risk | Likelihood | Mitigation |',
@@ -132,7 +135,7 @@ describe('ticketBody', () => {
     const a = p.tickets[0]!;
     a.doneWhen.push('Presented, and a Vault note written');
     const body = ticketBody(p, a, { numbers: { b: 121, c: 122 } });
-    expect(body).toContain('### Depends on\nNothing. Blocks #121, #122.');
+    expect(body).toContain('### Depends on\nNothing.\n\n### Related\nBlocks #121, #122.');
     expect(body).not.toContain('### Risks');
     expect(body).not.toContain(PRESENTED_LINE);
   });

@@ -252,16 +252,20 @@ const DEPENDS_SECTION =
   /^#{2,4}[ \t]*Depends on[ \t]*\r?$([\s\S]*?)(?=^#{1,6}\s|^---[ \t]*\r?$|$(?![\s\S]))/im;
 const DEPENDS_LINE = /^[ \t]*(?:[-*][ \t]*)?\**Depends on\**:?\**[ \t]+(.*)$/gim;
 const NOTHING = /^[\s*_>-]*(?:nothing|none)\b/i;
+/** The relations a body names beside its dependencies, where its dependencies end (#289). */
+const OTHER_RELATION = /\b(?:Part of|Blocks|May duplicate|Relates to|Related to|See also)\b/i;
 
 /**
  * What a body says it depends on (DESIGN.md §13): its `### Depends on` section, or, in a body
- * written by hand, its `Depends on …` lines, each cut before `Part of`, `Blocks` or
- * `May duplicate`, which name other relations.
+ * written by hand, its `Depends on …` lines, each cut before `Part of`, `Blocks`,
+ * `May duplicate`, `Relates to`, `Related to` or `See also`, which name other relations.
+ * Request Work writes those under `### Related` now (#289); bodies filed before it, and by
+ * hand, still put them here.
  */
 function dependsOnText(body: string): string[] {
   const section = DEPENDS_SECTION.exec(body);
   const lines = section ? [section[1]!] : [...body.matchAll(DEPENDS_LINE)].map((m) => m[1]!);
-  return lines.map((line) => line.split(/\b(?:Part of|Blocks|May duplicate)\b/i)[0]!);
+  return lines.map((line) => line.split(OTHER_RELATION)[0]!);
 }
 
 /**
