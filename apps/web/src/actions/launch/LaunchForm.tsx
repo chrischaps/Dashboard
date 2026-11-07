@@ -8,6 +8,7 @@ import {
   LAUNCH_TARGETS_PATH,
   closeOutSkill,
   closeOutText,
+  cycleText,
   dockedSkills,
   epicBaseText,
   epicGraph,
@@ -658,9 +659,11 @@ function stageText(stage: Stage) {
     case 'blocked':
       return stage.paused.length > 0
         ? `◌ paused · ${pausedText(stage)}`
-        : stage.closeOut
-          ? `◌ blocked · runs when all ${stage.waitingOn.length} close`
-          : `◌ blocked · waits on ${stage.waitingOn.join(', ')}`;
+        : stage.stalled
+          ? `⟲ stalled · ${cycleText(stage.stalled)}`
+          : stage.closeOut
+            ? `◌ blocked · runs when all ${stage.waitingOn.length} close`
+            : `◌ blocked · waits on ${stage.waitingOn.join(', ')}`;
     case 'paused':
       return '‖ paused · resume it from the Field';
     case 'starting':

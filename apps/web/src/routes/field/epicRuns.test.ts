@@ -492,6 +492,37 @@ describe("the epic's progress in Issue focus (#167)", () => {
     expect(p.items[0]).toMatchObject({ n: A, step: 'outside' });
   });
 
+  it('names the cycle that stalls part of the run, everywhere a blocked run is said (#288)', () => {
+    // B and C are in a cycle as signald found it; the close-out is held by it too.
+    const s = chain();
+    s.runs.b = run('b', B, 'blocked', hold([C], { stalled: [B, C] }));
+    s.runs.c = run('c', C, 'blocked', hold([B], { stalled: [B, C] }));
+    s.runs.z = run('z', EPIC, 'blocked', hold([A, B, C], { closeOut: true, stalled: [B, C] }));
+    const p = epicProgress(s, P, EPIC)!;
+    expect(p.stalled).toEqual([B, C]);
+    expect(p.items.map((i) => [i.step, i.stalled])).toEqual([
+      ['running', null],
+      ['stalled', [B, C]],
+      ['stalled', [B, C]],
+      ['stalled', [B, C]],
+    ]);
+    expect(progressText(p)).toBe('1 running · 3 stalled');
+    const said = `stalled: #${B} ↔ #${C} depend on each other`;
+    expect(p.items[1]!.note).toBe(said);
+    expect(blockedRows(s, NOW).map((r) => [r.note, r.stalled])).toEqual([
+      [said, true],
+      [said, true],
+      [said, true],
+    ]);
+    // A failure is the more pressing word: a paused run says that first.
+    const paused = [{ by: A, status: 'failed' as const, at: at(-5) }];
+    expect(waitingText({ waitingOn: [`#${C}`], paused, stalled: [B, C] })).toBe(
+      `paused · #${A} failed`,
+    );
+    // No cycle: nothing says stalled.
+    expect(epicProgress(chain(), P, EPIC)!.stalled).toBeNull();
+  });
+
   it('lists a sub-issue linked after the launch as not in this run, with a count (#291)', () => {
     const s = chain();
     const LATE = 609;

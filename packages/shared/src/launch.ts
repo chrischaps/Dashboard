@@ -459,6 +459,12 @@ export interface EpicHold {
    * `epicHold` reads that as a list of one, so the next write stores the list.
    */
   paused?: EpicPause[];
+  /**
+   * A dependency cycle among open sub-issues that it's in, or behind (#288), as `cycleHolding`
+   * finds it, lowest first: none of them can ever start by themselves, so it never would either,
+   * and Chris breaks the cycle on GitHub. Gone once nothing open goes round any more.
+   */
+  stalled?: number[];
   name: string;
   cwd: string | null;
   worktree: string | null;

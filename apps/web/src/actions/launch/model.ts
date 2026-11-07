@@ -96,6 +96,8 @@ export type Stage =
       paused: number[];
       /** #199: those of `paused` whose PR merged into `into`, not the default branch. */
       merged: { n: number; into: string }[];
+      /** #288: the dependency cycle it's in or behind, lowest first; null when none holds it. */
+      stalled: number[] | null;
     }
   /** Paused by Chris to free its slot (#153): its session is stopped until a resume. */
   | { stage: 'paused' }
@@ -131,6 +133,7 @@ export function stageOf(
       merged: (hold.paused ?? [])
         .flatMap((p) => (p.status === 'merged' ? [{ n: p.by, into: p.base }] : []))
         .sort((a, b) => a.n - b.n),
+      stalled: hold.stalled?.length ? hold.stalled : null,
     };
   if (r.status === 'paused') return { stage: 'paused' };
   if (r.target === 'cloud') return { stage: 'cloud', url: r.url };

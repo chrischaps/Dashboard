@@ -1459,6 +1459,82 @@ describe('the agent budget and the launch queue (#132)', () => {
         store.close();
       });
 
+      it('a cycle between two leaves still lets A’s merge release B and C (#288)', async () => {
+        const store = seeded();
+        store.publishAll(epicOf());
+        const { claude } = manyClaude();
+        const { l } = epicLauncher(store, claude, null);
+        const answer = await l.launchEpic(epicBody());
+        if (!answer.ok) throw new Error(answer.error);
+        const ids = idsOf(answer.outcomes);
+        // flint#313 ↔ flint#317 as they were: filed mid-run, naming each other, and nobody
+        // waiting on either.
+        const [E, F] = [605, 606];
+        store.publishAll([
+          issue(EPIC, 'open', [link(A), link(B, [A]), link(C, [A]), link(E, [F]), link(F, [E])]),
+          issue(E),
+          issue(F),
+        ]);
+        // Before #288 nothing in the epic was released, and nothing said why.
+        expect(l.release([{ projectId: CAP, n: A }]).released.map((r) => r.issueN)).toEqual([B, C]);
+        // E and F were linked after the launch, so they aren't in the run (#291): the close-out
+        // waits on B and C alone, and the cycle between the two newcomers doesn't hold it.
+        expect(store.run(ids.close)!).toMatchObject({
+          status: 'blocked',
+          result: { closeOut: true, blockedBy: [B, C] },
+        });
+        expect(store.run(ids.close)!.result).not.toHaveProperty('stalled');
+        store.close();
+      });
+
+      it('a cycle holds only what is in it and behind it, and names itself (#288)', async () => {
+        // flint#260 on 2026-11-06: two follow-up tickets that named each other froze the epic.
+        const store = seeded();
+        store.publishAll(epicOf());
+        const { claude } = manyClaude();
+        const { l } = epicLauncher(store, claude, null);
+        const answer = await l.launchEpic(epicBody());
+        if (!answer.ok) throw new Error(answer.error);
+        const ids = idsOf(answer.outcomes);
+
+        // Mid-run, E and F are filed into the epic, each depending on the other, and B is
+        // made to wait on E as well as A. Nobody waits on F; C still waits on A alone.
+        const [E, F] = [605, 606];
+        const relink = (f: number[]) =>
+          store.publish(
+            issue(EPIC, 'open', [link(A), link(B, [A, E]), link(C, [A]), link(E, [F]), link(F, f)]),
+          );
+        relink([E]);
+        store.publishAll([issue(E), issue(F)]);
+
+        // A merges. C's own blockers have all closed, so it's released as it would be with no
+        // cycle; B waits on E, which never closes by itself, and says so, as the close-out does.
+        const { released } = l.release([{ projectId: CAP, n: A }]);
+        expect(released.map((r) => r.issueN)).toEqual([C]);
+        expect(store.run(ids[B])!).toMatchObject({
+          status: 'blocked',
+          result: { blockedBy: [E], stalled: [E, F] },
+        });
+        expect(store.run(ids.close)!).toMatchObject({
+          status: 'blocked',
+          result: { closeOut: true, stalled: [E, F] },
+        });
+        // Read again, nothing changes: the stall is written once.
+        expect(l.release()).toEqual({ released: [], ended: [], paused: [] });
+
+        // Chris breaks the cycle: F no longer waits on E. B still waits on E, now as any wait.
+        store.publish(issue(A, 'closed'));
+        relink([]);
+        l.release();
+        expect(store.run(ids[B])!.result).toMatchObject({ blockedBy: [E] });
+        expect(store.run(ids[B])!.result).not.toHaveProperty('stalled');
+        expect(store.run(ids.close)!.result).not.toHaveProperty('stalled');
+
+        // E closes, and B goes on.
+        expect(l.release([{ projectId: CAP, n: E }]).released.map((r) => r.issueN)).toEqual([B]);
+        store.close();
+      });
+
       it('runs released together share one fetch, before either starts (#163)', async () => {
         const store = seeded();
         store.publishAll(epicOf());

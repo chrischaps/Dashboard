@@ -1,4 +1,5 @@
 import {
+  cycleText,
   epicHold,
   epicMembers,
   epicOf,
@@ -40,6 +41,11 @@ export interface BlockedRun {
    * number (#202); null when none does. Answering one leaves the others standing.
    */
   paused: EpicPause[] | null;
+  /**
+   * The dependency cycle it's in or behind (#288), lowest first; null when none holds it. It
+   * never starts by itself while this stands: Chris breaks the cycle on GitHub.
+   */
+  stalled: number[] | null;
   /** When it was created, which is when the epic run started. */
   since: string;
 }
@@ -114,6 +120,7 @@ export function blockedRuns(state: Runs & Issues, projectId?: string): BlockedRu
       title: state.issues[issueKey(run.projectId, n)]?.title ?? hold.name,
       waitingOn: [...hold.blockedBy.map((b) => `#${b}`), ...(hold.elsewhere ?? [])],
       paused: standing(hold, run.projectId, state),
+      stalled: hold.stalled?.length ? hold.stalled : null,
       since: run.startedAt,
     });
   }
@@ -125,9 +132,16 @@ export function blockedRuns(state: Runs & Issues, projectId?: string): BlockedRu
   );
 }
 
-/** "waiting on #164", "waiting on #164, #165": what a blocked run says on its card. */
-export function waitingText(b: Pick<BlockedRun, 'waitingOn' | 'paused'>): string {
+/**
+ * "waiting on #164", "waiting on #164, #165": what a blocked run says on its card. One held by a
+ * cycle says so (#288), "stalled: #313 ↔ #317 depend on each other", since what it waits on
+ * would never close.
+ */
+export function waitingText(
+  b: Pick<BlockedRun, 'waitingOn' | 'paused'> & Partial<Pick<BlockedRun, 'stalled'>>,
+): string {
   if (b.paused) return `paused · ${failedText(b.paused)}`;
+  if (b.stalled) return `stalled: ${cycleText(b.stalled)}`;
   return b.waitingOn.length ? `waiting on ${b.waitingOn.join(', ')}` : 'waiting to be released';
 }
 
@@ -327,6 +341,7 @@ export type EpicStep =
   | 'queued' // released, waiting for a slot
   | 'blocked' // waiting on what it depends on
   | 'paused' // behind a failure
+  | 'stalled' // in a dependency cycle, or behind one (#288)
   | 'failed'
   | 'stopped'
   | 'outside'; // open, and not in this run: linked to the epic after it launched (#291)
@@ -339,6 +354,7 @@ export const EPIC_STEPS: readonly EpicStep[] = [
   'queued',
   'blocked',
   'paused',
+  'stalled',
   'failed',
   'stopped',
   'outside',
@@ -350,6 +366,8 @@ export interface EpicItem {
   step: EpicStep;
   /** Blocked or paused: what it waits on, as its card says it. */
   note: string | null;
+  /** Stalled (#288): the cycle it's in or behind, as `BlockedRun.stalled`; else null. */
+  stalled: number[] | null;
   closeOut: boolean;
 }
 
@@ -357,6 +375,11 @@ export interface EpicProgress {
   /** The sub-issues in the epic's order, then the close-out. */
   items: EpicItem[];
   counts: Partial<Record<EpicStep, number>>;
+  /**
+   * The dependency cycle that holds part of the run (#288), lowest first, as its blocked runs
+   * name it; null when none does. The close-out's comes first: it's held by any.
+   */
+  stalled: number[] | null;
   /**
    * The open sub-issues not in this run (#291), in the epic's order: linked after it launched,
    * often a follow-up one of its sessions filed. The close-out doesn't wait on them.
@@ -371,7 +394,7 @@ function stepOf(run: Run | undefined, closed: boolean, blocked: BlockedRun | und
   if (!run) return 'outside';
   switch (run.status) {
     case 'blocked':
-      return blocked?.paused ? 'paused' : 'blocked';
+      return blocked?.paused ? 'paused' : blocked?.stalled ? 'stalled' : 'blocked';
     case 'queued':
       return 'queued';
     case 'running':
@@ -433,6 +456,7 @@ export function epicProgress(
       title,
       step: stepOf(run, closed, b),
       note: b ? waitingText(b) : null,
+      stalled: b && !b.paused ? b.stalled : null,
       closeOut,
     };
   };
@@ -445,9 +469,13 @@ export function epicProgress(
     );
   const counts: Partial<Record<EpicStep, number>> = {};
   for (const i of items) counts[i.step] = (counts[i.step] ?? 0) + 1;
+  const held = [...blocked.values()].sort(
+    (a, b) => Number(!!b.hold.closeOut) - Number(!!a.hold.closeOut) || a.n - b.n,
+  );
+  const stalled = held.find((b) => b.stalled)?.stalled ?? null;
   const outside = items.filter((i) => i.step === 'outside').map((i) => i.n);
   const canAdd = !!closer && !!epicHold(closer)?.closeOut;
-  return { items, counts, outside, canAdd };
+  return { items, counts, stalled, outside, canAdd };
 }
 
 /** How the progress line says a step, where its name alone isn't plain. */

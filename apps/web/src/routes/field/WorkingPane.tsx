@@ -309,7 +309,7 @@ function BlockedItem({ row: b }: { row: BlockedRow }) {
   return (
     <li className="working-row working-held" data-paused={b.paused || undefined}>
       <span className="working-glyph" aria-hidden="true">
-        {b.paused ? '⏸' : '⧖'}
+        {b.paused ? '⏸' : b.stalled ? '⟲' : '⧖'}
       </span>
       <button
         type="button"

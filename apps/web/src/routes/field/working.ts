@@ -247,6 +247,8 @@ export interface BlockedRow {
   /** "waiting on #164", "paused · #164 failed". */
   note: string;
   paused: boolean;
+  /** Held by a dependency cycle (#288): `note` names it. */
+  stalled: boolean;
   /** How long it has waited, in ms. */
   ms: number;
 }
@@ -266,6 +268,7 @@ export function blockedRows(
     closeOut: !!b.hold.closeOut,
     note: waitingText(b),
     paused: b.paused !== null,
+    stalled: b.paused === null && b.stalled !== null,
     ms: Math.max(0, now - Date.parse(b.since)),
   }));
 }
