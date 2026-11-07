@@ -507,12 +507,13 @@ The schema says the shape. `checkProposal` says the rest, which a schema can't: 
 1. **The why**, then the ticket's images once filing has uploaded them.
 2. **Scope**, as bullets.
 3. **Done when**, as checkboxes, always ending "The change is presented (an Artifact page that shows it) and a Vault note is written" unless the last line already says so.
-4. **Depends on**: `#n`s or `Nothing.`, then `Part of #epic.`, `Blocks …` and `May duplicate #n.`
-5. **Risks**, a Risk / Likelihood / Mitigation table, left out when there are none.
-6. **Sizing**: **Impact: level.** reason **Complexity: level.** reason
-7. **The request**, quoted whole under a rule.
+4. **Depends on**: `#n`s or `Nothing.`, and nothing else.
+5. **Related**: `Part of #epic.`, `Blocks …` and `May duplicate #n.`, left out when there are none. Under its own heading, so no `#n` in it reads as a dependency (#289).
+6. **Risks**, a Risk / Likelihood / Mitigation table, left out when there are none.
+7. **Sizing**: **Impact: level.** reason **Complexity: level.** reason
+8. **The request**, quoted whole under a rule.
 
-**Reading it back (#164).** Running an epic (#163) reads these lines back. For each open epic the GitHub collector asks once more, for its sub-issues with their bodies and blocked-by relations, and keeps them on the epic as `subIssueLinks`. `epicGraph` (`packages/shared/src/epics.ts`) takes the union of both sources, marking each edge `github`, `body` or `both`, and gives each sub-issue a state: `ready`, `waiting` (with what it waits on) or `done`. A blocker outside the epic is shown as external and counts as open until it's known closed. A cycle is rejected (`ok: false`), naming it: `#12 → #13 → #14 → #12`. An empty `dependsOn` can mean two things, so each link also keeps `saysDeps` (#183): whether its body answered at all, naming issues or saying `Nothing.` In the launch form, a sub-issue with no edge into it reads `ready · depends on nothing` when its body said so, and wears the amber `no dependencies found` only when no relation and no body said anything.
+**Reading it back (#164).** Running an epic (#163) reads these lines back. For each open epic the GitHub collector asks once more, for its sub-issues with their bodies and blocked-by relations, and keeps them on the epic as `subIssueLinks`. `epicGraph` (`packages/shared/src/epics.ts`) takes the union of both sources, marking each edge `github`, `body` or `both`, and gives each sub-issue a state: `ready`, `waiting` (with what it waits on) or `done`. A blocker outside the epic is shown as external and counts as open until it's known closed. A cycle is rejected (`ok: false`), naming it: `#12 → #13 → #14 → #12`. Older bodies, and ones written by hand, still name other relations inside `### Depends on`, so its text is cut before the first `Part of`, `Blocks`, `May duplicate`, `Relates to`, `Related to` or `See also` (#289): a `Relates to #317` read as a dependency once made a cycle that froze an epic. An empty `dependsOn` can mean two things, so each link also keeps `saysDeps` (#183): whether its body answered at all, naming issues or saying `Nothing.` In the launch form, a sub-issue with no edge into it reads `ready · depends on nothing` when its body said so, and wears the amber `no dependencies found` only when no relation and no body said anything.
 
 ### Labels
 

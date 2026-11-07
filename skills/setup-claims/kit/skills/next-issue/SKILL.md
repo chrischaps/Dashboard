@@ -59,6 +59,17 @@ If the issue or Chris says the work belongs on a feature branch, add `--base <br
 - Check Claude's Vault for recent notes on this project.
 - Work only in the claimed worktree. Stage files by path, never `git add -A`. Leave the main checkout and other sessions' changes alone.
 - Work lasting more than a day: `scripts/issue.sh renew <n>` at the start of each session, and push work in progress (`git push origin HEAD`) so it survives this machine.
+- Found something that isn't this issue's to fix? File it as its own issue, and keep its `### Depends on` to the issues that must close before it can start, or `Nothing.` Signal reads every `#n` there as a blocker, so a mention there can freeze an epic in a cycle (Dashboard#289). Every other relation goes under its own heading:
+
+  ```markdown
+  ### Depends on
+
+  #265.
+
+  ### Related
+
+  Part of #260. Relates to #270 and #317 (its per-cell target is what a text readback needs).
+  ```
 
 ## 4. Verify
 
