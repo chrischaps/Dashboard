@@ -51,6 +51,10 @@ import type { RouteDeps, RouteModule } from './index.js';
  *                              an epic with no sub-issues read, a cycle, or one already running.
  *   POST /api/launch/epic/cancel  `{ projectId, epic }` → `{ runs }`: its blocked and queued
  *                              runs end `stopped`; sessions already started carry on.
+ *   POST /api/launch/epic/extend  `{ projectId, epic }` → `EpicRunAnswer` (#291): the open
+ *                              sub-issues linked since the run launched join it, blocked or
+ *                              started as at launch, and the close-out waits on them too. 409
+ *                              once the close-out has started, or when nothing is outside it.
  *   POST /api/launch/epic/relaunch  `{ projectId, epic, n }` → `RelaunchAnswer` (#203): sub-issue
  *                              n, whose run failed or was stopped, starts again as a run of the
  *                              epic, and the pause it put on the runs behind it is lifted. 409
@@ -256,6 +260,23 @@ export const launchRoutesWith =
       if (typeof projectId !== 'string' || !Number.isInteger(epic))
         return c.json({ error: 'projectId and epic, the epic issue number' }, 400);
       return c.json({ runs: launch.cancelEpic(projectId, epic as number) });
+    });
+
+    // #291: the sub-issues linked to a running epic since it launched join the run.
+    api.post('/launch/epic/extend', async (c) => {
+      const input = (await c.req.json().catch(() => null)) as {
+        projectId?: unknown;
+        epic?: unknown;
+      } | null;
+      const { projectId, epic } = input ?? {};
+      if (typeof projectId !== 'string' || !Number.isInteger(epic))
+        return c.json({ error: 'projectId and epic, the epic issue number' }, 400);
+      const done = await launch.extendEpic(projectId, epic as number);
+      if (!done.ok) return c.json({ error: done.error }, done.status);
+      return c.json<EpicRunAnswer>({
+        outcomes: done.outcomes,
+        alreadyRunning: done.alreadyRunning,
+      });
     });
 
     // #203: start a failed sub-issue of an epic run again, from its stall.

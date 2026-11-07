@@ -230,8 +230,16 @@
 .ifocus-epicrun [data-step='stopped'] {
   --step: var(--alarm);
 }
-.ifocus-epicrun-list [data-step='done'] .ifocus-epicrun-title {
+.ifocus-epicrun-list [data-step='done'] .ifocus-epicrun-title,
+.ifocus-epicrun-list [data-step='outside'] .ifocus-epicrun-title {
   color: var(--muted);
+}
+/* Not in this run (#291): set apart from the run's own rows by a faint dotted rule. */
+.ifocus-epicrun-list [data-step='outside'] {
+  border-top: 1px dotted var(--edge-faint);
+}
+.ifocus-epicrun-list [data-step='outside'] + [data-step='outside'] {
+  border-top: 0;
 }
 
 .ifocus-memo + * {

@@ -258,6 +258,45 @@
   color: var(--alarm);
 }
 
+/*
+ * Add N new sub-issues to this run (#291): the run's own cyan, since it widens what the run
+ * covers rather than stopping anything. It sits above Cancel, closer to the rows it adds.
+ */
+.add-epic {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  margin-top: 10px;
+}
+.button.add-epic-go {
+  min-height: 32px;
+  padding: 6px 12px;
+  font-size: 11px;
+  color: var(--signal);
+  border-style: dashed;
+}
+.button.add-epic-go:hover:not(:disabled),
+.button.add-epic-go:focus-visible {
+  border-style: solid;
+  border-color: var(--signal);
+  box-shadow: 0 0 18px rgb(92 225 255 / 0.18);
+}
+.add-epic-note,
+.add-epic-late {
+  font-size: var(--fs-small);
+  color: var(--muted);
+}
+.add-epic-late {
+  margin: 10px 0 0;
+}
+.add-epic-error {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: var(--fs-small);
+  color: var(--alarm);
+}
+
 /* Run this epic… on an epic already running (#182): said plainly, with the same cancel. */
 .lf-epic-live {
   margin: 0;

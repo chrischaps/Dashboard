@@ -3,6 +3,7 @@ import { create } from 'zustand';
 import {
   CANCEL_EPIC_PATH,
   CLOSE_MERGED_PATH,
+  EXTEND_EPIC_PATH,
   LAUNCH_BUDGET_PATH,
   RELAUNCH_EPIC_PATH,
   cancelQueuedPath,
@@ -190,6 +191,14 @@ export async function cancelQueued(runId: string): Promise<string | null> {
  */
 export const cancelEpicRun = (projectId: string, epic: number): Promise<string | null> =>
   post(CANCEL_EPIC_PATH, { projectId, epic });
+
+/**
+ * Adds to a live epic run the sub-issues linked since it launched (#291): each gets a run, and
+ * the close-out waits on them. signald's refusal (the close-out has started, or nothing is new),
+ * or null.
+ */
+export const extendEpicRun = (projectId: string, epic: number): Promise<string | null> =>
+  post(EXTEND_EPIC_PATH, { projectId, epic });
 
 /**
  * Starts sub-issue `n` of an epic run again (#203), and lifts the pause it put on the runs behind

@@ -9,6 +9,7 @@ import {
   type EpicEdge,
   type EpicGraph,
   type EpicHold,
+  type EpicLaunchSettings,
   type EpicPause,
   type EpicRunAnswer,
   type EpicRunBody,
@@ -36,6 +37,7 @@ import {
   epicBaseBrief,
   epicGraph,
   epicHold,
+  epicMembers,
   epicOf,
   isRunLive,
   issueKey,
@@ -497,6 +499,29 @@ function splitBlockers(waitingOn: readonly string[]): Pick<EpicHold, 'blockedBy'
   return elsewhere.length ? { blockedBy, elsewhere } : { blockedBy };
 }
 
+/** `--model x` and the like: the value after `flag` in a run's argv. */
+const argAfter = (args: readonly string[], flag: string): string | undefined => {
+  const i = args.indexOf(flag);
+  return i >= 0 ? args[i + 1] : undefined;
+};
+
+/**
+ * How an epic run was launched, read back from its runs for a close-out stored before #291 kept
+ * it: model and mode from a sub-issue's argv (the close-out's own when it has no sibling), its
+ * skill, and whether its prompt asked for a presentation. The brief isn't recoverable from a
+ * prompt, so sub-issues added to such a run get the default one.
+ */
+function settingsOf(closer: Run, mine: readonly Run[]): EpicLaunchSettings {
+  const sub = mine.find((r) => r.id !== closer.id && r.issueN !== null) ?? closer;
+  return {
+    skillId: sub === closer ? null : sub.skillId,
+    brief: '',
+    model: (argAfter(sub.args, '--model') ?? 'sonnet') as EpicLaunchSettings['model'],
+    mode: (argAfter(sub.args, '--permission-mode') ?? 'auto') as EpicLaunchSettings['mode'],
+    present: !(sub.args.at(-1) ?? '').includes(PRESENT_OFF),
+  };
+}
+
 const sameBlockers = (a: Pick<EpicHold, 'blockedBy' | 'elsewhere'>, b: typeof a): boolean =>
   a.blockedBy.join() === b.blockedBy.join() &&
   (a.elsewhere ?? []).join() === (b.elsewhere ?? []).join();
@@ -582,6 +607,12 @@ export interface Launcher {
    * Sub-issues that already have a live run are left to it (`alreadyRunning`).
    */
   launchEpic(body: EpicRunBody): Promise<EpicLaunched>;
+  /**
+   * Adds to a live epic run the open sub-issues linked since it launched (#291), each blocked or
+   * started as at launch, with the launch's settings; the close-out waits on them too. Refused
+   * once the close-out has been released, and when no open sub-issue is outside the run.
+   */
+  extendEpic(projectId: string, epic: number): Promise<EpicLaunched>;
   /**
    * Re-reads every blocked run against its epic's graph, the issues in `closed` counted closed
    * (a `pr.merged`'s, ahead of the issue's own update). A run with no open blocker left joins the
@@ -1071,6 +1102,69 @@ export function launcher(deps: LauncherDeps): Launcher {
     return runs.update(run.id, { status: 'queued', result: { queued: place, ...epicField(run) } });
   };
 
+  /**
+   * An epic's runs, at launch and when sub-issues join it later (#165, #291): one waiting on
+   * something is made `blocked` on it, the rest started or queued as any launch. A `closeOut`
+   * entry is the close-out, with the members it waits on and the launch's settings.
+   */
+  const epicSubs = async (
+    project: Project,
+    epic: number,
+    body: Pick<LaunchBody, 'model' | 'mode' | 'target'>,
+    each: {
+      p: Planned;
+      waitingOn: readonly string[];
+      skillId: string | null;
+      closeOut?: Pick<EpicHold, 'members' | 'launch'>;
+    }[],
+  ): Promise<LaunchOutcome[]> => {
+    // The blocked ones first, with no await between: a ready run that fails at once then
+    // finds what's behind it to pause.
+    const outcomes = each.map(({ p, waitingOn, skillId, closeOut }): LaunchOutcome | null => {
+      if (waitingOn.length === 0) return null;
+      const blocked = splitBlockers(waitingOn);
+      const hold: EpicHold = {
+        epic,
+        ...blocked,
+        ...(closeOut ? { closeOut: true, ...closeOut } : {}),
+        name: p.name,
+        cwd: null,
+        worktree: p.worktree,
+      };
+      const run = runs.create({
+        kind: 'agent',
+        status: 'blocked',
+        args: bgArgs(p, body),
+        target: body.target,
+        projectId: project.id,
+        issueN: p.issues[0]!,
+        skillId,
+        result: hold,
+      });
+      return { run, name: p.name, ok: true, error: null, blocked };
+    });
+    const one = async (i: number): Promise<void> => {
+      const { p, skillId } = each[i]!;
+      // Decided and recorded with no await between, as in `launch`.
+      const go = room(body.target);
+      const run = runs.create({
+        kind: 'agent',
+        args: bgArgs(p, body),
+        target: body.target,
+        projectId: project.id,
+        issueN: p.issues[0]!,
+        skillId,
+        result: { epic },
+      });
+      outcomes[i] = go ? await launchBg(run.args, project, p, run, null) : enqueue(run, p);
+    };
+    // As `launch`: the first alone, since it may start claude's background service.
+    const ready = outcomes.flatMap((o, i) => (o ? [] : [i]));
+    if (ready.length) await one(ready[0]!);
+    await Promise.all(ready.slice(1).map(one));
+    return outcomes as LaunchOutcome[];
+  };
+
   const self: Launcher = {
     targets: () => targetsFor(deps.laptop()),
 
@@ -1248,69 +1342,106 @@ export function launcher(deps: LauncherDeps): Launcher {
         ),
         worktree: worktreeName([body.epic], closer, randomBytes(2).toString('hex')),
       };
-      const each = [
+      const members = open.map((n) => n.n);
+      const launch: EpicLaunchSettings = {
+        skillId: body.skillId,
+        brief: body.brief,
+        model: body.model,
+        mode: body.mode,
+        present: body.present,
+      };
+      const outcomes = await epicSubs(project, body.epic, body, [
         ...planned.map((p, i) => ({
           p,
           waitingOn: todo[i]!.waitingOn,
           skillId: skill?.id ?? null,
-          closeOut: false,
         })),
         {
           p: closeOut,
           waitingOn: open.map((n) => `#${n.n}`),
           skillId: closer?.id ?? null,
-          closeOut: true,
+          closeOut: { members, launch },
         },
-      ];
-
-      // The blocked ones first, with no await between: a ready run that fails at once then
-      // finds what's behind it to pause.
-      const outcomes = each.map(({ p, waitingOn, skillId, closeOut }): LaunchOutcome | null => {
-        if (waitingOn.length === 0) return null;
-        const blocked = splitBlockers(waitingOn);
-        const hold: EpicHold = {
-          epic: body.epic,
-          ...blocked,
-          ...(closeOut ? { closeOut } : {}),
-          name: p.name,
-          cwd: null,
-          worktree: p.worktree,
-        };
-        const run = runs.create({
-          kind: 'agent',
-          status: 'blocked',
-          args: bgArgs(p, body),
-          target: body.target,
-          projectId: project.id,
-          issueN: p.issues[0]!,
-          skillId,
-          result: hold,
-        });
-        return { run, name: p.name, ok: true, error: null, blocked };
-      });
-      const one = async (i: number): Promise<void> => {
-        const { p, skillId } = each[i]!;
-        // Decided and recorded with no await between, as in `launch`.
-        const go = room(body.target);
-        const run = runs.create({
-          kind: 'agent',
-          args: bgArgs(p, body),
-          target: body.target,
-          projectId: project.id,
-          issueN: p.issues[0]!,
-          skillId,
-          result: { epic: body.epic },
-        });
-        outcomes[i] = go ? await launchBg(run.args, project, p, run, null) : enqueue(run, p);
-      };
-      // As `launch`: the first alone, since it may start claude's background service.
-      const ready = outcomes.flatMap((o, i) => (o ? [] : [i]));
-      if (ready.length) await one(ready[0]!);
-      await Promise.all(ready.slice(1).map(one));
+      ]);
       return {
         ok: true,
-        outcomes: outcomes as LaunchOutcome[],
+        outcomes,
         alreadyRunning: open.filter((n) => busy.has(n.n)).map((n) => n.n),
+      };
+    },
+
+    async extendEpic(projectId, epicN) {
+      const state = deps.snapshot();
+      const project = state.projects[projectId];
+      if (!project) return { ok: false, status: 404, error: `${projectId} isn't a project here` };
+      const epic = state.issues[issueKey(projectId, epicN)];
+      if (!epic?.subIssueLinks?.length)
+        return { ok: false, status: 409, error: `#${epicN} has no sub-issues Signal has read` };
+      const o = occupancy();
+      const mine = o.runs.filter((r) => r.projectId === projectId && epicOf(r) === epicN);
+      const closer = mine.find((r) => epicHold(r)?.closeOut);
+      const hold = closer && epicHold(closer);
+      if (!closer || !hold)
+        return {
+          ok: false,
+          status: 409,
+          error: mine.length
+            ? `#${epicN}'s close-out has started, so its run takes nothing new`
+            : `#${epicN} isn't running as an epic`,
+        };
+      const graph = epicGraph(epic, state.issues);
+      if (!graph.ok) return { ok: false, status: 409, error: graph.error };
+      const members = epicMembers(Object.values(state.runs), projectId, epicN);
+      const fresh = graph.nodes.filter((n) => n.state !== 'done' && !members.has(n.n));
+      if (fresh.length === 0)
+        return { ok: false, status: 409, error: `every open sub-issue of #${epicN} is in its run` };
+      // As at launch: one with a live run of its own is left to it, and still waited on.
+      const busy = new Set(
+        o.runs.filter((r) => r.kind === 'agent' && r.projectId === projectId).map((r) => r.issueN),
+      );
+      const todo = fresh.filter((n) => !busy.has(n.n));
+      const settings = hold.launch ?? settingsOf(closer, mine);
+      const body = { ...settings, projectId, target: closer.target ?? 'worktree' } as const;
+      const skill = settings.skillId ? (state.skills[settings.skillId] ?? null) : null;
+      const titles = new Map(
+        Object.values(state.issues)
+          .filter((i) => i.projectId === projectId)
+          .map((i) => [i.n, i.title]),
+      );
+      const planned = plan(
+        {
+          ...body,
+          issues: todo.map((n) => n.n),
+          perIssue: true,
+          base: epicBaseBrief(epicN, project.defaultBranch),
+        },
+        project,
+        titles,
+        skill,
+      );
+      // The close-out takes them on first, with no await before the new runs exist: a ready one
+      // that fails at once then finds the close-out to pause.
+      const next = [...members, ...fresh.map((n) => n.n)].sort((a, b) => a - b);
+      runs.update(closer.id, {
+        result: {
+          ...hold,
+          members: next,
+          blockedBy: [...new Set([...hold.blockedBy, ...fresh.map((n) => n.n)])].sort(
+            (a, b) => a - b,
+          ),
+          launch: settings,
+        },
+      });
+      const outcomes = await epicSubs(
+        project,
+        epicN,
+        body,
+        planned.map((p, i) => ({ p, waitingOn: todo[i]!.waitingOn, skillId: skill?.id ?? null })),
+      );
+      return {
+        ok: true,
+        outcomes,
+        alreadyRunning: fresh.filter((n) => busy.has(n.n)).map((n) => n.n),
       };
     },
 
@@ -1337,8 +1468,15 @@ export function launcher(deps: LauncherDeps): Launcher {
       // Every such merge behind a run is kept, beside its failures (#202). One already recorded
       // as merged is left as it is; a failure of the same sub-issue gives way to its merge, since
       // the merge is the later word on it.
+      // The sub-issues each epic run covers (#291): the close-out waits on these alone.
+      const membersOf = (projectId: string, epic: number) => epicMembers(allRuns, projectId, epic);
       const mergedPauses = (run: Run, hold: EpicHold, graph: EpicGraph): EpicPause[] => {
-        const open = new Set(graph.nodes.filter((n) => n.state !== 'done').map((n) => n.n));
+        const members = hold.closeOut ? membersOf(run.projectId!, hold.epic) : null;
+        const open = new Set(
+          graph.nodes
+            .filter((n) => n.state !== 'done' && (!members || members.has(n.n)))
+            .map((n) => n.n),
+        );
         const known = new Set(
           (hold.paused ?? []).filter((p) => p.status === 'merged').map((p) => p.by),
         );
@@ -1373,7 +1511,12 @@ export function launcher(deps: LauncherDeps): Launcher {
         if (!graph?.ok) continue;
         let waitingOn: string[];
         if (hold.closeOut) {
-          waitingOn = graph.nodes.filter((n) => n.state !== 'done').map((n) => `#${n.n}`);
+          // A sub-issue linked after the launch isn't in the run until Chris adds it (#291), so
+          // a run whose sessions file follow-ups as sub-issues still closes out by itself.
+          const members = membersOf(run.projectId, hold.epic);
+          waitingOn = graph.nodes
+            .filter((n) => n.state !== 'done' && members.has(n.n))
+            .map((n) => `#${n.n}`);
         } else {
           const node = graph.nodes.find((n) => n.n === run.issueN);
           if (!node) continue; // no longer one of the epic's: Chris cancels it, or links it back
@@ -1420,9 +1563,11 @@ export function launcher(deps: LauncherDeps): Launcher {
         if (!hold || run.projectId !== projectId) continue;
         const epic = state.issues[issueKey(projectId, hold.epic)];
         if (!epic?.subIssueLinks?.some((l) => l.n === n)) continue;
-        // The close-out waits on every sub-issue; the others on their own branch of the graph.
-        if (!hold.closeOut && !behind(epicGraph(epic, state.issues).edges, n).has(run.issueN!))
-          continue;
+        // The close-out waits on every sub-issue in the run (#291); the others on their own
+        // branch of the graph.
+        if (hold.closeOut) {
+          if (!epicMembers(Object.values(state.runs), projectId, hold.epic).has(n)) continue;
+        } else if (!behind(epicGraph(epic, state.issues).edges, n).has(run.issueN!)) continue;
         // Every failure behind it is kept (#202): a second one used to go unrecorded. The same
         // sub-issue failing again, after a relaunch, replaces its own entry.
         const others = (hold.paused ?? []).filter((p) => p.by !== n);

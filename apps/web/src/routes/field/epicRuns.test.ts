@@ -24,6 +24,7 @@ import {
   offBaseHint,
   offBaseText,
   progressText,
+  addSubsText,
   stallHint,
   stallText,
   stalls,
@@ -489,6 +490,46 @@ describe("the epic's progress in Issue focus (#167)", () => {
     delete s.runs.a;
     const p = epicProgress(s, P, EPIC)!;
     expect(p.items[0]).toMatchObject({ n: A, step: 'outside' });
+  });
+
+  it('lists a sub-issue linked after the launch as not in this run, with a count (#291)', () => {
+    const s = chain();
+    const LATE = 609;
+    s.runs.z = run('z', EPIC, 'blocked', hold([A, B, C], { closeOut: true, members: [A, B, C] }));
+    s.issues[`${P}#${LATE}`] = issue(LATE);
+    s.issues[`${P}#${EPIC}`]!.subIssueLinks!.push({
+      n: LATE,
+      title: `sub-issue ${LATE}`,
+      state: 'open',
+      blockedBy: null,
+      dependsOn: [],
+    } as NonNullable<Issue['subIssueLinks']>[number]);
+    const p = epicProgress(s, P, EPIC)!;
+    expect(p.items.map((i) => [i.n, i.step])).toEqual([
+      [A, 'running'],
+      [B, 'blocked'],
+      [C, 'blocked'],
+      [LATE, 'outside'],
+      [EPIC, 'blocked'],
+    ]);
+    expect(p.outside).toEqual([LATE]);
+    expect(p.canAdd).toBe(true);
+    expect(progressText(p)).toBe('1 running · 3 blocked · 1 not in this run');
+    expect(addSubsText(1)).toBe('Add 1 new sub-issue to this run');
+    expect(addSubsText(80)).toBe('Add 80 new sub-issues to this run');
+    // Once the close-out is released it takes nothing new.
+    s.runs.z = { ...s.runs.z!, status: 'queued', result: { epic: EPIC, queued: { at: 1 } } };
+    expect(epicProgress(s, P, EPIC)!.canAdd).toBe(false);
+  });
+
+  it("shows a member left to its own session by that session's run (#291)", () => {
+    const s = chain();
+    s.runs.z = run('z', EPIC, 'blocked', hold([A, B, C], { closeOut: true, members: [A, B, C] }));
+    // A had a session of its own at launch: no run of the epic, but the close-out waits on it.
+    s.runs.a = run('a', A, 'running', null);
+    const p = epicProgress(s, P, EPIC)!;
+    expect(p.items[0]).toMatchObject({ n: A, step: 'running' });
+    expect(p.outside).toEqual([]);
   });
 
   it('falls back to the runs when the sub-issues have not been read', () => {
