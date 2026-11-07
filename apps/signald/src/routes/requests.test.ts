@@ -121,8 +121,8 @@ describe('POST /api/requests/file', () => {
     expect(result.links).toEqual({ subIssues: 3, blockedBy: 2 });
 
     // And the text lines, with real numbers, settled once every number was known.
-    expect(c!.body).toContain('### Depends on\n#3. Part of #1.');
-    expect(a!.body).toContain('Nothing. Part of #1. Blocks #3.');
+    expect(c!.body).toContain('### Depends on\n#3.\n\n### Related\nPart of #1.');
+    expect(a!.body).toContain('### Depends on\nNothing.\n\n### Related\nPart of #1. Blocks #3.');
     expect(epic!.body).toContain('| A | #2 Store a pin per project |');
     expect(c!.body).toMatch(/<!-- signal-request [0-9a-f]{16} c -->\n$/);
 
@@ -251,7 +251,7 @@ describe('POST /api/requests/file', () => {
       'Pinned projects first in the phone list',
     ]);
     expect(github.issues.size).toBe(4);
-    expect(github.issues.get(4)!.body).toContain('### Depends on\n#3. Part of #1.');
+    expect(github.issues.get(4)!.body).toContain('### Depends on\n#3.\n\n### Related\nPart of #1.');
     expect(github.issues.get(1)!.subIssues).toHaveLength(3);
   });
 
@@ -271,7 +271,7 @@ describe('POST /api/requests/file', () => {
       ['b', 3],
       ['c', 4],
     ]);
-    expect(github.issues.get(4)!.body).toContain('#3. Part of #1.');
+    expect(github.issues.get(4)!.body).toContain('### Depends on\n#3.\n\n### Related\nPart of #1.');
   });
 
   it('refuses a proposal that is filed already', async () => {
@@ -304,7 +304,7 @@ describe('POST /api/requests/file', () => {
     expect(result.warnings).toHaveLength(2);
     expect(result.warnings[0]).toMatch(/^sub-issues: .* "Part of" lines/);
     expect(result.warnings[1]).toMatch(/^blocked-by: .* "Depends on" lines/);
-    expect(github.issues.get(4)!.body).toContain('#3. Part of #1.');
+    expect(github.issues.get(4)!.body).toContain('### Depends on\n#3.\n\n### Related\nPart of #1.');
   });
 
   it('puts the images in one commit on signal/request-assets and embeds them by its SHA', async () => {
