@@ -403,6 +403,19 @@
     min-height: 0;
     overflow-y: auto;
   }
+  /* PR focus scrolls inside, as on a desktop (#296): its title holds still and .prfocus-scroll
+     takes the rest of the screen. If the pane scrolled instead, .prfocus-scroll would grow to
+     its content and never scroll, and its overscroll-behavior: contain would keep every swipe
+     from reaching the pane; nor would the diff's rows be drawn by distance from the view, its
+     file heads stick, or a tap on a file in the list move there. */
+  .pshell-focus > .pane.prfocus {
+    overflow: hidden;
+  }
+  .pane.prfocus .pane-body,
+  .pane.prfocus .pane-content {
+    flex: 1;
+    min-height: 0;
+  }
   .pshell-focus .ifocus-close {
     display: none;
   }
