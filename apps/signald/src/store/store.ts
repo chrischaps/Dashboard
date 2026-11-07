@@ -3,6 +3,7 @@ import { hostname } from 'node:os';
 import { dirname } from 'node:path';
 import Database from 'better-sqlite3';
 import {
+  LIVE_RUN_STATUSES,
   RUN_WINDOW,
   STREAM_WINDOW,
   issueKey,
@@ -209,10 +210,16 @@ export class Store {
         pullKey(p.projectId, p.n),
       ),
       skills: keyBy(this.all('SELECT * FROM skill').map(toSkill), (s) => s.id),
+      // Every live run, however old, and the newest RUN_WINDOW that have ended (#290).
       runs: keyBy(
-        this.stmt('SELECT * FROM run ORDER BY started_at DESC, id DESC LIMIT ?')
-          .all(RUN_WINDOW)
-          .map((row) => toRun(row as Row)),
+        [
+          ...this.liveRuns(),
+          ...this.stmt(
+            `SELECT * FROM run WHERE status NOT IN ${LIVE_IN} ORDER BY started_at DESC, id DESC LIMIT ?`,
+          )
+            .all(RUN_WINDOW)
+            .map((row) => toRun(row as Row)),
+        ],
         (r) => r.id,
       ),
       usage: {
@@ -264,13 +271,11 @@ export class Store {
 
   /**
    * Every run still `blocked`, `queued`, `running` or `paused`, however old (#132, #165, #153):
-   * `snapshot()` keeps only the latest RUN_WINDOW, and a launch queue, an epic waiting on a
-   * merge or a paused session must never lose its oldest entry to that window.
+   * a launch queue, an epic waiting on a merge or a paused session must never lose its oldest
+   * entry to RUN_WINDOW. `snapshot()` carries these too, beside the newest ended runs (#290).
    */
   liveRuns(): Run[] {
-    return this.all(
-      `SELECT * FROM run WHERE status IN ('blocked', 'queued', 'running', 'paused')`,
-    ).map(toRun);
+    return this.all(`SELECT * FROM run WHERE status IN ${LIVE_IN}`).map(toRun);
   }
 
   /** The sessions as the sessions collector last listed them, without the rest of the picture. */
@@ -649,6 +654,9 @@ const json = (value: unknown) => JSON.stringify(value);
 const str = (v: unknown) => v as string;
 const strOrNull = (v: unknown) => (v ?? null) as string | null;
 const numOrNull = (v: unknown) => (v ?? null) as number | null;
+
+/** `('blocked', 'queued', 'running', 'paused')`, for SQL: constants, never input. */
+const LIVE_IN = `(${LIVE_RUN_STATUSES.map((s) => `'${s}'`).join(', ')})`;
 
 function groupBy<T>(items: T[], key: (item: T) => string): Record<string, T[]> {
   const groups: Record<string, T[]> = {};

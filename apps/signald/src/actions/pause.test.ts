@@ -235,7 +235,7 @@ describe('pausing a session (#153)', () => {
     store.publish(listed(a.sessionId!, 'idle', wt('x'), 557));
     await l.pause(a.sessionId!);
     store.publish({ kind: 'session.ended', sessionId: a.sessionId! });
-    finishEndedRuns(store.snapshot(), a.sessionId!, runsOf(store));
+    finishEndedRuns(store.liveRuns(), a.sessionId!, runsOf(store));
     expect(store.run(a.id)!.status).toBe('paused');
     expect(store.run(a.id)!.endedAt).toBeNull();
     store.close();
@@ -340,7 +340,7 @@ describe('resuming a paused session (#153)', () => {
     expect(l.drain().runs).toEqual([]); // the budget is full
 
     store.publish({ kind: 'session.ended', sessionId: b.sessionId! });
-    finishEndedRuns(store.snapshot(), b.sessionId!, runsOf(store));
+    finishEndedRuns(store.liveRuns(), b.sessionId!, runsOf(store));
     const drained = l.drain();
     expect(drained.runs.map((r) => r.id)).toEqual([a.id]);
     const [outcome] = await drained.started;
@@ -409,10 +409,10 @@ describe('resuming a paused session (#153)', () => {
   it('the stop catching up with the collector doesn’t end a just-resumed run', async () => {
     const { store, l, a } = await pausedOne();
     await l.resume(a.id, 'now');
-    finishEndedRuns(store.snapshot(), a.sessionId!, runsOf(store));
+    finishEndedRuns(store.liveRuns(), a.sessionId!, runsOf(store));
     expect(store.run(a.id)!.status).toBe('running');
     // Past the grace, a session that never came back ends it.
-    finishEndedRuns(store.snapshot(), a.sessionId!, runsOf(store), Date.now() + RESUME_GRACE_MS);
+    finishEndedRuns(store.liveRuns(), a.sessionId!, runsOf(store), Date.now() + RESUME_GRACE_MS);
     expect(store.run(a.id)!.status).toBe('done');
     store.close();
   });

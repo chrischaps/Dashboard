@@ -1826,7 +1826,7 @@ describe('the agent budget and the launch queue (#132)', () => {
         });
         // The close-out ends; its session leaves `claude agents`, and its run is done.
         const closeSession = store.run(ids.close)!.sessionId!;
-        finishEndedRuns(store.snapshot(), closeSession, runsOf(store));
+        finishEndedRuns(store.liveRuns(), closeSession, runsOf(store));
         // Each sub-issue's session as `sub` has it: idle where it doesn't say.
         for (const n of [A, B, C])
           store.publish(session(store.run(ids[n])!.sessionId!, sub[n] ?? 'idle'));
