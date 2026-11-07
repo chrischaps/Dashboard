@@ -247,6 +247,12 @@ describe('after Start (#166)', () => {
       closeOut: false,
       paused: [],
       merged: [],
+      stalled: null,
+    });
+    // #288: one in a cycle, or behind one, carries the cycle.
+    expect(at(run({ result: { ...hold, blockedBy: [B], stalled: [B, C] } }))).toMatchObject({
+      stage: 'blocked',
+      stalled: [B, C],
     });
     expect(
       at(run({ issueN: EPIC, result: { ...hold, blockedBy: [A, B, C], closeOut: true } })),

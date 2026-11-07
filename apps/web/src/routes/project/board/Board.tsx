@@ -181,11 +181,17 @@ export function Board({ projectId }: { projectId: string }) {
             title={b.title}
             note={
               <>
-                {b.paused ? '⏸' : '⧖'} {waitingText(b)}
+                {b.paused ? '⏸' : b.stalled ? '⟲' : '⧖'} {waitingText(b)}
                 {b.hold.closeOut ? ' · ◈ close-out' : ` · epic #${b.hold.epic}`}
               </>
             }
-            hint={b.paused ? pausedHint(b.paused) : 'Takes no slot until a merge releases it'}
+            hint={
+              b.paused
+                ? pausedHint(b.paused)
+                : b.stalled
+                  ? 'A dependency cycle: none of it can start until a Depends on line or a blocked-by relation on GitHub breaks it'
+                  : 'Takes no slot until a merge releases it'
+            }
           />
         ))}
       </Lane>

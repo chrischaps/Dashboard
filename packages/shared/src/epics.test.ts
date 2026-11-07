@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  cycleHolding,
+  cycleText,
   dependsOnIssues,
   epicGraph,
   epicStage,
@@ -164,6 +166,36 @@ describe('epicGraph (#164)', () => {
     expect(g.nodes.map((n) => n.n)).toEqual([11, 12, 13, 14, 15]);
     // An issue that names itself isn't a cycle: it's ignored.
     expect(epicGraph(epic(link(11, { dependsOn: [11] })), {}).ok).toBe(true);
+  });
+
+  it('finds the cycle that holds a sub-issue: one it is in or behind, among open ones (#288)', () => {
+    // 11 → 12 → 13 → 14 → 12, and 15 behind the cycle; 16 waits only on 11.
+    const links = [
+      link(11),
+      link(12, { blockedBy: by(11, 14) }),
+      link(13, { blockedBy: by(12) }),
+      link(14, { blockedBy: by(13) }),
+      link(15, { blockedBy: by(14) }),
+      link(16, { blockedBy: by(11) }),
+    ];
+    const g = epicGraph(epic(...links), {});
+    expect(cycleHolding(g, 13)).toEqual([12, 13, 14]); // in it
+    expect(cycleHolding(g, 15)).toEqual([12, 13, 14]); // behind it
+    expect(cycleHolding(g, 11)).toBeNull(); // before it
+    expect(cycleHolding(g, 16)).toBeNull(); // beside it
+    expect(cycleHolding(g)).toEqual([12, 13, 14]); // the close-out: any
+    // A closed sub-issue waits on nothing, so the cycle through it is broken.
+    const broken = epicGraph(epic(...links), snapshot({ 13: 'closed' }));
+    expect(broken.ok).toBe(false);
+    expect(cycleHolding(broken, 15)).toBeNull();
+    expect(cycleHolding(broken)).toBeNull();
+    // An ok graph holds nothing.
+    expect(cycleHolding(epicGraph(epic(link(11), link(12, { blockedBy: by(11) })), {}))).toBeNull();
+  });
+
+  it('names a cycle as the issues that depend on each other (#288)', () => {
+    expect(cycleText([313, 317])).toBe('#313 ↔ #317 depend on each other');
+    expect(cycleText([12, 13, 14])).toBe('#12 → #13 → #14 → #12 depend on each other');
   });
 
   it('finds a relation the repo would not give from the Depends on line', () => {

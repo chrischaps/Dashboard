@@ -230,6 +230,55 @@
 .ifocus-epicrun [data-step='stopped'] {
   --step: var(--alarm);
 }
+/*
+ * A cycle (#288) is no one's failure: nothing broke, the graph just closes on itself. Its rows
+ * are outlined in the attention ink, as waiting is, and the line above them names the loop.
+ */
+.ifocus-epicrun [data-step='stalled'] {
+  --step: var(--attention-ink);
+}
+.ifocus-epicrun-bar [data-step='stalled'] {
+  background: repeating-linear-gradient(90deg, var(--step) 0 4px, transparent 4px 7px);
+}
+.ifocus-stall {
+  display: grid;
+  grid-template-columns: 1.2em 1fr;
+  gap: 8px;
+  margin: 0 0 8px;
+  padding: 6px 0;
+  border-top: 1px solid var(--edge-faint);
+  border-bottom: 1px solid var(--edge-faint);
+  color: var(--text-soft);
+}
+.ifocus-stall-glyph,
+.ifocus-stall strong {
+  color: var(--attention-ink);
+  font-weight: 400;
+}
+.ifocus-stall-glyph {
+  display: inline-block;
+  animation: ifocus-stall-turn 6s linear infinite;
+}
+@keyframes ifocus-stall-turn {
+  to {
+    transform: rotate(-360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ifocus-stall-glyph {
+    animation: none;
+  }
+}
+.ifocus-stall-n {
+  color: var(--ice);
+  font-variant-numeric: tabular-nums;
+}
+.ifocus-stall-hint {
+  display: block;
+  margin-top: 2px;
+  font-size: var(--fs-small);
+  color: var(--muted);
+}
 .ifocus-epicrun-list [data-step='done'] .ifocus-epicrun-title {
   color: var(--muted);
 }

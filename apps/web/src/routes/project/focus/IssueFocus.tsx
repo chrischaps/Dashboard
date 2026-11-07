@@ -19,11 +19,12 @@ import {
   epicProgress,
   liveEpicRun,
   progressText,
+  type EpicItem,
   type EpicStep,
 } from '../../field/epicRuns';
 import { age, webUrl } from '../../field/model';
 import { NEEDS_DECISION } from '../../field/needs';
-import { PR_PARAM } from '../route';
+import { ISSUE_PARAM, PR_PARAM } from '../route';
 import { ISSUE_ACTIONS } from './actions';
 import { IssueSessions } from './IssueSessions';
 import { Markdown } from './Markdown';
@@ -278,6 +279,7 @@ const STEP_GLYPH: Record<EpicStep, string> = {
   queued: '⧗',
   blocked: '⧖',
   paused: '⏸',
+  stalled: '⟲',
   failed: '✗',
   stopped: '■',
   outside: '○',
@@ -290,6 +292,7 @@ const STEP_WORD: Record<EpicStep, string> = {
   queued: 'queued for a slot',
   blocked: 'blocked',
   paused: 'paused',
+  stalled: 'stalled',
   failed: 'failed',
   stopped: 'stopped',
   outside: 'not in this run',
@@ -326,6 +329,7 @@ export function EpicRun({ projectId, epic }: { projectId: string; epic: number }
           <span key={s} data-step={s} style={{ flexGrow: progress.counts[s] }} />
         ))}
       </div>
+      {progress.stalled && <CycleStall cycle={progress.stalled} />}
       <ol className="ifocus-epicrun-list">
         {progress.items.map((i) => (
           <li key={`${i.n}${i.closeOut ? 'c' : ''}`} data-step={i.step}>
@@ -334,12 +338,68 @@ export function EpicRun({ projectId, epic }: { projectId: string; epic: number }
             </span>
             <span className="ifocus-epicrun-n">{i.closeOut ? '◈' : `#${i.n}`}</span>
             <span className="ifocus-epicrun-title">{i.title}</span>
-            <span className="ifocus-epicrun-step">{i.note ?? STEP_WORD[i.step]}</span>
+            <span className="ifocus-epicrun-step">{stepNote(i, progress.stalled)}</span>
           </li>
         ))}
       </ol>
       {live && <CancelEpicRun projectId={projectId} epic={epic} live={live} />}
     </section>
+  );
+}
+
+/**
+ * A row's note. A stalled one says where it stands against the cycle the stall line names, rather
+ * than naming the cycle again on every row; one held by another cycle names its own.
+ */
+function stepNote(i: EpicItem, cycle: readonly number[] | null): string {
+  if (!i.stalled) return i.note ?? STEP_WORD[i.step];
+  if (i.stalled.join() !== cycle?.join()) return i.note ?? STEP_WORD[i.step];
+  if (i.closeOut) return 'stalled · held by the cycle';
+  return i.stalled.includes(i.n) ? 'stalled · in the cycle' : 'stalled · behind the cycle';
+}
+
+/**
+ * What stalls the run (#288): sub-issues that depend on each other, so none of them can start
+ * and nor can anything behind them. Named and linked, each to its Issue focus, since the fix is
+ * on them: a Depends on line or a blocked-by relation that shouldn't be there.
+ */
+function CycleStall({ cycle }: { cycle: readonly number[] }) {
+  const { pathname } = useLocation();
+  const link = (n: number) => (
+    <Link
+      key={n}
+      className="ifocus-stall-n"
+      to={{ pathname, search: `?${ISSUE_PARAM}=${n}` }}
+      title={`Open #${n} in Issue focus`}
+    >
+      #{n}
+    </Link>
+  );
+  const round = cycle.length === 2 ? [cycle[0]!, cycle[1]!] : [...cycle, cycle[0]!];
+  const joint = cycle.length === 2 ? ' ↔ ' : ' → ';
+  return (
+    <p className="ifocus-stall" role="status">
+      <span className="ifocus-stall-glyph" aria-hidden="true">
+        ⟲
+      </span>
+      <span>
+        <strong>stalled:</strong>{' '}
+        {round.map((n, k) => (
+          <Fragment key={k}>
+            {k > 0 && joint}
+            {link(n)}
+          </Fragment>
+        ))}{' '}
+        depend on each other
+        <span className="ifocus-stall-hint">
+          {cycle.length === 2
+            ? 'Neither can start until one stops waiting on the other'
+            : 'None of them can start until one stops waiting on the one before it'}
+          , so nothing behind them can either. Fix a Depends on line or a blocked-by relation on
+          GitHub, and the run carries on by itself.
+        </span>
+      </span>
+    </p>
   );
 }
 

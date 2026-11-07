@@ -188,11 +188,48 @@ function topoOrder(nodes: number[], edges: [number, number][]): number[] {
 }
 
 /**
+ * The cycle that holds sub-issue `n` (#288): one it's in, or one somewhere behind it, among the
+ * sub-issues still open, lowest first as `cycle` reads. Without `n`, any open cycle: what holds
+ * the close-out. Null when nothing open goes round, which is always so for an `ok` graph.
+ *
+ * Only open sub-issues count. A closed one waits on nothing, so a cycle through it has already
+ * been broken, and what's behind it is free to start. The graph still says `ok: false` for it,
+ * since its edges stand, but it holds nothing.
+ */
+export function cycleHolding(
+  graph: Pick<EpicGraph, 'nodes' | 'edges'>,
+  n?: number,
+): number[] | null {
+  const open = new Set(graph.nodes.filter((x) => x.state !== 'done').map((x) => x.n));
+  const inner = graph.edges
+    .filter((e) => !e.external)
+    .map((e): [number, number] => [Number(e.from.slice(1)), e.to])
+    .filter(([from, to]) => open.has(from) && open.has(to));
+  const all = [...open].sort((a, b) => a - b);
+  const placed = new Set(topoOrder(all, inner));
+  const stuck = all.filter((x) => !placed.has(x));
+  if (n === undefined) return stuck.length ? findCycle(stuck, inner) : null;
+  // Kahn leaves behind every node in a cycle and every node behind one, and nothing else.
+  return stuck.includes(n) ? findCycle(stuck, inner, n) : null;
+}
+
+/**
+ * "#313 ↔ #317 depend on each other", or "#3 → #5 → #7 → #3 depend on each other" for a longer
+ * one: what a cycle that holds an epic run is called, wherever it's named (#288).
+ */
+export function cycleText(cycle: readonly number[]): string {
+  const refs = cycle.map((n) => `#${n}`);
+  const round = refs.length === 2 ? refs.join(' ↔ ') : [...refs, refs[0]].join(' → ');
+  return `${round} depend on each other`;
+}
+
+/**
  * One cycle among the nodes Kahn's order couldn't place, starting at its lowest: [3, 5] reads
  * #3 → #5 → #3. Each of those still has a blocker among them, so walking from blocked to
  * blocker never runs out, and the first node it meets twice closes a cycle. Never loops forever.
+ * Walking from `start`, the cycle found is the one behind `start` (or through it).
  */
-function findCycle(stuck: number[], edges: [number, number][]): number[] {
+function findCycle(stuck: number[], edges: [number, number][], start = stuck[0]!): number[] {
   const left = new Set(stuck);
   const blockerOf = (n: number) =>
     edges
@@ -200,7 +237,7 @@ function findCycle(stuck: number[], edges: [number, number][]): number[] {
       .map(([from]) => from)
       .sort((a, b) => a - b)[0]!;
   const path: number[] = [];
-  let at = stuck[0]!;
+  let at = start;
   while (!path.includes(at)) {
     path.push(at);
     at = blockerOf(at);

@@ -32,6 +32,7 @@ import {
   RESUME_PROMPT,
   closeOutBrief,
   closeOutSkill,
+  cycleHolding,
   doneOnClose,
   epicBaseBrief,
   epicGraph,
@@ -1364,9 +1365,12 @@ export function launcher(deps: LauncherDeps): Launcher {
           const epic = state.issues[key];
           graphs.set(key, epic?.subIssueLinks?.length ? epicGraph(epic, issues) : null);
         }
-        // Not read yet, or a cycle: it waits. Nothing is released on a graph Signal can't trust.
+        // Not read yet: it waits. A cycle (#288) holds only the sub-issues in it and behind it:
+        // their own blockers never all close, so they wait, named as stalled, while a run whose
+        // blockers have closed is released as it would be with no cycle. The close-out waits on
+        // every open sub-issue, a cycle's among them, so it stays held while one goes round.
         const graph = graphs.get(key);
-        if (!graph?.ok) continue;
+        if (!graph) continue;
         let waitingOn: string[];
         if (hold.closeOut) {
           waitingOn = graph.nodes.filter((n) => n.state !== 'done').map((n) => `#${n.n}`);
@@ -1389,9 +1393,15 @@ export function launcher(deps: LauncherDeps): Launcher {
           continue;
         }
         const now = splitBlockers(waitingOn);
+        const stalled = graph.ok
+          ? null
+          : cycleHolding(graph, hold.closeOut ? undefined : run.issueN!);
         const merged = mergedPauses(run, hold, graph);
-        if (sameBlockers(now, hold) && merged.length === 0) continue;
+        const sameStall = (stalled ?? []).join() === (hold.stalled ?? []).join();
+        if (sameBlockers(now, hold) && sameStall && merged.length === 0) continue;
         const next: EpicHold = { ...hold, ...now };
+        if (stalled) next.stalled = stalled;
+        else delete next.stalled;
         if (merged.length) {
           const mergedBy = new Set(merged.map((p) => p.by));
           next.paused = [...(hold.paused ?? []).filter((p) => !mergedBy.has(p.by)), ...merged];
