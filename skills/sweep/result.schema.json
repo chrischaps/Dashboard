@@ -235,7 +235,22 @@
                   },
                   "claim": {
                     "type": ["string", "null"],
-                    "description": "SHA of claim/issue-N on origin, if live."
+                    "description": "SHA of claim/issue-N on origin, if there is one."
+                  },
+                  "claimLive": {
+                    "type": "boolean",
+                    "description": "Whether the claim guards anything: true unless its issue is closed, when only `scripts/issue.sh reap` is left to clear it (#300)."
+                  },
+                  "mergedPr": {
+                    "type": ["object", "null"],
+                    "description": "The merged pull request whose head is this HEAD, as GitHub says; what proves a squash-merged branch merged (#300). Read only for a closed issue with unmerged commits.",
+                    "required": ["number", "headRefOid"],
+                    "properties": {
+                      "number": { "type": "integer" },
+                      "headRefOid": { "type": "string" },
+                      "baseRefName": { "type": ["string", "null"] },
+                      "mergedAt": { "type": ["string", "null"] }
+                    }
                   },
                   "liveSessions": { "type": "array", "items": { "type": "object" } }
                 }
@@ -248,11 +263,10 @@
             "properties": { "kind": { "const": "worktree" }, "verdict": { "const": "safe" } }
           },
           "then": {
-            "description": "The invariant: a safe worktree has no uncommitted or unmerged work, no claim and nothing in it, and is locked only by a session that is gone.",
+            "description": "The invariant: a safe worktree has no uncommitted or unmerged work (a commit git can't find in defaultRef counts as merged only as the head of a merged pull request, #300), no live claim and nothing in it, and is locked only by a session that is gone.",
             "properties": {
               "evidence": {
                 "properties": {
-                  "claim": { "const": null },
                   "claimsKnown": { "const": true },
                   "usedBy": { "maxItems": 0 },
                   "liveSessions": { "maxItems": 0 }
@@ -272,11 +286,27 @@
                   },
                   {
                     "anyOf": [
+                      { "properties": { "claim": { "const": null } } },
+                      {
+                        "required": ["claimLive"],
+                        "properties": { "claimLive": { "const": false } }
+                      }
+                    ]
+                  },
+                  {
+                    "anyOf": [
                       { "properties": { "exists": { "const": false } } },
                       {
                         "properties": {
                           "dirtyCount": { "const": 0 },
                           "unmergedCount": { "const": 0 }
+                        }
+                      },
+                      {
+                        "required": ["mergedPr"],
+                        "properties": {
+                          "dirtyCount": { "const": 0 },
+                          "mergedPr": { "type": "object", "required": ["number", "headRefOid"] }
                         }
                       }
                     ]
@@ -324,20 +354,47 @@
             "properties": { "kind": { "const": "worktree-target" }, "verdict": { "const": "safe" } }
           },
           "then": {
-            "description": "The invariant: a safe target/ is git-ignored, holds nothing tracked, isn't a link, and nothing is using it; and it hasn't been written for a day, or its worktree is itself safe to remove (#277).",
+            "description": "The invariant: a safe target/ is git-ignored, holds nothing tracked, isn't a link, and nothing is using it, with no live claim and no lock but a gone session's; and it hasn't been written for a day, or its worktree is itself safe to remove (#277), or its issue is closed (#300).",
             "properties": {
               "evidence": {
-                "anyOf": [
-                  { "properties": { "hoursSinceWrite": { "type": "number", "minimum": 24 } } },
-                  { "properties": { "worktreeVerdict": { "const": "safe" } } }
+                "allOf": [
+                  {
+                    "anyOf": [
+                      { "properties": { "hoursSinceWrite": { "type": "number", "minimum": 24 } } },
+                      { "properties": { "worktreeVerdict": { "const": "safe" } } },
+                      {
+                        "required": ["issueClosed"],
+                        "properties": { "issueClosed": { "const": true } }
+                      }
+                    ]
+                  },
+                  {
+                    "anyOf": [
+                      { "properties": { "claim": { "const": null } } },
+                      {
+                        "required": ["claimLive"],
+                        "properties": { "claimLive": { "const": false } }
+                      }
+                    ]
+                  },
+                  {
+                    "anyOf": [
+                      { "properties": { "locked": { "const": false } } },
+                      {
+                        "required": ["lockPid", "lockPidAlive"],
+                        "properties": {
+                          "lockPid": { "type": "integer" },
+                          "lockPidAlive": { "const": false }
+                        }
+                      }
+                    ]
+                  }
                 ],
                 "properties": {
                   "isLink": { "const": false },
                   "ignored": { "const": true },
                   "trackedCount": { "const": 0 },
-                  "claim": { "const": null },
                   "claimsKnown": { "const": true },
-                  "locked": { "const": false },
                   "usedBy": { "maxItems": 0 },
                   "liveSessions": { "maxItems": 0 }
                 }
@@ -378,7 +435,51 @@
           "if": { "properties": { "kind": { "const": "cargo-cache" } } },
           "then": {
             "properties": {
-              "evidence": { "required": ["lastWriteAt", "hoursSinceWrite", "usedBy"] }
+              "evidence": {
+                "required": ["lastWriteAt", "hoursSinceWrite", "usedBy"],
+                "properties": {
+                  "builtFor": {
+                    "type": "array",
+                    "description": "What the cache's dep-info files say it was built from (#300): a worktree, a main checkout ('repo'), a folder still there ('elsewhere') or one that is gone. holds is why that place may still build into it, or null.",
+                    "items": {
+                      "type": "object",
+                      "required": ["kind", "holds"],
+                      "properties": {
+                        "kind": { "enum": ["worktree", "repo", "elsewhere", "gone"] },
+                        "path": { "type": ["string", "null"] },
+                        "issueNumber": { "type": ["integer", "null"] },
+                        "sample": { "type": ["string", "null"] },
+                        "holds": { "type": ["string", "null"] }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "kind": { "const": "cargo-cache" }, "verdict": { "const": "safe" } }
+          },
+          "then": {
+            "description": "The invariant: nothing names a safe cache, and it hasn't been written for a day, or every place it was built from is finished with it (#300).",
+            "properties": {
+              "evidence": {
+                "properties": { "usedBy": { "maxItems": 0 } },
+                "anyOf": [
+                  { "properties": { "hoursSinceWrite": { "type": "number", "minimum": 24 } } },
+                  {
+                    "required": ["builtFor"],
+                    "properties": {
+                      "builtFor": {
+                        "minItems": 1,
+                        "items": { "properties": { "holds": { "const": null } } }
+                      }
+                    }
+                  }
+                ]
+              }
             }
           }
         },

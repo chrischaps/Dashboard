@@ -158,7 +158,21 @@ describe('checkSchema', () => {
       expect(checkSchema(worktree({ ...dead, exists: false, dirtyCount: null }), item)).toEqual([]);
     });
 
+    // #300: a claim left on origin after its issue closed guards nothing, and a squash merge
+    // leaves commits git can't find in main, which only a merged pull request's head proves merged.
+    it('passes with a claim that outlived its issue, or commits a merged PR holds', () => {
+      expect(checkSchema(worktree({ claim: 'c0ffee', claimLive: false }), item)).toEqual([]);
+      const pr = { number: 509, headRefOid: 'ab12', baseRefName: 'main', mergedAt: null };
+      expect(checkSchema(worktree({ unmergedCount: 2, mergedPr: pr }), item)).toEqual([]);
+    });
+
     it.each([
+      ['a claim that is still live', { claim: 'c0ffee', claimLive: true }],
+      [
+        'a merged PR, beside uncommitted files',
+        { unmergedCount: 2, dirtyCount: 1, mergedPr: { number: 509, headRefOid: 'ab12' } },
+      ],
+      ['unmerged commits no PR holds', { unmergedCount: 2, mergedPr: null }],
       ['uncommitted files', { dirtyCount: 1 }],
       ['unmerged commits', { unmergedCount: 2 }],
       ['git state it could not read', { unmergedCount: null }],

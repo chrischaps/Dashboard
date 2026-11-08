@@ -48,6 +48,14 @@
   lock naming a running claude (a real process of that name), a lock with no pid and a lock
   that only resembles the form all stay, and so does a lock taken since the plan.
 
+  Closed work (#300): a squash-merged worktree, whose HEAD a merged PR had as its head
+  (SWEEP_TEST_MERGED), is removed; a commit after that head, or an uncommitted file beside it,
+  keeps it. A claim left on origin after its issue closed holds nothing, and one on an open
+  issue still keeps it. A closed issue's target/ built minutes ago goes, and so does one behind
+  a dead session's lock, while its worktree and work stay. A cache built today goes when its
+  dep-info names only a closed issue's idle worktree, or a folder that is gone; built for a
+  worktree with a session in it, or from a main checkout, or naming nothing, it stays.
+
   Exits 0 when every check passes, 1 otherwise. Removes its temp root either way.
 
 .EXAMPLE
@@ -111,7 +119,7 @@ try {
 
     $wts = Join-Path $root 'wt'
     $wt = @{}
-    foreach ($n in @(11..16) + 19 + 20 + 22..29 + @(30..45)) {
+    foreach ($n in @(11..16) + 19 + 20 + 22..29 + @(30..48) + @(52..55)) {
         $wt[$n] = Join-Path $wts "app-$n"
         G $repo worktree add --quiet -b "issue-$n" $wt[$n] main
     }
@@ -127,7 +135,7 @@ try {
     Write-Utf8 (Join-Path $wt[13] 'feature.txt') "a feature`n"
     G $wt[13] add -A
     G $wt[13] commit --quiet -m 'unmerged work'
-    # 14: a live claim on origin.
+    # 14: a live claim on origin, on an open issue.
     G $repo push --quiet origin "main:refs/heads/claim/issue-14"
     # 15: a busy Claude session works in it (see agents.json).
     # 16: clean and closed when planned; it gets a commit after the plan, and that commit is
@@ -263,6 +271,68 @@ try {
     [void](New-OldTarget $wt[43])
     # The main checkout's own target/ is made below, with #255's engine/target.
 
+    # #300: what held a closed issue's disk back for no reason.
+    # 46: squash-merged. Its commit never reaches main, but a merged PR's head is its HEAD.
+    # 47: the same PR head, and one more commit after it, which no PR holds.
+    # 48: a merged PR's head, and an uncommitted file beside it.
+    foreach ($n in 46, 47, 48) {
+        Write-Utf8 (Join-Path $wt[$n] 'feature.txt') "a feature in $n`n"
+        G $wt[$n] add -A
+        G $wt[$n] commit --quiet -m "squash-merged work in $n"
+    }
+    $prHead47 = (& git -C $wt[47] rev-parse HEAD)
+    Write-Utf8 (Join-Path $wt[47] 'after.txt') "after the merge`n"
+    G $wt[47] add -A
+    G $wt[47] commit --quiet -m 'after the merge'
+    Write-Utf8 (Join-Path $wt[48] 'notes.txt') "not committed`n"
+    $merged = Join-Path $root 'merged.json'
+    Write-Utf8 $merged (ConvertTo-Json -InputObject ([ordered]@{
+        ((& git -C $wt[46] rev-parse HEAD)) = 7
+        $prHead47 = 8
+        ((& git -C $wt[48] rev-parse HEAD)) = 9
+    }))
+    # 52: a claim branch left on origin after its issue closed, which no reaper cleared. Clean.
+    G $repo push --quiet origin "main:refs/heads/claim/issue-52"
+    # 53: the same leftover claim, with unmerged work, and a fresh target/.
+    G $repo push --quiet origin "main:refs/heads/claim/issue-53"
+    Write-Utf8 (Join-Path $wt[53] 'feature.txt') "a feature`n"
+    G $wt[53] add -A
+    G $wt[53] commit --quiet -m 'unmerged work in 53'
+    New-Item -ItemType Directory -Path (Join-Path $wt[53] 'target\debug') -Force | Out-Null
+    Write-Utf8 (Join-Path $wt[53] 'target\debug\new.bin') 'x'
+    # 54: a dead session's lock, unmerged work, a closed issue and a fresh target/. The lock
+    #     used to keep the target/ whatever it said.
+    Write-Utf8 (Join-Path $wt[54] 'feature.txt') "a feature`n"
+    G $wt[54] add -A
+    G $wt[54] commit --quiet -m 'unmerged work in 54'
+    New-Item -ItemType Directory -Path (Join-Path $wt[54] 'target\debug') -Force | Out-Null
+    Write-Utf8 (Join-Path $wt[54] 'target\debug\new.bin') 'x'
+    Lock-Worktree 54 "claude session app-54 (pid $deadPid)"
+    # 51: tied to no issue, its target/ written today: the one fresh target/ still held.
+    $wt[51] = Join-Path $wts 'app-sketch'
+    G $repo worktree add --quiet -b 'sketch/today' $wt[51] main
+    New-Item -ItemType Directory -Path (Join-Path $wt[51] 'target\debug') -Force | Out-Null
+    Write-Utf8 (Join-Path $wt[51] 'target\debug\new.bin') 'x'
+    # 55: closed, with an uncommitted file; a cache beside the repos was built from it today.
+    Write-Utf8 (Join-Path $wt[55] 'notes.txt') "work in progress`n"
+    # Caches written minutes ago, each with the dep-info cargo leaves, naming what they built.
+    function New-FreshCache([string]$Name, [string[]]$Sources) {
+        $c = Join-Path $root $Name
+        New-Item -ItemType Directory -Path (Join-Path $c 'debug\deps') -Force | Out-Null
+        Write-Utf8 (Join-Path $c 'debug\deps\app.rlib') ('x' * 1024)
+        if ($Sources) {
+            $esc = @($Sources | ForEach-Object { $_ -replace ' ', '\ ' })
+            Write-Utf8 (Join-Path $c 'debug\app.d') ("$c\debug\app.exe: " + ($esc -join ' ') + "`n")
+        }
+        return $c
+    }
+    $registry = Join-Path $env:USERPROFILE '.cargo\registry\src\index.crates.io-0\serde-1.0.0\src\lib.rs'
+    $cacheFor55 = New-FreshCache 'target-for-55' @((Join-Path $wt[55] 'src\main.rs'), (Join-Path $wt[55] 'src\lib.rs'), $registry)
+    $cacheFor32 = New-FreshCache 'target-for-32' @((Join-Path $wt[32] 'src\main.rs'))
+    $cacheForMain = New-FreshCache 'target-for-main' @((Join-Path $repo 'src\main.rs'))
+    $cacheForGone = New-FreshCache 'target-for-gone' @((Join-Path $root 'a place that is gone\src\main.rs'))
+    $cacheUnknown = New-FreshCache 'target-unknown' @()
+
     # A week-old cache (safe) beside the repos.
     $cache = Join-Path $root 'target-old'
     New-Item -ItemType Directory -Path (Join-Path $cache 'debug') | Out-Null
@@ -301,9 +371,10 @@ try {
         [ordered]@{ pid = 999995; id = 'e32e32e3'; sessionId = 'e32e32e3-0000-4000-8000-000000000032'; name = 'Target test (#32)'; cwd = $wt[32]; kind = 'background'; status = 'idle'; startedAt = 0 }
     ))
     $issues = Join-Path $root 'issues.json'
-    Write-Utf8 $issues '{ "11": "CLOSED", "19": "CLOSED","12": "CLOSED", "13": "CLOSED", "14": "CLOSED", "15": "CLOSED", "16": "CLOSED", "17": "CLOSED", "18": "CLOSED", "20": "CLOSED", "21": "CLOSED", "30": "CLOSED", "31": "CLOSED", "32": "CLOSED", "33": "CLOSED", "34": "CLOSED", "35": "CLOSED", "36": "CLOSED", "37": "CLOSED", "38": "CLOSED", "39": "OPEN", "40": "CLOSED", "41": "CLOSED", "42": "OPEN", "22": "CLOSED", "23": "CLOSED", "24": "CLOSED", "25": "CLOSED", "26": "CLOSED", "27": "CLOSED", "28": "OPEN", "29": "CLOSED", "44": "CLOSED", "45": "CLOSED" }'
+    Write-Utf8 $issues '{ "46": "CLOSED", "47": "CLOSED", "48": "CLOSED", "52": "CLOSED", "53": "CLOSED", "54": "CLOSED", "55": "CLOSED", "11": "CLOSED", "19": "CLOSED","12": "CLOSED", "13": "CLOSED", "14": "OPEN", "15": "CLOSED", "16": "CLOSED", "17": "CLOSED", "18": "CLOSED", "20": "CLOSED", "21": "CLOSED", "30": "CLOSED", "31": "CLOSED", "32": "CLOSED", "33": "CLOSED", "34": "CLOSED", "35": "CLOSED", "36": "CLOSED", "37": "CLOSED", "38": "CLOSED", "39": "OPEN", "40": "CLOSED", "41": "CLOSED", "42": "OPEN", "22": "CLOSED", "23": "CLOSED", "24": "CLOSED", "25": "CLOSED", "26": "CLOSED", "27": "CLOSED", "28": "OPEN", "29": "CLOSED", "44": "CLOSED", "45": "CLOSED" }'
     $env:SWEEP_TEST_AGENTS = $agents
     $env:SWEEP_TEST_ISSUES = $issues
+    $env:SWEEP_TEST_MERGED = $merged
 
     # A stand-in for `claude`, answering `claude stop` as the real one does: a running
     # background session's short id stops it (it leaves agents.json), and anything else,
@@ -449,7 +520,7 @@ exit 1
         @{ n = 37; v = 'keep'; why = 'is a link'; what = 'a target/ that is a link' },
         @{ n = 39; v = 'keep'; why = 'locked'; what = 'a locked worktree' },
         @{ n = 14; v = 'keep'; why = 'live claim'; what = 'a live claim' },
-        @{ n = 38; v = 'review'; why = 'Written'; what = 'a target/ written today' },
+        @{ n = 51; v = 'review'; why = 'Written.+tied to no issue'; what = 'a target/ written today in a worktree tied to no issue' },
         @{ n = 42; v = 'review'; why = 'is open'; what = 'an open issue' },
         @{ n = 43; v = 'review'; why = "Couldn't read the state"; what = 'an issue that cannot be read' }
     )) {
@@ -465,9 +536,43 @@ exit 1
     Check ((Item (WtId 45)).sizeBytes -lt 4096) "  ...and the worktree's own size leaves it out: $((Item (WtId 45)).sizeBytes) bytes"
     Check (-not (Item "worktree-target:$(ConvertTo-NormPath (Join-Path $repo 'target'))")) "  ...and a main checkout's target/ is still only a repo-target"
 
+    # #300: the rules that held a closed issue's disk back, each as it is now.
+    function CacheId([string]$Path) { "cache:$(ConvertTo-NormPath $Path)" }
+    $o = Item (WtId 46)
+    Check ($o.verdict -eq 'safe' -and $o.reason -match 'pull request #7' -and $o.evidence.unmergedCount -eq 1 -and $o.evidence.mergedPr.number -eq 7 -and $o.evidence.mergedPr.headRefOid -eq $o.evidence.head) "a squash-merged worktree, its HEAD a merged PR's head, is safe: $($o.verdict), $($o.reason)"
+    $o = Item (WtId 47)
+    Check ($o.verdict -eq 'review' -and $o.reason -match 'No merged pull request' -and $null -eq $o.evidence.mergedPr) "a commit after the merged PR's head keeps it in review: $($o.verdict), $($o.reason)"
+    $o = Item (WtId 48)
+    Check ($o.verdict -eq 'review' -and $o.reason -match 'uncommitted') "a merged PR's head with an uncommitted file stays in review: $($o.verdict), $($o.reason)"
+    $o = Item (WtId 52)
+    Check ($o.verdict -eq 'safe' -and $o.reason -match 'reap' -and $o.evidence.claim -and $o.evidence.claimLive -eq $false) "a claim left after its issue closed holds nothing: $($o.verdict), $($o.reason)"
+    $o = Item (WtId 14)
+    Check ($o.verdict -eq 'keep' -and $o.reason -match 'live claim' -and $o.evidence.claimLive -eq $true) "a claim on an open issue is still live: $($o.verdict), $($o.reason)"
+    $o = Item (WtId 53)
+    Check ($o.verdict -eq 'review' -and $o.reason -match 'not in origin/main') "unmerged work behind a leftover claim stays in review: $($o.verdict), $($o.reason)"
+    $o = Item (TgId 53)
+    Check ($o.verdict -eq 'safe' -and $o.reason -match 'reap' -and $o.evidence.claimLive -eq $false) "  ...and its fresh target/ is safe: $($o.verdict), $($o.reason)"
+    $o = Item (TgId 38)
+    Check ($o.verdict -eq 'safe' -and $o.reason -match 'closed and nothing is in its worktree' -and $o.evidence.hoursSinceWrite -lt 1 -and $o.evidence.issueClosed) "a closed issue's target/ written today is safe when nothing is in its worktree: $($o.verdict), $($o.reason)"
+    $o = Item (TgId 54)
+    Check ($o.verdict -eq 'safe' -and $o.evidence.locked -and $o.evidence.lockPidAlive -eq $false) "a dead session's lock no longer keeps the target/: $($o.verdict), $($o.reason)"
+    Check ((Item (WtId 54)).verdict -eq 'review') '  ...while the worktree, holding unmerged work, stays in review'
+    Check ((Item (TgId 39)).verdict -eq 'keep') '  ...and a lock with no pid still keeps its target/'
+    $o = Item (CacheId $cacheFor55)
+    Check ($o.verdict -eq 'safe' -and $o.reason -match 'built only for app-55 \(#55\)' -and $o.evidence.hoursSinceWrite -lt 1) "a cache built today for a closed issue's idle worktree is safe: $($o.verdict), $($o.reason)"
+    Check (@($o.evidence.builtFor).Count -eq 1 -and $o.evidence.builtFor[0].kind -eq 'worktree' -and $null -eq $o.evidence.builtFor[0].holds) "  ...its evidence names that worktree, and not the registry crate: $(@($o.evidence.builtFor | ForEach-Object { $_.path }) -join ', ')"
+    $o = Item (CacheId $cacheForGone)
+    Check ($o.verdict -eq 'safe' -and $o.evidence.builtFor[0].kind -eq 'gone') "a cache built today from a folder that is gone is safe: $($o.verdict), $($o.reason)"
+    $o = Item (CacheId $cacheFor32)
+    Check ($o.verdict -eq 'review' -and $o.reason -match 'Claude session is open in app-32') "a cache built for a worktree with a session in it stays in review: $($o.verdict), $($o.reason)"
+    $o = Item (CacheId $cacheForMain)
+    Check ($o.verdict -eq 'review' -and $o.reason -match 'main checkout') "a cache built from a main checkout stays in review: $($o.verdict), $($o.reason)"
+    $o = Item (CacheId $cacheUnknown)
+    Check ($o.verdict -eq 'review' -and $o.reason -match 'no dep-info') "a fresh cache that names nothing stays in review: $($o.verdict), $($o.reason)"
+
     # The plan the schema checks: what signald would refuse a whole run over.
     $safeTg = @($items | Where-Object { $_.kind -eq 'worktree-target' -and $_.verdict -eq 'safe' })
-    Check (@($safeTg | Where-Object { $_.evidence.ignored -ne $true -or $_.evidence.isLink -or $_.evidence.trackedCount -ne 0 -or ($_.evidence.hoursSinceWrite -lt 24 -and $_.evidence.worktreeVerdict -ne 'safe') -or @($_.evidence.usedBy).Count -or @($_.evidence.liveSessions).Count }).Count -eq 0) "the $($safeTg.Count) safe target/ items all carry the evidence the schema requires"
+    Check (@($safeTg | Where-Object { $_.evidence.ignored -ne $true -or $_.evidence.isLink -or $_.evidence.trackedCount -ne 0 -or ($_.evidence.hoursSinceWrite -lt 24 -and $_.evidence.worktreeVerdict -ne 'safe' -and -not $_.evidence.issueClosed) -or $_.evidence.claimLive -or ($_.evidence.locked -and $_.evidence.lockPidAlive -ne $false) -or @($_.evidence.usedBy).Count -or @($_.evidence.liveSessions).Count }).Count -eq 0) "the $($safeTg.Count) safe target/ items all carry the evidence the schema requires"
     $tally = $plan.totals.byKind.'worktree-target'
     Check ($tally.safeCount -eq $safeTg.Count -and $tally.safeBytes -eq [int64](($safeTg | ForEach-Object { $_.sizeBytes } | Measure-Object -Sum).Sum)) "  ...and the plan totals them apart: $($tally.safeCount) items, $($tally.safeBytes) bytes"
 
@@ -680,7 +785,7 @@ exit 1
         @{ n = 37; why = 'is a link'; what = 'a link' },
         @{ n = 39; why = 'locked'; what = 'a locked worktree' },
         @{ n = 14; why = 'live claim'; what = 'a live claim' },
-        @{ n = 38; why = 'Written'; what = 'written today' },
+        @{ n = 51; why = 'Written'; what = 'written today and tied to no issue' },
         @{ n = 42; why = 'is open'; what = 'an open issue' },
         @{ n = 43; why = "Couldn't read the state"; what = 'an unreadable issue' }
     )
@@ -695,6 +800,48 @@ exit 1
     }
     Check (Test-Path -LiteralPath (Join-Path $t35 'tracked.txt')) '  the tracked file is still there'
     Check (Test-Path -LiteralPath (Join-Path $outside 'precious.txt')) "  and the folder the linked target/ points at"
+
+    # #300: the honest plan's new safe items run, each re-derived from live state.
+    $state53 = Get-WorktreeState $wt[53]
+    $ids300 = Join-Path $root 'ids-300.txt'
+    Write-Utf8 $ids300 ((@((WtId 46), (WtId 52), (TgId 38), (TgId 53), (TgId 54), (CacheId $cacheFor55), (CacheId $cacheForGone))) -join "`n")
+    $rep300 = Join-Path $root 'report-300.json'
+    $r = Invoke-Sweep 'execute.ps1' @('-Plan', $planPath, '-PlanHash', $plan.planHash, '-IdsFile', $ids300, '-Report', $rep300)
+    if ($r.Code -ne 0) { Write-Host $r.Out -ForegroundColor DarkGray }
+    $res300 = @(([IO.File]::ReadAllText($rep300, [Text.Encoding]::UTF8) | ConvertFrom-Json).results | ForEach-Object { $_ })
+    function Out300([string]$Id) { $res300 | Where-Object { $_.id -eq $Id } | Select-Object -First 1 }
+    Check ((-not (Test-Path -LiteralPath $wt[46])) -and (Out300 (WtId 46)).outcome -eq 'done') "the squash-merged worktree is removed: $((Out300 (WtId 46)).outcome), $((Out300 (WtId 46)).reason)"
+    Check ((& git -C $repo branch --list 'issue-46') -match 'issue-46') '  ...with git worktree remove, so its branch and commit are kept'
+    Check ((-not (Test-Path -LiteralPath $wt[52])) -and (Out300 (WtId 52)).outcome -eq 'done') "the worktree behind a leftover claim is removed: $((Out300 (WtId 52)).outcome), $((Out300 (WtId 52)).reason)"
+    foreach ($n in 38, 53, 54) {
+        Check ((-not (Test-Path -LiteralPath (Join-Path $wt[$n] 'target'))) -and (Test-Path -LiteralPath (Join-Path $wt[$n] 'feature.txt')) -and (Out300 (TgId $n)).outcome -eq 'done') "the target/ of $n goes and its work stays: $((Out300 (TgId $n)).outcome), $((Out300 (TgId $n)).reason)"
+    }
+    $now53 = Get-WorktreeState $wt[53]
+    Check ($now53.Head -eq $state53.Head -and $now53.Status -eq $state53.Status) "  ...53's HEAD and status are as they were: $($now53.Head.Substring(0, 8)) [$($now53.Status)]"
+    Check ([bool](Get-LockLine 54)) "  ...and 54's lock is left as it was, since only its target/ went"
+    foreach ($c in $cacheFor55, $cacheForGone) {
+        Check ((-not (Test-Path -LiteralPath $c)) -and (Out300 (CacheId $c)).outcome -eq 'done') "the fresh cache $(Split-Path -Leaf $c) is deleted: $((Out300 (CacheId $c)).outcome), $((Out300 (CacheId $c)).reason)"
+    }
+    Check (Test-Path -LiteralPath (Join-Path $wt[55] 'notes.txt')) '  ...and the worktree it was built for keeps its uncommitted file'
+
+    # And what still holds work, forged safe: the live re-check keeps every one.
+    $ids300f = Join-Path $root 'ids-300-forged.txt'
+    Write-Utf8 $ids300f ((@((WtId 47), (WtId 48), (WtId 53), (CacheId $cacheFor32), (CacheId $cacheForMain), (CacheId $cacheUnknown))) -join "`n")
+    $rep300f = Join-Path $root 'report-300-forged.json'
+    $r = Invoke-Sweep 'execute.ps1' @('-Plan', $forgedPath, '-PlanHash', $forged.planHash, '-IdsFile', $ids300f, '-Report', $rep300f)
+    if ($r.Code -ne 0) { Write-Host $r.Out -ForegroundColor DarkGray }
+    $res300 = @(([IO.File]::ReadAllText($rep300f, [Text.Encoding]::UTF8) | ConvertFrom-Json).results | ForEach-Object { $_ })
+    foreach ($case in @(
+        @{ id = (WtId 47); path = $wt[47]; why = 'No merged pull request'; what = 'a commit after the merged PR' },
+        @{ id = (WtId 48); path = $wt[48]; why = 'uncommitted'; what = "an uncommitted file beside a merged PR's head" },
+        @{ id = (WtId 53); path = $wt[53]; why = 'not in origin/main'; what = 'unmerged work behind a leftover claim' },
+        @{ id = (CacheId $cacheFor32); path = $cacheFor32; why = 'Claude session is open'; what = 'a session in the worktree a cache was built for' },
+        @{ id = (CacheId $cacheForMain); path = $cacheForMain; why = 'main checkout'; what = 'a cache built from a main checkout' },
+        @{ id = (CacheId $cacheUnknown); path = $cacheUnknown; why = 'no dep-info'; what = 'a fresh cache that names nothing' }
+    )) {
+        $o = Out300 $case.id
+        Check ((Test-Path -LiteralPath $case.path) -and $o.outcome -eq 'skipped' -and $o.reason -match $case.why) "$($case.what) is never removed, even forged safe: $($o.outcome), $($o.reason)"
+    }
 
     # A forged path: the plan names a main checkout's target/, or any folder at all. The hash
     # matches, and the executor still goes by what git says is a worktree.
@@ -721,6 +868,7 @@ finally {
     foreach ($p in @($byName, $byImage, $liveClaude, $otherProgram)) { if ($p -and -not $p.HasExited) { $p.Kill(); $p.WaitForExit(5000) | Out-Null } }
     Remove-Item Env:SWEEP_TEST_AGENTS -ErrorAction SilentlyContinue
     Remove-Item Env:SWEEP_TEST_ISSUES -ErrorAction SilentlyContinue
+    Remove-Item Env:SWEEP_TEST_MERGED -ErrorAction SilentlyContinue
     Remove-Item Env:SWEEP_TEST_CLAUDE -ErrorAction SilentlyContinue
     Remove-Item Env:SWEEP_TEST_CALLS -ErrorAction SilentlyContinue
     if (-not $Keep) {

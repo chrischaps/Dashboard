@@ -95,6 +95,43 @@ function Get-LiveIssue([string]$K, $Info, $N) {
     return $issueCache["$K#$N"]
 }
 
+# Whether a merged pull request's head is this HEAD (#300), read live and only when it matters:
+# the issue is closed and git finds commits that aren't in the default branch.
+$mergedCache = @{}
+function Get-LiveMergedPr([string]$K, $Info, $Git, $Issue) {
+    if (-not ($Git.unmergedCount -gt 0 -and $Git.head -and $Issue -and $Issue.closed)) { return [pscustomobject]@{ pr = $null; known = $null } }
+    $key = "$K@$($Git.head)"
+    if (-not $mergedCache.ContainsKey($key)) {
+        $read = Read-MergedPullRequests $Info.owner $Info.name @($Git.head)
+        $pr = $null
+        if ($read.Merged.ContainsKey($Git.head)) {
+            $m = $read.Merged[$Git.head]
+            $pr = [ordered]@{ number = $m.number; headRefOid = $Git.head; baseRefName = $m.baseRefName; mergedAt = $m.mergedAt }
+        }
+        $mergedCache[$key] = [pscustomobject]@{ pr = $pr; known = (-not $read.Failure) }
+    }
+    return $mergedCache[$key]
+}
+
+# What Get-WorktreeVerdict reads about one worktree, from live state. The process table is read
+# last, so a lock's pid is checked as close to the unlock in phase 3 as it can be (#256).
+function Get-LiveWorktreeFacts([string]$K, $Wt) {
+    $info = $repoCache[$K]
+    $git = Get-WorktreeGit $Wt $info.defaultRef
+    $n = Get-WorktreeIssueNumber $Wt
+    $claims = $claimCache[$K]
+    $issue = Get-LiveIssue $K $info $n
+    $merged = Get-LiveMergedPr $K $info $git $issue
+    $liveTable = Get-ProcessTable
+    return [pscustomobject]@{
+        locked = $Wt.locked; lock = (Get-WorktreeLock $Wt $liveTable); prunable = $Wt.prunable; git = $git; issueNumber = $n; issue = $issue
+        claimsKnown = ($null -ne $claims); claim = $(if ($claims -and $n -and $claims.ContainsKey($n)) { $claims[$n] } else { $null })
+        liveSessions = @(Get-SessionsIn $Wt.path $script:sessions); defaultRef = $info.defaultRef
+        usedBy = @(Get-ProcessesUsing $liveTable $Wt.path)
+        mergedPr = $merged.pr; mergedPrKnown = $merged.known
+    }
+}
+
 # Re-derives a worktree's verdict from live state. Returns $null when it is still safe,
 # or the reason it no longer is.
 function Test-WorktreeStillSafe($Item, [switch]$Quick) {
@@ -107,24 +144,32 @@ function Test-WorktreeStillSafe($Item, [switch]$Quick) {
     }
     $wt = $wtCache[$k] | Where-Object { (ConvertTo-NormPath $_.path) -eq (ConvertTo-NormPath $Item.path) } | Select-Object -First 1
     if (-not $wt) { return 'It is no longer a worktree of its repo.' }
-    $info = $repoCache[$k]
-    $git = Get-WorktreeGit $wt $info.defaultRef
-    $n = Get-WorktreeIssueNumber $wt
-    $claims = $claimCache[$k]
-    # Read last, so the pid is checked as close to the unlock in phase 3 as it can be (#256).
-    $liveTable = Get-ProcessTable
-    $e = [pscustomobject]@{
-        locked = $wt.locked; lock = (Get-WorktreeLock $wt $liveTable); prunable = $wt.prunable; git = $git; issueNumber = $n; issue = (Get-LiveIssue $k $info $n)
-        claimsKnown = ($null -ne $claims); claim = $(if ($claims -and $n -and $claims.ContainsKey($n)) { $claims[$n] } else { $null })
-        liveSessions = @(Get-SessionsIn $wt.path $script:sessions); defaultRef = $info.defaultRef
-        usedBy = @(Get-ProcessesUsing $liveTable $wt.path)
-    }
+    $e = Get-LiveWorktreeFacts $k $wt
     $vr = Get-WorktreeVerdict $e
     if ($vr[0] -ne 'safe') { return "Now $($vr[0]): $($vr[1])" }
     # Only the lock the plan showed, and called dead, is ever cleared.
     if ($wt.locked -and $wt.lockReason -cne $ev.lockReason) { return "It was locked since the plan: $($wt.lockReason)" }
-    if ($Item.kind -eq 'worktree' -and $git.exists -and $wt.head -ne $ev.head) { return "HEAD moved since the plan ($($ev.head.Substring(0,8)) -> $($wt.head.Substring(0,8)))." }
+    if ($Item.kind -eq 'worktree' -and $e.git.exists -and $wt.head -ne $ev.head) { return "HEAD moved since the plan ($($ev.head.Substring(0,8)) -> $($wt.head.Substring(0,8)))." }
     return $null
+}
+
+# Every worktree and main checkout under the root, read live, for what a cache was built from
+# (#300). Worktree facts are read only for the worktrees a cache names.
+$cachePlaces = $null
+function Get-LiveCachePlaces {
+    if ($null -eq $script:cachePlaces) {
+        $places = New-Object System.Collections.ArrayList
+        foreach ($rp in (Get-MainRepos $planObj.root)) {
+            $k = Get-Fresh $rp
+            [void]$places.Add([pscustomobject]@{ path = $rp; kind = 'repo'; label = (Split-Path -Leaf $rp); facts = $null; key = $k; wt = $null })
+            foreach ($wt in $wtCache[$k]) {
+                if ($wt.bare) { continue }
+                [void]$places.Add([pscustomobject]@{ path = $wt.path; kind = 'worktree'; label = (Split-Path -Leaf $wt.path); facts = $null; key = $k; wt = $wt })
+            }
+        }
+        $script:cachePlaces = @($places)
+    }
+    return $script:cachePlaces
 }
 
 function Test-CacheStillSafe($Item) {
@@ -133,7 +178,13 @@ function Test-CacheStillSafe($Item) {
         return 'Not a target-* folder directly under the root; refusing.'
     }
     if (-not (Test-Path -LiteralPath $p -PathType Container)) { return 'Already gone.' }
-    $e = [pscustomobject]@{ usedBy = @(Get-ProcessesUsing $table $p); hoursSinceWrite = ((Get-Date) - (Get-LastWrite $p)).TotalHours }
+    $owners = @(Resolve-CacheOwners (Get-CacheSources $p) (Get-LiveCachePlaces))
+    foreach ($o in $owners) {
+        if ($o.kind -ne 'worktree') { continue }
+        $place = Get-LiveCachePlaces | Where-Object { $_.kind -eq 'worktree' -and (ConvertTo-NormPath $_.path) -eq (ConvertTo-NormPath $o.path) } | Select-Object -First 1
+        $o.facts = Get-LiveWorktreeFacts $place.key $place.wt
+    }
+    $e = [pscustomobject]@{ usedBy = @(Get-ProcessesUsing (Get-ProcessTable) $p); hoursSinceWrite = ((Get-Date) - (Get-LastWrite $p)).TotalHours; owners = $owners }
     $vr = Get-CacheVerdict $e
     if ($vr[0] -ne 'safe') { return "Now $($vr[0]): $($vr[1])" }
     return $null
@@ -156,24 +207,14 @@ function Test-WorktreeTargetStillSafe($Item, [switch]$Quick) {
     if (-not $wt) { return 'Not the target/ of a linked worktree of its repo; refusing.' }
     $t = Get-WorktreeTargetFacts $wt.path
     if (-not $t) { return 'Already gone.' }
-    $n = Get-WorktreeIssueNumber $wt
-    $claims = $claimCache[$k]
-    $e = [pscustomobject]@{
-        locked = $wt.locked; issueNumber = $n; issue = (Get-LiveIssue $k $repoCache[$k] $n)
-        claimsKnown = ($null -ne $claims); claim = $(if ($claims -and $n -and $claims.ContainsKey($n)) { $claims[$n] } else { $null })
-        liveSessions = @(Get-SessionsIn $wt.path $script:sessions)
-        usedBy = @(Get-ProcessesUsing (Get-ProcessTable) $wt.path)
-    }
-    # Whether the worktree itself is still safe to remove, read live as Test-WorktreeStillSafe
-    # reads it (#277): only then may a target/ written in the last day go.
-    $whole = [pscustomobject]@{
-        locked = $wt.locked; lock = (Get-WorktreeLock $wt (Get-ProcessTable)); prunable = $wt.prunable; git = (Get-WorktreeGit $wt $repoCache[$k].defaultRef)
-        issueNumber = $n; issue = $e.issue; claimsKnown = $e.claimsKnown; claim = $e.claim
-        liveSessions = $e.liveSessions; defaultRef = $repoCache[$k].defaultRef; usedBy = $e.usedBy
-    }
-    $e | Add-Member -NotePropertyName worktreeSafe -NotePropertyValue ((Get-WorktreeVerdict $whole)[0] -eq 'safe')
+    # The same facts the worktree's own verdict reads (#277): whether it is still safe to remove
+    # decides whether a target/ written in the last day may go.
+    $e = Get-LiveWorktreeFacts $k $wt
+    $e | Add-Member -NotePropertyName worktreeSafe -NotePropertyValue ((Get-WorktreeVerdict $e)[0] -eq 'safe')
     $vr = Get-WorktreeTargetVerdict $e $t
     if ($vr[0] -ne 'safe') { return "Now $($vr[0]): $($vr[1])" }
+    # Only the lock the plan showed, and called dead, is passed over (#256).
+    if ($wt.locked -and $wt.lockReason -cne $ev.lockReason) { return "It was locked since the plan: $($wt.lockReason)" }
     if ($wt.head -ne $ev.head) { return "HEAD moved since the plan, so someone is working here ($("$($ev.head)".Substring(0,8)) -> $($wt.head.Substring(0,8)))." }
     return $null
 }
