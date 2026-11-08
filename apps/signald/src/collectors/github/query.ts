@@ -13,6 +13,7 @@ import {
   isChangesRequest,
   pullPresentations,
   saysDependsOn,
+  SUB_ISSUE_CAP,
 } from '@signal/shared';
 import type { PullReview } from '@signal/shared';
 
@@ -129,6 +130,12 @@ export const EPICS_PER_POLL = 20;
  * repo with none pays nothing. `relations: false` leaves out `blockedBy`, for a GitHub that
  * doesn't know the field; the bodies' `Depends on` lines are then all there is.
  * It cost 2 points for Dashboard's three epics, 17 sub-issues (measured 2026-10-29).
+ *
+ * One page of `SUB_ISSUE_CAP` holds every sub-issue GitHub lets a parent have (#298); it was 50,
+ * and an epic of 100 was read as its first 50. `totalCount` comes back too, so a parent GitHub
+ * one day lets grow past a page is marked as partly read rather than taken as whole. By GitHub's
+ * reckoning a page of 100 doubles the `blockedBy` connections asked for: 20 epics of 100 cost
+ * about 20 points, a few epics of a few dozen still 2 or 3.
  */
 export function epicQuery(epics: number[], relations = true): string {
   const blocked = relations
@@ -138,7 +145,7 @@ export function epicQuery(epics: number[], relations = true): string {
 query ($owner: String!, $name: String!) {
   rateLimit { cost remaining resetAt }
   repository(owner: $owner, name: $name) {
-${epics.map((n) => `    e${n}: issue(number: ${n}) { subIssues(first: 50) { nodes { ...Sub } } }`).join('\n')}
+${epics.map((n) => `    e${n}: issue(number: ${n}) { subIssues(first: ${SUB_ISSUE_CAP}) { totalCount nodes { ...Sub } } }`).join('\n')}
   }
 }
 fragment Sub on Issue {
@@ -159,7 +166,35 @@ export interface SubIssueNode {
 }
 
 /** What `epicQuery` answers: `e<n>` per epic, null for one GitHub couldn't find. */
-export type EpicData = Record<string, { subIssues: { nodes: (SubIssueNode | null)[] } } | null>;
+export type EpicData = Record<
+  string,
+  { subIssues: { totalCount?: number; nodes: (SubIssueNode | null)[] } } | null
+>;
+
+/** One epic as `epicQuery` read it: its links, and how many sub-issues the page left out. */
+export interface EpicRead {
+  links: SubIssueLink[];
+  /** GitHub's `totalCount` less the nodes it gave (#298): 0 when the page held them all. */
+  unread: number;
+}
+
+/**
+ * What one epic's answer says (#298). The nodes are counted before another repo's are left out,
+ * so a sub-issue elsewhere isn't mistaken for one the page missed; a null node (one this token
+ * can't see) still came back, and isn't either.
+ */
+export function toEpicRead(
+  projectId: string,
+  data: EpicData[string],
+  relations: boolean,
+): EpicRead {
+  const got = data?.subIssues.nodes.length ?? 0;
+  const total = data?.subIssues.totalCount ?? got;
+  return {
+    links: toSubIssueLinks(projectId, data, relations),
+    unread: Math.max(0, total - got),
+  };
+}
 
 /**
  * An epic's sub-issues as Signal keeps them. A sub-issue in another repo is left out: its

@@ -6,7 +6,6 @@ import type {
   PullRequest,
   SignalEvent,
   Snapshot,
-  SubIssueLink,
 } from '@signal/shared';
 import { isEpic, issueKey, pullKey } from '@signal/shared';
 import { run, type RunResult } from '../run.js';
@@ -19,8 +18,9 @@ import {
   toCiRuns,
   toIssue,
   toPullRequest,
-  toSubIssueLinks,
+  toEpicRead,
   type EpicData,
+  type EpicRead,
   type IssuePage,
   type RepoData,
 } from './github/query.js';
@@ -480,16 +480,14 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
     vars: string[],
     nodes: RepoData['open']['nodes'],
     tally: { points: number },
-  ): Promise<Map<number, SubIssueLink[]> | undefined> => {
+  ): Promise<Map<number, EpicRead> | undefined> => {
     const epics = openEpics(id, nodes);
     if (epics.length === 0) return new Map();
     for (const relations of [true, false]) {
       const res = await query(['-f', `query=${epicQuery(epics, relations)}`, ...vars], tally);
       const data = res.res.body?.data?.repository as unknown as EpicData | null | undefined;
       if (res.result.exitCode === 0 && data)
-        return new Map(
-          epics.map((n) => [n, toSubIssueLinks(id, data[`e${n}`] ?? null, relations)]),
-        );
+        return new Map(epics.map((n) => [n, toEpicRead(id, data[`e${n}`] ?? null, relations)]));
       const unknownField = res.res.body?.errors?.some((e) => /blockedBy/.test(e.message));
       if (!relations || !unknownField || res.limited) break;
     }
@@ -812,7 +810,8 @@ export function githubProjects(state: Snapshot): string[] {
  * #8's, so an issue keeps the claim the store already has. An open issue that's no longer
  * open on GitHub and wasn't in the recently-closed list (closed long ago, transferred,
  * deleted) is marked closed, but only when the open list is known to be complete. PRs are
- * `diffPulls`'. `links` are the open epics' sub-issues (#164); undefined keeps the stored ones.
+ * `diffPulls`'. `links` are the open epics' sub-issues (#164), with how many the read missed
+ * (#298); undefined keeps the stored ones.
  */
 export function diffGithub(
   state: Snapshot,
@@ -821,20 +820,25 @@ export function diffGithub(
   open: RepoData['open']['nodes'],
   complete: boolean,
   midnight: Date = startOfDay(new Date()),
-  links?: ReadonlyMap<number, SubIssueLink[]>,
+  links?: ReadonlyMap<number, EpicRead>,
 ): SignalEvent[] {
   const events: SignalEvent[] = [];
   const seen = new Set<number>();
   const upsert = (fresh: Issue) => {
     seen.add(fresh.n);
     const current = state.issues[issueKey(projectId, fresh.n)];
-    const subIssueLinks =
-      fresh.state !== 'open' ? undefined : links ? links.get(fresh.n) : current?.subIssueLinks;
+    const read: Partial<EpicRead> | undefined =
+      fresh.state !== 'open'
+        ? undefined
+        : links
+          ? links.get(fresh.n)
+          : current && { links: current.subIssueLinks, unread: current.subIssuesUnread };
     const next: Issue = {
       ...fresh,
       claimedBy: current?.claimedBy ?? null,
       claimedAt: current?.claimedAt ?? null,
-      ...(subIssueLinks ? { subIssueLinks } : {}),
+      ...(read?.links ? { subIssueLinks: read.links } : {}),
+      ...(read?.links && read.unread ? { subIssuesUnread: read.unread } : {}),
     };
     if (!sameIssue(current, next)) events.push({ kind: 'issue.updated', issue: next });
   };
@@ -991,7 +995,8 @@ function sameIssue(a: Issue | undefined, b: Issue): boolean {
     a.subIssues?.total === b.subIssues?.total &&
     a.subIssues?.completed === b.subIssues?.completed &&
     // A sub-issue's blocker or Depends on line can change without touching the epic.
-    JSON.stringify(a.subIssueLinks) === JSON.stringify(b.subIssueLinks)
+    JSON.stringify(a.subIssueLinks) === JSON.stringify(b.subIssueLinks) &&
+    a.subIssuesUnread === b.subIssuesUnread
   );
 }
 

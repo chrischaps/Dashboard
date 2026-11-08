@@ -2427,6 +2427,77 @@ describe('the agent budget and the launch queue (#132)', () => {
           store.close();
         });
       });
+
+      describe('an epic past 50 sub-issues (#298)', () => {
+        // Epic #600 with 75 sub-issues, #1001–#1075, as flint#260 had 100. The first 50 have
+        // closed; the 25 past them are open, the ones Signal used to drop with `first: 50`.
+        const subs = Array.from({ length: 75 }, (_, i) => 1001 + i);
+        const past50 = subs.slice(50);
+        const big = (unread = 0) => {
+          const links = subs.map((n) => ({
+            ...link(n),
+            state: n <= 1050 ? ('closed' as const) : ('open' as const),
+          }));
+          const epic = issue(EPIC, 'open', links);
+          return [
+            unread ? { ...epic, issue: { ...epic.issue, subIssuesUnread: unread } } : epic,
+            ...links.map((l) => issue(l.n, l.state)),
+          ];
+        };
+        const holdOf = (store: Store, id: string) => store.run(id)!.result as EpicHold;
+
+        it('runs every open sub-issue past 50, and the close-out waits on each of them', async () => {
+          const store = seeded();
+          store.publishAll([...big(), closeEpicSkill]);
+          const { claude } = manyClaude();
+          const { l } = epicLauncher(store, claude, 2);
+          const answer = await l.launchEpic(epicBody());
+          if (!answer.ok) throw new Error(answer.error);
+          const ids = idsOf(answer.outcomes);
+          expect(answer.outcomes.filter((o) => o.run.issueN !== EPIC)).toHaveLength(25);
+          expect(holdOf(store, ids.close)).toMatchObject({ blockedBy: past50, members: past50 });
+          // All but the last close: the close-out still waits, on #1075 alone.
+          store.publishAll(past50.slice(0, -1).map((n) => issue(n, 'closed')));
+          expect(l.release().released.some((r) => r.issueN === EPIC)).toBe(false);
+          expect(holdOf(store, ids.close).blockedBy).toEqual([1075]);
+          store.publish(issue(1075, 'closed'));
+          expect(l.release().released.map((r) => r.issueN)).toEqual([EPIC]);
+          store.close();
+        });
+
+        it('read in part, it neither launches nor takes more, and its close-out stays held', async () => {
+          const store = seeded();
+          store.publishAll([...big(25), closeEpicSkill]);
+          const { claude, launches } = manyClaude();
+          const { l } = epicLauncher(store, claude, null);
+          expect(await l.launchEpic(epicBody())).toEqual({
+            ok: false,
+            status: 409,
+            error: expect.stringContaining("couldn't read 25 of #600's sub-issues") as string,
+          });
+          expect(launches).toHaveLength(0);
+
+          // Read whole, it launches. Then a read comes back short: what it held has all
+          // closed, but one past the page may not have, so the close-out waits.
+          store.publishAll(big());
+          const answer = await l.launchEpic(epicBody());
+          if (!answer.ok) throw new Error(answer.error);
+          const ids = idsOf(answer.outcomes);
+          store.publishAll(big(25));
+          store.publishAll(past50.map((n) => issue(n, 'closed')));
+          expect(l.release().released).toEqual([]);
+          expect(store.run(ids.close)!.status).toBe('blocked');
+          expect(await l.extendEpic(CAP, EPIC)).toMatchObject({
+            ok: false,
+            status: 409,
+            error: expect.stringContaining("couldn't read 25") as string,
+          });
+          // The next read holds them all, and the close-out goes.
+          store.publishAll(big().slice(0, 1));
+          expect(l.release().released.map((r) => r.issueN)).toEqual([EPIC]);
+          store.close();
+        });
+      });
     });
   });
 });

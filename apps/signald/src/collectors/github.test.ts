@@ -7,6 +7,7 @@ import {
   emptySnapshot,
   epicGraph,
   issueKey,
+  partlyRead,
   prActionPath,
   pullKey,
   reduce,
@@ -377,6 +378,11 @@ describe('github collector', () => {
       stderr: '',
       exitCode: 0,
     });
+    const answerOf = (repository: unknown): RunResult => ({
+      stdout: http(200, {}, { data: { repository } }),
+      stderr: '',
+      exitCode: 0,
+    });
     const isEpicQuery = (args: string[]) => args.some((a) => a.includes('subIssues(first'));
 
     function epicSetup(answer: (args: string[]) => RunResult) {
@@ -482,6 +488,45 @@ describe('github collector', () => {
       plain.store.publish({ kind: 'project.upserted', project: project('a/c') });
       await plain.poller.tick();
       expect(plain.calls).toHaveLength(1);
+    });
+
+    // #298: `first: 50` read flint#260's 100 sub-issues as its first 50, with no word of the rest.
+    it('reads an epic of 75 sub-issues whole, in one query of up to 100', async () => {
+      const many = Array.from({ length: 75 }, (_, i) =>
+        sub(101 + i, i < 50 ? 'CLOSED' : 'OPEN', '### Depends on\nNothing.'),
+      );
+      const { store, calls, poller } = epicSetup(() =>
+        answerOf({ e10: { subIssues: { totalCount: 75, nodes: many } } }),
+      );
+      await poller.tick();
+      expect(calls.find(isEpicQuery)!.join(' ')).toMatch(/subIssues\(first: 100\) \{ totalCount/);
+      const epic = store.snapshot().issues['a/b#10']!;
+      expect(epic.subIssueLinks).toHaveLength(75);
+      expect(epic.subIssueLinks!.filter((l) => l.state === 'open').map((l) => l.n)).toEqual(
+        Array.from({ length: 25 }, (_, i) => 151 + i),
+      );
+      expect('subIssuesUnread' in epic).toBe(false);
+      expect(partlyRead(epic)).toBeNull();
+    });
+
+    it('marks an epic read in part when GitHub counts more than it gave, and clears it once whole', async () => {
+      let total = 120;
+      const nodes = [...subs(), null];
+      const { store, poller, clock } = epicSetup(() =>
+        answerOf({ e10: { subIssues: { totalCount: total, nodes } } }),
+      );
+      await poller.tick();
+      // Five nodes came back, another repo's and one this token can't see among them: neither is
+      // missing, so 115 are.
+      const epic = store.snapshot().issues['a/b#10']!;
+      expect(epic.subIssueLinks).toHaveLength(3);
+      expect(epic.subIssuesUnread).toBe(115);
+      expect(partlyRead(epic)).toMatch(/couldn't read 115 of #10's sub-issues/);
+
+      total = nodes.length;
+      clock.t += 16 * 60_000;
+      await poller.tick();
+      expect('subIssuesUnread' in store.snapshot().issues['a/b#10']!).toBe(false);
     });
   });
 

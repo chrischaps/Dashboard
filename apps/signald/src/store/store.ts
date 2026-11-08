@@ -391,8 +391,8 @@ export class Store {
         this.stmt(
           `INSERT OR REPLACE INTO issue (project_id, n, title, state, labels, updated_at,
              claimed_by, claimed_at, closed_at, created_at, sub_issues_total, sub_issues_completed,
-             sub_issue_links)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             sub_issue_links, sub_issues_unread)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         ).run(
           i.projectId,
           i.n,
@@ -407,6 +407,7 @@ export class Store {
           i.subIssues?.total ?? null,
           i.subIssues?.completed ?? null,
           i.subIssueLinks ? json(i.subIssueLinks) : null,
+          i.subIssuesUnread || null,
         );
         return;
       }
@@ -717,6 +718,7 @@ const toIssue = (r: Row): Issue => ({
   ...(r.sub_issue_links
     ? { subIssueLinks: JSON.parse(str(r.sub_issue_links)) as SubIssueLink[] }
     : {}),
+  ...(r.sub_issues_unread ? { subIssuesUnread: r.sub_issues_unread as number } : {}),
 });
 
 const toCiRun = (r: Row): CiRun => ({

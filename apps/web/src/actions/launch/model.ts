@@ -3,6 +3,7 @@ import {
   epicHold,
   isEpic,
   isRunLive,
+  partlyRead,
   runsHere,
   sessionGroups,
   sessionName,
@@ -382,13 +383,15 @@ export function stepFocus(layout: EpicLayout, from: number, key: string): number
 
 /** Why Start can't run this epic yet, or null when it can. */
 export function epicBlocker(
-  epic: Pick<Issue, 'subIssueLinks'> | undefined,
+  epic: Pick<Issue, 'n' | 'subIssueLinks' | 'subIssuesUnread'> | undefined,
   graph: EpicGraph | null,
   running: ReadonlySet<number>,
 ): string | null {
   if (!epic) return 'Signal hasn’t read this issue yet';
   if (!graph || !epic.subIssueLinks?.length)
     return 'Signal hasn’t read its sub-issues yet; they come with the next GitHub poll';
+  const unread = partlyRead(epic);
+  if (unread) return unread;
   if (!graph.ok) return `${graph.error}: fix a Depends on line or a relation on GitHub`;
   if (!graph.nodes.some((n) => n.state !== 'done' && !running.has(n.n)))
     return 'every open sub-issue already has a run';

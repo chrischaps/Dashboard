@@ -122,6 +122,25 @@
 .ifocus-memo-head a {
   color: inherit;
 }
+/*
+ * An epic read in part (#298): amber, as anything Signal can't vouch for is, and half a ring for
+ * a glyph, because half of it is what Signal has.
+ */
+.ifocus-partread {
+  margin: 0 0 18px;
+  padding: 10px 16px 2px;
+  border-left: 2px solid var(--attention);
+  background: linear-gradient(90deg, rgb(255 159 67 / 0.06), transparent 70%);
+}
+.ifocus-partread h3 {
+  margin: 0 0 6px;
+  font-weight: 400;
+  color: var(--attention-ink);
+}
+.ifocus-partread p {
+  margin: 0 0 8px;
+  color: var(--text-soft);
+}
 /* An epic with every sub-issue closed (#134): ice, like work that's up for review. */
 .ifocus-closeout {
   margin: 0 0 18px;

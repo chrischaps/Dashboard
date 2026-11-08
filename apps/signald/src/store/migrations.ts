@@ -313,6 +313,13 @@ export const MIGRATIONS: readonly string[] = [
   /* 16 */ `
   ALTER TABLE session ADD COLUMN status_since TEXT;
   `,
+
+  // Migration 17 (#298): how many of an open epic's sub-issues its stored links don't hold, as
+  // GitHub counted more than the read gave. NULL when they hold them all, and for rows from
+  // before it, which the next poll reads again.
+  /* 17 */ `
+  ALTER TABLE issue ADD COLUMN sub_issues_unread INTEGER;
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

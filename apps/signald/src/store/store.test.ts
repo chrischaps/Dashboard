@@ -288,6 +288,27 @@ describe('Store', () => {
     second.close();
   });
 
+  it('keeps how many of an epic’s sub-issues went unread across a restart (migration 17, #298)', () => {
+    const path = tempDb();
+    const first = Store.open({ path });
+    const subIssueLinks = [
+      { n: 2, title: 'A', state: 'open' as const, blockedBy: null, dependsOn: [] },
+    ];
+    first.publishAll([
+      { kind: 'issue.updated', issue: { ...issue(1), subIssueLinks, subIssuesUnread: 50 } },
+      { kind: 'issue.updated', issue: { ...issue(3), subIssueLinks } },
+    ]);
+    const before = first.snapshot();
+    first.close();
+    const second = Store.open({ path });
+    const issues = second.snapshot().issues;
+    expect(issues['p#1']!.subIssuesUnread).toBe(50);
+    // Read whole, an epic carries no count, as the collector sends it.
+    expect('subIssuesUnread' in issues['p#3']!).toBe(false);
+    expect(issues).toEqual(before.issues);
+    second.close();
+  });
+
   it('keeps everything across a restart, and repaints well under 500 ms', () => {
     const path = tempDb();
     const first = Store.open({ path });

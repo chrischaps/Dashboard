@@ -179,13 +179,18 @@ describe('the epic graph in the launch form (#166)', () => {
   it('refuses to start a graph it can’t trust', () => {
     const none = new Set<number>();
     expect(epicBlocker(undefined, null, none)).toMatch(/hasn’t read this issue/);
-    expect(epicBlocker({ subIssueLinks: [] }, null, none)).toMatch(/sub-issues yet/);
+    expect(epicBlocker({ n: EPIC, subIssueLinks: [] }, null, none)).toMatch(/sub-issues yet/);
     const loop = {
       ...epic,
       subIssueLinks: [link(A, 'A', [B]), link(B, 'B', [A])],
     };
     expect(epicBlocker(loop, epicGraph(loop, issues()), none)).toMatch(/^Dependency cycle: #601/);
     expect(epicBlocker(epic, epicGraph(epic, issues()), none)).toBeNull();
+    // #298: a graph read in part would launch only what it holds.
+    const short = { ...epic, subIssuesUnread: 25 };
+    expect(epicBlocker(short, epicGraph(short, issues()), none)).toMatch(
+      /^Signal couldn't read 25 of #600's sub-issues/,
+    );
     expect(epicBlocker(epic, epicGraph(epic, issues()), new Set([A, B, C]))).toMatch(
       /already has a run/,
     );
