@@ -3,9 +3,12 @@ import {
   cycleHolding,
   cycleText,
   dependsOnIssues,
+  EPIC_FULL_TEXT,
+  epicFull,
   epicGraph,
   epicStage,
   isEpic,
+  partlyRead,
   saysDependsOn,
   subIssueProgress,
 } from './epics.ts';
@@ -62,6 +65,21 @@ describe('epics (#134)', () => {
       '1/1 sub-issue closed',
     );
     expect(subIssueProgress(issue())).toBeNull();
+  });
+
+  it("says when an epic is at GitHub's cap of 100 sub-issues (#298)", () => {
+    expect(epicFull(issue({ subIssues: { total: 99, completed: 0 } }))).toBe(false);
+    expect(epicFull(issue({ subIssues: { total: 100, completed: 48 } }))).toBe(true);
+    expect(epicFull(issue())).toBe(false);
+    expect(EPIC_FULL_TEXT).toMatch(/^full: .*new follow-ups can't be linked here$/);
+  });
+
+  it('says why an epic read in part is not to be trusted, and nothing for one read whole (#298)', () => {
+    expect(partlyRead({ n: 260 })).toBeNull();
+    expect(partlyRead({ n: 260, subIssuesUnread: 0 })).toBeNull();
+    expect(partlyRead({ n: 260, subIssuesUnread: 50 })).toBe(
+      "Signal couldn't read 50 of #260's sub-issues, so it won't run or close out the epic on part of it",
+    );
   });
 });
 

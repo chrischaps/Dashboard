@@ -35,6 +35,30 @@ export function subIssueProgress(i: Pick<Issue, 'subIssues'>): string | null {
   return `${sub.completed}/${sub.total} sub-issue${sub.total === 1 ? '' : 's'} closed`;
 }
 
+/**
+ * The most sub-issues GitHub lets one issue have (#298). Linking another to an epic that has
+ * them fails, so an agent filing a follow-up there has to file it as a plain issue instead.
+ */
+export const SUB_ISSUE_CAP = 100;
+
+/** Whether an epic holds as many sub-issues as GitHub allows (#298). */
+export const epicFull = (i: Pick<Issue, 'subIssues'>): boolean =>
+  (i.subIssues?.total ?? 0) >= SUB_ISSUE_CAP;
+
+/** What an epic's pane says when it's full (#298), beside a count that already reads 100. */
+export const EPIC_FULL_TEXT = "full: new follow-ups can't be linked here";
+
+/**
+ * Why the sub-issues Signal stored aren't the whole epic (#298), or null when they are. A graph
+ * read in part can't be trusted: what it leaves out is work nobody would launch, and a close-out
+ * that waits only on what it holds would start while that work is still open.
+ */
+export function partlyRead(epic: Pick<Issue, 'n' | 'subIssuesUnread'>): string | null {
+  const unread = epic.subIssuesUnread ?? 0;
+  if (unread <= 0) return null;
+  return `Signal couldn't read ${unread} of #${epic.n}'s sub-issues, so it won't run or close out the epic on part of it`;
+}
+
 // Dependency graph (#164). Running an epic (#163) launches each sub-issue once what it depends on
 // has closed, so it needs one answer: which are ready, and which wait on what. Dependencies have
 // two sources, GitHub's blocked-by relations and the `### Depends on` line Request Work writes in

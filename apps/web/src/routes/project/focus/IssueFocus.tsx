@@ -1,10 +1,14 @@
 import { Fragment, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { Link, useLocation } from 'react-router';
 import {
+  EPIC_FULL_TEXT,
+  epicFull,
   epicStage,
   issueKey,
+  partlyRead,
   subIssueProgress,
   type DecisionMemo,
+  type Issue,
   type PullRequest,
   type SubIssues,
 } from '@signal/shared';
@@ -91,6 +95,8 @@ export function IssueFocus({
           : '■ closed'
       : null,
     subIssueProgress({ subIssues }),
+    // #298: at GitHub's cap an agent's attempt to link a follow-up fails, so the pane says so.
+    state === 'open' && epicFull({ subIssues }) ? EPIC_FULL_TEXT : null,
     opened ? `opened ${age((now - Date.parse(opened)) / DAY)} ago` : null,
     detail?.author ? `by ${detail.author}` : null,
     detail ? `${detail.comments} ${detail.comments === 1 ? 'comment' : 'comments'}` : null,
@@ -144,6 +150,7 @@ export function IssueFocus({
             aria-label="Issue body"
             aria-busy={loaded.status === 'loading'}
           >
+            {state === 'open' && known && <PartlyRead epic={known} />}
             <EpicRun projectId={projectId} epic={issue} />
             {epic === 'closeout' && <CloseOut issue={issue} subIssues={subIssues!} />}
             {detail?.memo && <Memo memo={detail.memo} />}
@@ -254,6 +261,28 @@ function Memo({ memo }: { memo: DecisionMemo }) {
  * Done-when, the whole feature end to end, hasn't been tried yet. #101 sat here at 7/7 while
  * filing from Signal still failed.
  */
+/**
+ * An epic whose sub-issues Signal read only in part (#298): GitHub counted more than it gave.
+ * Signal won't launch it, add to its run, or start its close-out until a read holds them all, and
+ * this says why, where Run this epic… would otherwise look as if it simply hadn't tried.
+ */
+function PartlyRead({ epic }: { epic: Pick<Issue, 'n' | 'subIssuesUnread' | 'subIssueLinks'> }) {
+  const why = partlyRead(epic);
+  if (!why) return null;
+  const read = epic.subIssueLinks?.length ?? 0;
+  return (
+    <section className="ifocus-partread" role="note" aria-labelledby="ifocus-partread">
+      <h3 id="ifocus-partread" className="label">
+        ◐ read in part
+      </h3>
+      <p>
+        {why}. It holds {read} of them; the graph, a launch and the close-out all wait for a read
+        that holds every one.
+      </p>
+    </section>
+  );
+}
+
 function CloseOut({ issue, subIssues }: { issue: number; subIssues: SubIssues }) {
   return (
     <section className="ifocus-closeout" aria-labelledby="ifocus-closeout">

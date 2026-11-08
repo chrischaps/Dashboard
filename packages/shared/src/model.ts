@@ -82,6 +82,12 @@ export interface Issue {
    * carry it; absent until the collector has read them.
    */
   subIssueLinks?: SubIssueLink[];
+  /**
+   * How many of its sub-issues `subIssueLinks` doesn't hold (#298): GitHub counted more than the
+   * collector's page gave. Absent when the links hold them all. While it's set, the graph is
+   * part of the epic, so Signal neither launches it nor lets its close-out start.
+   */
+  subIssuesUnread?: number;
 }
 
 /** GitHub's `subIssuesSummary`: how many sub-issues an issue has, and how many are closed. */

@@ -44,6 +44,7 @@ import {
   issueKey,
   joinedAt,
   mergedOffDefault,
+  partlyRead,
   pausedOf,
   pullSubIssue,
   pausingOf,
@@ -1296,6 +1297,10 @@ export function launcher(deps: LauncherDeps): Launcher {
       if (!epic) return { ok: false, status: 404, error: `no issue #${body.epic} here` };
       if (!epic.subIssueLinks?.length)
         return { ok: false, status: 409, error: `#${body.epic} has no sub-issues Signal has read` };
+      // Part of the epic read (#298): what's missing would get no run, and the close-out
+      // would wait on none of it.
+      const unread = partlyRead(epic);
+      if (unread) return { ok: false, status: 409, error: unread };
       const graph = epicGraph(epic, state.issues);
       if (!graph.ok) return { ok: false, status: 409, error: graph.error };
       // A sub-issue that closed while its session sat idle is done, and holds nothing (#271).
@@ -1390,6 +1395,8 @@ export function launcher(deps: LauncherDeps): Launcher {
             ? `#${epicN}'s close-out has started, so its run takes nothing new`
             : `#${epicN} isn't running as an epic`,
         };
+      const unread = partlyRead(epic);
+      if (unread) return { ok: false, status: 409, error: unread };
       const graph = epicGraph(epic, state.issues);
       if (!graph.ok) return { ok: false, status: 409, error: graph.error };
       const members = epicMembers(Object.values(state.runs), projectId, epicN);
@@ -1515,6 +1522,9 @@ export function launcher(deps: LauncherDeps): Launcher {
         if (!graph) continue;
         let waitingOn: string[];
         if (hold.closeOut) {
+          // An epic read in part (#298) can't say every sub-issue in the run has closed: one
+          // past the page may be open, so its close-out stays held until a read holds them all.
+          if (partlyRead(state.issues[key]!)) continue;
           // A sub-issue linked after the launch isn't in the run until Chris adds it (#291), so
           // a run whose sessions file follow-ups as sub-issues still closes out by itself.
           const members = membersOf(run.projectId, hold.epic);
