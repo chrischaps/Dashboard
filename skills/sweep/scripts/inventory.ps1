@@ -115,6 +115,26 @@ foreach ($rk in $repos.Keys) {
     }
 }
 
+# Squash merges (#300): for each worktree on a closed issue whose commits git can't find in
+# the default branch, ask GitHub whether a merged pull request had this HEAD as its head.
+Phase 'merged pull requests'
+$mergedByRepo = @{}
+foreach ($rk in $repos.Keys) {
+    $info = $repos[$rk]
+    $states = $issuesByRepo[$rk]
+    $shas = @($worktrees | Where-Object {
+        (ConvertTo-NormPath $_.repo.path) -eq $rk -and $_.git.unmergedCount -gt 0 -and $_.wt.head -and
+        $_.issueNumber -and $states -and $states.ContainsKey($_.issueNumber) -and $states[$_.issueNumber].closed
+    } | ForEach-Object { $_.wt.head })
+    if ($shas.Count -eq 0) { continue }
+    $read = Read-MergedPullRequests $info.owner $info.name $shas
+    $mergedByRepo[$rk] = $read
+    if ($read.Failure) {
+        $where = $(if ($info.owner) { "$($info.owner)/$($info.name)" } else { $info.path })
+        [void]$warnings.Add("Couldn't read merged pull requests for ${where}, so a squash-merged worktree there stays in review: $($read.Failure)")
+    }
+}
+
 Phase 'Claude data for missing paths'
 $missing = @{}
 try {
@@ -198,6 +218,8 @@ foreach ($s in $sessions) {
 }
 
 Phase 'worktree verdicts'
+# What each worktree's verdict read, by path, for the caches built from it (#300).
+$factsByPath = @{}
 foreach ($w in $worktrees) {
     $rk = ConvertTo-NormPath $w.repo.path
     $claims = $claimsByRepo[$rk]
@@ -205,11 +227,19 @@ foreach ($w in $worktrees) {
     if ($w.issueNumber -and $issuesByRepo.ContainsKey($rk) -and $issuesByRepo[$rk].ContainsKey($w.issueNumber)) { $issue = $issuesByRepo[$rk][$w.issueNumber] }
     $live = @(Get-SessionsIn $w.wt.path $sessions)
     $lock = Get-WorktreeLock $w.wt $table
+    $merged = $mergedByRepo[$rk]
+    $mergedPr = $null
+    if ($merged -and $w.wt.head -and $merged.Merged.ContainsKey($w.wt.head)) {
+        $m = $merged.Merged[$w.wt.head]
+        $mergedPr = [ordered]@{ number = $m.number; headRefOid = $w.wt.head; baseRefName = $m.baseRefName; mergedAt = $m.mergedAt }
+    }
     $e = [pscustomobject]@{
         locked = $w.wt.locked; lock = $lock; prunable = $w.wt.prunable; git = $w.git; issueNumber = $w.issueNumber; issue = $issue
         claimsKnown = ($null -ne $claims); claim = $(if ($claims -and $w.issueNumber -and $claims.ContainsKey($w.issueNumber)) { $claims[$w.issueNumber] } else { $null })
         liveSessions = $live; defaultRef = $w.repo.defaultRef; usedBy = @(Get-ProcessesUsing $table $w.wt.path)
+        mergedPr = $mergedPr; mergedPrKnown = $(if ($merged) { -not $merged.Failure } else { $null })
     }
+    $factsByPath[(ConvertTo-NormPath $w.wt.path)] = $e
     $vr = Get-WorktreeVerdict $e
     $gone = ($w.wt.prunable -or -not $w.git.exists)
     $lockNote = $(if ($lock.stale) { 'git worktree unlock clears the dead lock first; git refuses a locked worktree. ' } else { '' })
@@ -235,7 +265,8 @@ foreach ($w in $worktrees) {
             exists = $w.git.exists; issueNumber = $w.issueNumber; defaultRef = $w.repo.defaultRef
             dirtyCount = $w.git.dirtyCount; dirtySample = $w.git.dirtySample
             aheadCount = $w.git.aheadCount; unmergedCount = $w.git.unmergedCount; onDefault = $w.git.onDefault
-            claimsKnown = $e.claimsKnown; claim = $e.claim; usedBy = $e.usedBy
+            claimsKnown = $e.claimsKnown; claim = $e.claim; claimLive = (Test-ClaimLive $e); usedBy = $e.usedBy
+            mergedPr = $mergedPr
             liveSessions = @($live | ForEach-Object { [ordered]@{ sessionId = $_.sessionId; name = $_.name; status = $_.status } })
             lastCommitAt = $w.git.lastCommitAt; lastIndexWriteAt = $w.git.lastIndexWriteAt; files = (FilesOf $w.wt.path); targetBytes = $targetBytes
         }
@@ -254,7 +285,9 @@ foreach ($w in $worktrees) {
                 isLink = $target.isLink; ignored = $target.ignored; trackedCount = $target.trackedCount
                 lastWriteAt = $target.lastWriteAt
                 hoursSinceWrite = $(if ($null -ne $target.hoursSinceWrite) { [math]::Round($target.hoursSinceWrite, 1) } else { $null })
-                locked = $w.wt.locked; claimsKnown = $e.claimsKnown; claim = $e.claim; usedBy = $e.usedBy
+                locked = $w.wt.locked; lockReason = $lock.reason; lockPid = $lock.pid; lockPidAlive = $lock.pidAlive
+                issueClosed = [bool]($issue -and $issue.closed)
+                claimsKnown = $e.claimsKnown; claim = $e.claim; claimLive = (Test-ClaimLive $e); usedBy = $e.usedBy
                 liveSessions = @($live | ForEach-Object { [ordered]@{ sessionId = $_.sessionId; name = $_.name; status = $_.status } })
                 files = $(if (-not $target.isLink) { FilesOf $target.path } else { $null })
             }
@@ -264,15 +297,26 @@ foreach ($w in $worktrees) {
 }
 
 Phase 'cargo caches and repo targets'
+# The places a cache can have been built from (#300): every worktree, with what its verdict
+# read, and every main checkout.
+$cachePlaces = @($worktrees | ForEach-Object {
+        [pscustomobject]@{ path = $_.wt.path; kind = 'worktree'; label = (Split-Path -Leaf $_.wt.path); facts = $factsByPath[(ConvertTo-NormPath $_.wt.path)] }
+    }) + @($repos.Values | ForEach-Object { [pscustomobject]@{ path = $_.path; kind = 'repo'; label = (Split-Path -Leaf $_.path); facts = $null } })
 foreach ($c in $caches) {
     $last = Get-LastWrite $c
-    $e = [pscustomobject]@{ usedBy = @(Get-ProcessesUsing $table $c); hoursSinceWrite = ($now - $last).TotalHours }
+    $owners = @(Resolve-CacheOwners (Get-CacheSources $c) $cachePlaces)
+    $e = [pscustomobject]@{ usedBy = @(Get-ProcessesUsing $table $c); hoursSinceWrite = ($now - $last).TotalHours; owners = $owners }
     $vr = Get-CacheVerdict $e
     [void]$items.Add([ordered]@{
         id = "cache:$(ConvertTo-NormPath $c)"; kind = 'cargo-cache'; verdict = $vr[0]; reason = $vr[1]
         label = (Split-Path -Leaf $c); path = $c; repo = $null; issue = $null
         sizeBytes = (SizeOf $c); ramBytes = $null
-        evidence = [ordered]@{ lastWriteAt = $last.ToString('o'); hoursSinceWrite = [math]::Round($e.hoursSinceWrite, 1); usedBy = $e.usedBy; files = (FilesOf $c) }
+        evidence = [ordered]@{
+            lastWriteAt = $last.ToString('o'); hoursSinceWrite = [math]::Round($e.hoursSinceWrite, 1); usedBy = $e.usedBy; files = (FilesOf $c)
+            builtFor = @($owners | ForEach-Object {
+                    [ordered]@{ kind = $_.kind; path = $_.path; issueNumber = $(if ($_.facts) { $_.facts.issueNumber } else { $null }); sample = $_.sample; holds = (Get-CacheOwnerHold $_) }
+                })
+        }
         action = [ordered]@{ type = 'delete-dir'; manual = $false; command = @('cmd', '/c', 'rd', '/s', '/q', $c); note = 'A build cache; cargo rebuilds it on the next build.' }
     })
 }

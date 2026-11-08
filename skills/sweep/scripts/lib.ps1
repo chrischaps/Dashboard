@@ -338,6 +338,63 @@ function Get-IssueStates([string]$Owner, [string]$Name, [int[]]$Numbers) {
     return (Read-IssueStates $Owner $Name $Numbers).States
 }
 
+# A squash or rebase merge puts a branch's work in main under new commits, so `git cherry`
+# never finds it and the worktree reads as unmerged for good (#300). What proves it merged is
+# GitHub: a merged pull request whose head was exactly this commit. Only that counts, so a
+# commit made after the merge, or one never pushed, is still unmerged. One GraphQL call per 40
+# commits, with the oids as variables, since a query can't hold double quotes (see above).
+# Returns:
+#   Merged   sha -> { number, baseRefName, mergedAt } for each sha that is a merged PR's head
+#   Failure  why a read failed; $null when every sha was read
+# SWEEP_TEST_MERGED names a file mapping shas to a PR number (`{ "<sha>": 7 }`).
+function Read-MergedPullRequests([string]$Owner, [string]$Name, [string[]]$Shas) {
+    $read = [pscustomobject]@{ Merged = @{}; Failure = $null }
+    $all = @($Shas | Where-Object { $_ -match '^[0-9a-f]{40}$' } | Select-Object -Unique)
+    if ($all.Count -eq 0) { return $read }
+    if ($env:SWEEP_TEST_MERGED) {
+        $map = Get-Content -LiteralPath $env:SWEEP_TEST_MERGED -Raw | ConvertFrom-Json
+        foreach ($s in $all) {
+            $n = $map."$s"
+            if ($n) { $read.Merged[$s] = [ordered]@{ number = [int]$n; baseRefName = 'main'; mergedAt = $null } }
+        }
+        return $read
+    }
+    if (-not $Owner) { $read.Failure = "its origin isn't on GitHub, so no merged pull request can be read."; return $read }
+    $gh = $(if ($env:SWEEP_TEST_GH) { $env:SWEEP_TEST_GH } else { 'gh' })
+    for ($at = 0; $at -lt $all.Count; $at += 40) {
+        $chunk = @($all[$at..([math]::Min($at + 39, $all.Count - 1))])
+        $vars = @(); $fields = @(); $ghArgs = @()
+        for ($i = 0; $i -lt $chunk.Count; $i++) {
+            $vars += "`$h${i}: GitObjectID!"
+            $fields += "c${i}: object(oid: `$h${i}) { ... on Commit { associatedPullRequests(first: 10) { nodes { number merged headRefOid baseRefName mergedAt } } } }"
+            $ghArgs += '-f'; $ghArgs += "h$i=$($chunk[$i])"
+        }
+        $q = 'query($o: String!, $n: String!, ' + ($vars -join ', ') + ') { repository(owner: $o, name: $n) { ' + ($fields -join ' ') + ' } }'
+        $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+        $lines = @(); $thrown = $null
+        try { $lines = @(& $gh api graphql -f "query=$q" -f "o=$Owner" -f "n=$Name" @ghArgs 2>&1) } catch { $thrown = $_.Exception.Message }
+        $ErrorActionPreference = $prev
+        $outs = @($lines | Where-Object { $_ -isnot [Management.Automation.ErrorRecord] } | ForEach-Object { "$_" }) -join "`n"
+        $errs = @($lines | Where-Object { $_ -is [Management.Automation.ErrorRecord] } | ForEach-Object { "$_" }) -join ' '
+        $data = $null
+        try { if ($outs) { $data = ConvertFrom-Json $outs } } catch { $data = $null }
+        $repo = $(if ($data -and $data.data) { $data.data.repository } else { $null })
+        # A commit GitHub has never seen is null with a NOT_FOUND error: unmerged, not a failure.
+        $other = @($(if ($data) { @($data.errors | Where-Object { $_ -and $_.type -ne 'NOT_FOUND' } | ForEach-Object { [string]$_.message }) }))
+        if (-not $repo -or $other.Count) {
+            $read.Failure = Format-ReadCause $(if ($thrown) { $thrown } elseif ($other.Count) { $other -join '; ' } elseif ($errs) { $errs } else { 'gh answered with no repository.' })
+        }
+        if (-not $repo) { continue }
+        for ($i = 0; $i -lt $chunk.Count; $i++) {
+            $node = $repo."c$i"
+            if (-not $node -or -not $node.associatedPullRequests) { continue }
+            $pr = @($node.associatedPullRequests.nodes | Where-Object { $_.merged -and $_.headRefOid -eq $chunk[$i] }) | Select-Object -First 1
+            if ($pr) { $read.Merged[$chunk[$i]] = [ordered]@{ number = [int]$pr.number; baseRefName = $pr.baseRefName; mergedAt = $pr.mergedAt } }
+        }
+    }
+    return $read
+}
+
 # The test seams (execute.test.ps1). SWEEP_TEST_AGENTS names a file that stands in for
 # `claude agents --json`, and SWEEP_TEST_ISSUES one that maps issue numbers to a state
 # (`{ "12": "CLOSED" }`), for a repo whose origin is a local folder rather than GitHub. They
@@ -400,6 +457,7 @@ function Get-WorktreeIssueNumber($Wt) {
 function Get-WorktreeGit($Wt, [string]$DefaultRef) {
     $g = [ordered]@{
         exists = (Test-Path -LiteralPath $Wt.path -PathType Container)
+        head = $Wt.head
         dirtyCount = $null; dirtySample = @()
         aheadCount = $null; unmergedCount = $null; onDefault = $null
         lastCommitAt = $null; lastIndexWriteAt = $null
@@ -456,10 +514,24 @@ function Get-WorktreeLock($Wt, $Table) {
     return $lock
 }
 
+# A claim guards an issue someone is working on. Once the issue is closed it guards nothing
+# (the claim kit's own rule: `scripts/issue.sh reap` deletes it), and it is left behind only in
+# a repo whose reaper didn't run (#300). So a claim is live unless its issue is read as closed.
+function Test-ClaimLive($E) {
+    return [bool]($E.claim -and -not ($E.issue -and $E.issue.closed))
+}
+
+function Get-ClaimNote($E) {
+    if ($E.claim -and -not (Test-ClaimLive $E)) { return " Its claim branch claim/issue-$($E.issueNumber) outlived the issue; ``scripts/issue.sh reap`` in that repo clears it." }
+    return ''
+}
+
 # The verdict rules. Order matters: anything that holds work or might be in use is
 # decided before the issue state is even looked at. A stale lock holds nothing, so the
 # rules after it decide, and a session that might be resumed is still kept by them
-# when its issue is open, its claim is live, or its work is unmerged.
+# when its issue is open, its claim is live, or its work is unmerged. Commits git can't
+# find in the default branch count as merged only when GitHub says a merged pull request's
+# head is this very HEAD ($E.mergedPr, #300), which a squash merge leaves.
 function Get-WorktreeVerdict($E) {
     $stale = ($E.locked -and $E.lock -and $E.lock.stale)
     if ($E.locked -and -not $stale) {
@@ -474,7 +546,8 @@ function Get-WorktreeVerdict($E) {
         return @('keep', "A Claude session is open in it: $names.")
     }
     if ($null -eq $E.claimsKnown -or -not $E.claimsKnown) { return @('review', "Couldn't reach origin to check for claim branches.") }
-    if ($E.claim) { return @('keep', "Issue #$($E.issueNumber) has a live claim (claim/issue-$($E.issueNumber)).") }
+    if (Test-ClaimLive $E) { return @('keep', "Issue #$($E.issueNumber) has a live claim (claim/issue-$($E.issueNumber)).") }
+    $claimNote = Get-ClaimNote $E
     if ($E.prunable -or -not $E.git.exists) { return @('safe', "The directory is gone; only its worktree record is left to prune.$staleNote") }
     if ($null -eq $E.issueNumber) { return @('keep', 'Not tied to one issue (no issue-N branch, and no issue number in its name).') }
     if (-not $E.issue) { return @('review', "Couldn't read the state of #$($E.issueNumber).") }
@@ -482,8 +555,15 @@ function Get-WorktreeVerdict($E) {
     if ($null -eq $E.git.dirtyCount) { return @('review', "Couldn't read git status.") }
     if ($null -eq $E.git.unmergedCount) { return @('review', "Couldn't compare with $($E.defaultRef).") }
     if ($E.git.dirtyCount -gt 0) { return @('review', "$($E.git.dirtyCount) uncommitted file(s).") }
-    if ($E.git.unmergedCount -gt 0) { return @('review', "$($E.git.unmergedCount) commit(s) not in $($E.defaultRef).") }
-    return @('safe', "#$($E.issueNumber) is closed; clean, nothing unmerged, no claim, no session.$staleNote")
+    $merged = ($E.git.unmergedCount -gt 0 -and $E.mergedPr -and $E.mergedPr.headRefOid -and $E.mergedPr.headRefOid -eq $E.git.head)
+    if ($E.git.unmergedCount -gt 0 -and -not $merged) {
+        $why = $(if ($null -ne $E.mergedPrKnown -and -not $E.mergedPrKnown) { " Couldn't ask GitHub whether a pull request merged them." } else { ' No merged pull request has this HEAD as its head.' })
+        return @('review', "$($E.git.unmergedCount) commit(s) not in $($E.defaultRef).$why")
+    }
+    if ($merged) {
+        return @('safe', "#$($E.issueNumber) is closed and clean; its $($E.git.unmergedCount) commit(s) were merged as pull request #$($E.mergedPr.number), whose head is this HEAD. No live claim, no session.$claimNote$staleNote")
+    }
+    return @('safe', "#$($E.issueNumber) is closed; clean, nothing unmerged, no live claim, no session.$claimNote$staleNote")
 }
 
 # ---------------------------------------------------------------- caches
@@ -515,9 +595,147 @@ function Get-ProcessesUsing($Table, [string]$Dir) {
         ForEach-Object { '{0} ({1})' -f $_.Name, $_.ProcessId })
 }
 
+# What a cargo cache was built from (#300). Cargo writes a dep-info file (`<name>.d`) beside
+# every artifact, and its first line names each source file it read, by absolute path: so
+# `target-391\debug\flint.d` says it was built from Flint's signal-391-231b worktree. The
+# top-level .d files of each profile are read first (one per binary or library, rewritten on
+# every build); only when they name nothing, the newest few in deps\. Sources under ~/.cargo,
+# ~/.rustup or the cache itself (a build script's OUT_DIR) say nothing about who built it.
+function Get-CacheSources([string]$Dir, [int]$Max = 100) {
+    $files = New-Object System.Collections.ArrayList
+    $profiles = New-Object System.Collections.ArrayList
+    foreach ($c in @(Get-ChildItem -LiteralPath $Dir -Directory -Force -ErrorAction SilentlyContinue)) {
+        [void]$profiles.Add($c.FullName)
+        foreach ($cc in @(Get-ChildItem -LiteralPath $c.FullName -Directory -Force -ErrorAction SilentlyContinue)) {
+            if ($cc.Name -notin 'deps', 'build', 'incremental', '.fingerprint', 'examples') { [void]$profiles.Add($cc.FullName) }
+        }
+    }
+    foreach ($p in $profiles) {
+        foreach ($f in @(Get-ChildItem -LiteralPath $p -Filter '*.d' -File -Force -ErrorAction SilentlyContinue)) { [void]$files.Add($f.FullName) }
+    }
+    $sources = Read-DepInfoSources $files $Dir $Max
+    if ($sources.Count -eq 0) {
+        $deps = @($profiles | ForEach-Object { Join-Path $_ 'deps' } | Where-Object { Test-Path -LiteralPath $_ -PathType Container } |
+            ForEach-Object { Get-ChildItem -LiteralPath $_ -Filter '*.d' -File -Force -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 12 } |
+            ForEach-Object { $_.FullName })
+        $sources = Read-DepInfoSources $deps $Dir $Max
+    }
+    return @($sources)
+}
+
+function Read-DepInfoSources([string[]]$Files, [string]$Dir, [int]$Max) {
+    $seen = @{}
+    $out = New-Object System.Collections.ArrayList
+    $self = ConvertTo-NormPath $Dir
+    foreach ($f in $Files) {
+        $line = $null
+        try {
+            $sr = New-Object IO.StreamReader($f)
+            try { $line = $sr.ReadLine() } finally { $sr.Dispose() }
+        } catch { continue }
+        if (-not $line) { continue }
+        $at = $line.IndexOf(': ')
+        if ($at -lt 0) { continue }
+        # Make's escaping: a space inside a path is `\ `.
+        $mark = [string][char]1
+        foreach ($tok in ($line.Substring($at + 2).Replace('\ ', $mark) -split ' ')) {
+            $path = $tok.Replace($mark, ' ').Trim()
+            if (-not $path -or $path -notmatch '^[A-Za-z]:[\\/]') { continue }
+            $n = ConvertTo-NormPath $path
+            if ($n -match '/\.cargo/|/\.rustup/' -or (Test-PathWithin $n $self) -or $seen.ContainsKey($n)) { continue }
+            $seen[$n] = $true
+            [void]$out.Add($path)
+            if ($out.Count -ge $Max) { return @($out) }
+        }
+    }
+    return @($out)
+}
+
+# Who a cache was built for: each source maps to the longest known worktree or main checkout
+# that holds it, else to a folder that is still there, or to one that is gone. $Places is
+# @{ path; kind = 'worktree' | 'repo'; label; facts }, where a worktree's facts are what
+# Get-WorktreeVerdict reads.
+function Resolve-CacheOwners([string[]]$Sources, $Places) {
+    $owners = [ordered]@{}
+    # By normalized path, so a source finds its place by walking up its own folders: the first
+    # folder that is a place is the longest one that holds it.
+    $byPath = @{}
+    foreach ($p in $Places) { $k = ConvertTo-NormPath $p.path; if ($k -and -not $byPath.ContainsKey($k)) { $byPath[$k] = $p } }
+    $dirs = @{}
+    foreach ($s in $Sources) {
+        $dir = ConvertTo-NormPath $s
+        $at = $dir.LastIndexOf('/'); if ($at -gt 0) { $dir = $dir.Substring(0, $at) }
+        if ($dirs.ContainsKey($dir)) { continue }
+        $dirs[$dir] = $true
+        $place = $null
+        $up = $dir
+        while ($up) {
+            if ($byPath.ContainsKey($up)) { $place = $byPath[$up]; break }
+            $at = $up.LastIndexOf('/')
+            if ($at -le 0) { break }
+            $up = $up.Substring(0, $at)
+        }
+        if ($place) {
+            $k = "$($place.kind):$(ConvertTo-NormPath $place.path)"
+            if (-not $owners.Contains($k)) { $owners[$k] = [pscustomobject]@{ kind = $place.kind; path = $place.path; label = $place.label; facts = $place.facts; sample = $s } }
+            continue
+        }
+        $kind = $(if (Test-Path -LiteralPath $s) { 'elsewhere' } else { 'gone' })
+        if (-not $owners.Contains($kind)) { $owners[$kind] = [pscustomobject]@{ kind = $kind; path = $null; label = $null; facts = $null; sample = $s } }
+    }
+    return @($owners.Values)
+}
+
+# Why a worktree a cache was built for may still build into it, or $null when nobody can:
+# its issue is closed (or its folder is gone) and no session, process, live claim or live
+# lock is in it. Uncommitted or unmerged work doesn't matter here, as for a target/.
+function Get-CacheOwnerHold($Owner) {
+    switch ($Owner.kind) {
+        'gone' { return $null }
+        'repo' { return "it was built from the main checkout $($Owner.label), which may build into it again" }
+        'elsewhere' { return "it was built from $($Owner.sample), which is still there" }
+    }
+    $E = $Owner.facts
+    if (-not $E) { return "it was built from $($Owner.label), which couldn't be read" }
+    if ($E.prunable -or ($E.git -and -not $E.git.exists)) { return $null }
+    if ($E.usedBy -and $E.usedBy.Count -gt 0) { return "$($Owner.label) is in use by $($E.usedBy -join ', ')" }
+    if ($E.liveSessions -and $E.liveSessions.Count -gt 0) { return "a Claude session is open in $($Owner.label)" }
+    if ($E.locked -and -not ($E.lock -and $E.lock.stale)) { return "$($Owner.label) is locked" }
+    if (-not $E.claimsKnown) { return "couldn't check $($Owner.label) for a claim" }
+    if (Test-ClaimLive $E) { return "#$($E.issueNumber) has a live claim" }
+    if ($null -eq $E.issueNumber) { return "$($Owner.label) is tied to no issue" }
+    if (-not $E.issue) { return "couldn't read the state of #$($E.issueNumber)" }
+    if (-not $E.issue.closed) { return "#$($E.issueNumber) is open" }
+    return $null
+}
+
+function Format-CacheOwner($Owner) {
+    switch ($Owner.kind) {
+        'gone' { return 'a folder that is gone' }
+        'worktree' {
+            if ($Owner.facts -and $Owner.facts.issueNumber) { return "$($Owner.label) (#$($Owner.facts.issueNumber))" }
+            return $Owner.label
+        }
+        default { return $Owner.label }
+    }
+}
+
+# $E: usedBy, hoursSinceWrite, and owners (Resolve-CacheOwners; empty when no dep-info says).
+# A cache written in the last day may be someone's build, unless every source it was built from
+# is in a worktree nobody can build in any more, or is gone (#300). Then how recently it was
+# written says nothing: it was the last build of finished work.
 function Get-CacheVerdict($E) {
     if ($E.usedBy.Count -gt 0) { return @('keep', "In use by $($E.usedBy -join ', ').") }
-    if ($E.hoursSinceWrite -lt 24) { return @('review', ('Written {0:N0} h ago; it may still be in use.' -f $E.hoursSinceWrite)) }
+    $owners = @($E.owners | Where-Object { $_ })
+    if ($owners.Count -gt 0) {
+        $holds = @($owners | ForEach-Object { Get-CacheOwnerHold $_ } | Where-Object { $_ })
+        $for = ($owners | ForEach-Object { Format-CacheOwner $_ }) -join ', '
+        if ($holds.Count -eq 0) {
+            return @('safe', ('A rebuildable cargo cache built only for {0}: finished, and nothing is in it. Last written {1:N0} h ago.' -f $for, $E.hoursSinceWrite))
+        }
+        if ($E.hoursSinceWrite -lt 24) { return @('review', ('Written {0:N0} h ago, and {1}.' -f $E.hoursSinceWrite, $holds[0])) }
+    }
+    if ($E.hoursSinceWrite -lt 24) { return @('review', ('Written {0:N0} h ago; it may still be in use, and no dep-info in it says what it was built for.' -f $E.hoursSinceWrite)) }
     return @('safe', ('A rebuildable cargo cache, last written {0:N0} days ago.' -f ($E.hoursSinceWrite / 24)))
 }
 
@@ -558,9 +776,15 @@ function Get-WorktreeTargetVerdict($E, $T) {
         $names = ($E.liveSessions | ForEach-Object { '"{0}" ({1})' -f $_.name, $_.status }) -join ', '
         return @('keep', "A Claude session is open in it: $names.")
     }
-    if ($E.locked) { return @('keep', 'The worktree is locked.') }
+    # A lock is passed over only when it names a Claude session that is gone (#256), as for the
+    # worktree itself (#300: such a lock used to keep the target/ whatever the worktree's verdict).
+    if ($E.locked -and -not ($E.lock -and $E.lock.stale)) {
+        if ($E.lock -and $E.lock.reason) { return @('keep', "The worktree is locked: $($E.lock.reason)") }
+        return @('keep', 'The worktree is locked.')
+    }
     if ($null -eq $E.claimsKnown -or -not $E.claimsKnown) { return @('review', "Couldn't reach origin to check for claim branches.") }
-    if ($E.claim) { return @('keep', "Issue #$($E.issueNumber) has a live claim (claim/issue-$($E.issueNumber)).") }
+    if (Test-ClaimLive $E) { return @('keep', "Issue #$($E.issueNumber) has a live claim (claim/issue-$($E.issueNumber)).") }
+    $claimNote = Get-ClaimNote $E
     # An open issue with no claim is work someone may come back to, and it's the rebuild that
     # would cost them. So it waits for a yes, and so does an issue that can't be read.
     if ($E.issueNumber -and -not $E.issue) { return @('review', "Couldn't read the state of #$($E.issueNumber).") }
@@ -568,8 +792,14 @@ function Get-WorktreeTargetVerdict($E, $T) {
     # The worktree itself is safe to remove (#277): closed, clean, every commit merged, and no
     # claim, session or process. Nobody is working here, and Sweep would take the whole folder,
     # so how recently it built doesn't hold back its build output alone.
-    if ($E.worktreeSafe) { return @('safe', "#$($E.issueNumber) is closed and its worktree is safe to remove; only the build output goes, and the worktree stays.") }
-    if ($T.hoursSinceWrite -lt 24) { return @('review', ('Written {0:N0} h ago; a rebuild would cost whoever is working here.' -f $T.hoursSinceWrite)) }
+    if ($E.worktreeSafe) { return @('safe', "#$($E.issueNumber) is closed and its worktree is safe to remove; only the build output goes, and the worktree stays.$claimNote") }
+    # Its issue is closed and nothing above holds it: no session, process, live claim or live
+    # lock. Nobody is building here, so a build from the last day is the last build of finished
+    # work, not someone's next one (#300). Only an untied worktree still waits a day.
+    if ($E.issueNumber -and $E.issue.closed) {
+        return @('safe', ("#$($E.issueNumber) is closed and nothing is in its worktree (no session, process, live claim or lock), so its build output is done with, though last written {0:N0} h ago. The worktree and its work stay.$claimNote" -f $T.hoursSinceWrite))
+    }
+    if ($T.hoursSinceWrite -lt 24) { return @('review', ('Written {0:N0} h ago, and the worktree is tied to no issue, so it may be someone''s build.' -f $T.hoursSinceWrite)) }
     return @('safe', ('Git-ignored build output, last written {0:N0} days ago, with nothing using it. The worktree and its work stay.' -f ($T.hoursSinceWrite / 24)))
 }
 
