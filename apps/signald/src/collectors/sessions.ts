@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { execa, type ResultPromise } from 'execa';
 import type { Session, SessionStatus, SignalEvent, Snapshot } from '@signal/shared';
 import { key } from '../registry/scan.js';
-import { run } from '../run.js';
+import { run, spawnable } from '../run.js';
 import type { Collector } from './collector.js';
 import { claudeProblem } from './problems.js';
 import type { SourceProblem } from '@signal/shared';
@@ -303,13 +303,17 @@ export function processTable(): { rss: MemoryReader; close: () => void } {
   let queue = Promise.resolve();
 
   const open = () => {
-    const child = execa('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '-'], {
-      shell: false,
-      reject: false,
-      buffer: false,
-      stdin: 'pipe',
-      windowsHide: true,
-    });
+    const child = execa(
+      spawnable('powershell.exe'),
+      ['-NoProfile', '-NonInteractive', '-Command', '-'],
+      {
+        shell: false,
+        reject: false,
+        buffer: false,
+        stdin: 'pipe',
+        windowsHide: true,
+      },
+    );
     child.stdout!.setEncoding('utf8');
     child.stdout!.on('data', (chunk: string) => {
       buffered += chunk;
