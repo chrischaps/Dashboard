@@ -197,15 +197,33 @@ export function parsePorcelain(stdout: string): PorcelainWorktree[] {
 }
 
 /**
- * The issue a worktree is for: `issue-325` or `issue/325` in the branch, else a trailing number
- * of up to five digits on the folder (`TheCapitol-410`). Other numbers in a branch, like `m0-3`,
- * aren't issues, and neither is a session worktree's random suffix (`m0-3-store-253489`).
+ * The issue a worktree is for: `issue-325` or `issue/325` in the branch; else the issue in a
+ * name Signal's launcher made (`signal-804-6951`, below); else a trailing number of up to five
+ * digits on the folder (`TheCapitol-410`). Other numbers in a branch, like `m0-3`, aren't
+ * issues, and neither is a session worktree's random suffix (`m0-3-store-253489`).
  */
 export function issueNumber(entry: Pick<PorcelainWorktree, 'path' | 'branch'>): number | null {
   const fromBranch = entry.branch?.match(/(?:^|\/)issue[-/_]?(\d+)/i);
   if (fromBranch) return Number(fromBranch[1]);
-  const fromFolder = basename(entry.path).match(/-(\d{1,5})$/);
+  const folder = basename(entry.path);
+  const launched = launchedIssues(folder) ?? launchedIssues(entry.branch ?? '');
+  if (launched) return launched.length === 1 ? launched[0]! : null;
+  const fromFolder = folder.match(/-(\d{1,5})$/);
   return fromFolder ? Number(fromFolder[1]) : null;
+}
+
+/**
+ * #310: the issues in a worktree name from `worktreeName()` (actions/launch.ts): `signal-`, the
+ * issue numbers, and four random hex digits, the branch with `worktree-` in front. The suffix
+ * can be all digits (`signal-804-6951`), which the trailing-number rule read as #6951, so a
+ * `signal-` name is read only this way. Null when the name isn't one; empty for a skill's
+ * worktree (`signal-sweep-ab12`), which serves no issue.
+ */
+function launchedIssues(name: string): number[] | null {
+  const m = /^(?:worktree-)?signal-(.+)-[0-9a-f]{4}$/i.exec(name);
+  if (!m) return null;
+  const parts = m[1]!.split('-');
+  return parts.every((p) => /^\d+$/.test(p)) ? parts.map(Number) : [];
 }
 
 /**

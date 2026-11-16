@@ -20,6 +20,13 @@ export type CleanOnClose = 'worktrees' | 'targets' | 'off';
 export const CLEAN_ON_CLOSE: readonly CleanOnClose[] = ['worktrees', 'targets', 'off'];
 export const DEFAULT_CLEAN_ON_CLOSE: CleanOnClose = 'worktrees';
 
+/**
+ * #310: how many minutes a background session may sit idle on a closed issue before signald's
+ * retirer stops it, for a project that doesn't set `retireAfterMinutes` (a number, or `"off"`).
+ * Its work is done once the issue closes; idle, it still held ~0.4 of a core.
+ */
+export const DEFAULT_RETIRE_AFTER_MINUTES = 30;
+
 /** One closed issue's worktree, and what the cleanup made of it. */
 export interface CleanupPick {
   path: string;

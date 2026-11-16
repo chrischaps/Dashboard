@@ -1,7 +1,7 @@
 import { serve } from '@hono/node-server';
 import { basename, join } from 'node:path';
 import { claudeCli } from './actions/claude.js';
-import { retirer } from './actions/retire.js';
+import { retireMinutes, retirer } from './actions/retire.js';
 import { endOrphanedSkillRuns, runsOf } from './actions/runs.js';
 import { DEFAULT_CLEAN_ON_CLOSE } from '@signal/shared';
 import { configuredVault, createApp } from './app.js';
@@ -141,7 +141,7 @@ function projectSettings(projectId: string) {
   return projectConfigFor(registryConfig, projectId, project && basename(project.path));
 }
 function retireAfter(projectId: string): number | null {
-  return projectSettings(projectId).retireAfterMinutes ?? null;
+  return retireMinutes(projectSettings(projectId).retireAfterMinutes);
 }
 
 const stopCollectors = await startCollectors(store, collectors);
