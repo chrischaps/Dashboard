@@ -419,6 +419,26 @@ describe('cleanupOnClose', () => {
     );
     store.close();
   });
+
+  it('skips the claude purge dry runs, which it never uses (#304)', async () => {
+    const store = Store.open({ path: ':memory:' });
+    const state = fixture({ 218: 'closed' });
+    const { calls, powershell } = setup([], state);
+    const collector = cleanupOnClose({
+      mode: () => 'worktrees',
+      powershell,
+      runs: runsOf(store),
+      dir: join(dir, 'sweep'),
+      vaultDir: () => null,
+      intervalMs: 1_000,
+      log: () => {},
+    });
+    await runFor(30, () =>
+      collector.start({ ...contextFor(store, 'cleanup'), snapshot: () => state }),
+    );
+    expect(calls[0]!.args).toContain('-SkipClaudeData');
+    store.close();
+  });
 });
 
 describe('cleanOnClose', () => {

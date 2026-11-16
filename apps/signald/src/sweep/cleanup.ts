@@ -123,6 +123,9 @@ export function cleanupOnClose(options: CleanupOptions): Collector {
           files.plan,
           '-TargetsForFile',
           files.targetsFor,
+          // Cleanup takes only worktrees and their target/, so it skips the `claude purge`
+          // dry runs, which took 9-17 minutes of every inventory (#304).
+          '-SkipClaudeData',
         ];
         log(`#${due.map((c) => c.issueN).join(', #')} closed: taking an inventory`);
         // Looked at now, whatever happens next: an inventory that fails waits `retryMs` too,
@@ -137,8 +140,8 @@ export function cleanupOnClose(options: CleanupOptions): Collector {
           plan = await readSweepPlan(files.plan);
         } catch {
           const said = (inv.stderr || inv.stdout).trim();
-          const stale = /TargetsForFile/.test(said)
-            ? ' The installed sweep skill predates #277: sync ~/.claude/skills/sweep from skills/sweep.'
+          const stale = /TargetsForFile|SkipClaudeData/.test(said)
+            ? ' The installed sweep skill is older than signald: sync ~/.claude/skills/sweep from skills/sweep.'
             : '';
           throw new Error(
             `inventory.ps1 wrote no plan (exit ${inv.exitCode}).${stale} ${said.slice(-500)}`,
