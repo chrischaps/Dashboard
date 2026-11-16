@@ -550,6 +550,22 @@ describe('parsing', () => {
     expect(issueNumber({ path: '/x/Modular-nightly', branch: null })).toBe(null);
   });
 
+  it('reads the issue in a worktree Signal launched, never its random suffix (#310)', () => {
+    const launched = (name: string, branch: string | null = `worktree-${name}`) =>
+      issueNumber({ path: `/x/Flint/.claude/worktrees/${name}`, branch });
+    // An all-digit suffix was read as the issue: #6951 for a worktree launched for #804.
+    expect(launched('signal-804-6951')).toBe(804);
+    expect(launched('signal-504-c70e')).toBe(504);
+    expect(launched('signal-53-6596', null)).toBe(53);
+    // Several issues, or a skill's worktree: no one issue.
+    expect(launched('signal-12-13-ab12')).toBe(null);
+    expect(launched('signal-sweep-ab12')).toBe(null);
+    // A claim renamed the branch: that wins.
+    expect(launched('signal-470-76aa', 'issue-470')).toBe(470);
+    // A folder renamed by hand still reads by its branch.
+    expect(issueNumber({ path: '/x/wt/mine', branch: 'worktree-signal-88-0f0f' })).toBe(88);
+  });
+
   it('normalizes every remote form to owner/repo, and a local path to nothing', () => {
     expect(repoId('https://github.com/chrischaps/Soba.git')).toBe(
       SOBA.replace('someone', 'chrischaps'),

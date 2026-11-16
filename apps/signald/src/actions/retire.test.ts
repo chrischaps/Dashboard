@@ -3,7 +3,7 @@ import { emptySnapshot, type Issue, type Session, type Snapshot } from '@signal/
 import { validateConfigLayer } from '../registry/config.js';
 import { contextFor } from '../collectors/collector.js';
 import { Store } from '../store/store.js';
-import { due, retirer, watchIdle } from './retire.js';
+import { due, retireMinutes, retirer, watchIdle } from './retire.js';
 import { runsOf } from './runs.js';
 
 const MIN = 60_000;
@@ -88,6 +88,57 @@ describe('due', () => {
     };
     expect(due(s, idleFor(s, 999), thirty, 0)).toEqual([]);
   });
+
+  it("takes the worktree's issue when the name's number isn't an issue (#310)", () => {
+    // Renamed to a PR's number; its worktree still names the issue it was launched for.
+    const cwd = '/dev/signal/.claude/worktrees/signal-27-837f';
+    const renamed = session('typed', { name: 'typed view pr #1069', issueN: 1069, cwd });
+    const unnamed = session('plain', { name: 'plain', issueN: null, cwd });
+    const s = fixture([renamed, unnamed]);
+    s.worktrees[cwd] = {
+      path: cwd,
+      projectId: P,
+      branch: 'worktree-signal-27-837f',
+      issueN: 27,
+      dirtyCount: 0,
+      unmergedCount: 0,
+      onDefault: false,
+      sizeBytes: null,
+      mtime: null,
+    };
+    const picked = due(s, idleFor(s, 31), thirty, 0);
+    expect(picked.map((d) => [d.session.name, d.issueN])).toEqual([
+      ['plain', 27],
+      ['typed view pr #1069', 27],
+    ]);
+  });
+
+  it('keeps the number in the name when that is a known issue', () => {
+    const cwd = '/dev/signal/.claude/worktrees/signal-99-aaaa';
+    const s = fixture([session('named', { cwd })]); // #27, open below
+    s.issues[`${P}#27`]!.state = 'open';
+    s.worktrees[cwd] = {
+      path: cwd,
+      projectId: P,
+      branch: 'worktree-signal-99-aaaa',
+      issueN: 99,
+      dirtyCount: 0,
+      unmergedCount: 0,
+      onDefault: false,
+      sizeBytes: null,
+      mtime: null,
+    };
+    s.issues[`${P}#99`] = { ...s.issues[`${P}#27`]!, n: 99, state: 'closed' };
+    expect(due(s, idleFor(s, 999), thirty, 0)).toEqual([]);
+  });
+});
+
+describe('retireMinutes (#310)', () => {
+  it('retires every project after 30 minutes unless it sets its own number or "off"', () => {
+    expect(retireMinutes(undefined)).toBe(30);
+    expect(retireMinutes(45)).toBe(45);
+    expect(retireMinutes('off')).toBe(null);
+  });
 });
 
 describe('watchIdle', () => {
@@ -139,6 +190,10 @@ describe('retireAfterMinutes', () => {
     const layer = (m: unknown) =>
       validateConfigLayer({ projects: { x: { retireAfterMinutes: m } } });
     expect(layer(60)).toEqual({ ok: true, layer: { projects: { x: { retireAfterMinutes: 60 } } } });
-    for (const bad of [0, 1.5, '60', -5]) expect(layer(bad).ok).toBe(false);
+    expect(layer('off')).toEqual({
+      ok: true,
+      layer: { projects: { x: { retireAfterMinutes: 'off' } } },
+    });
+    for (const bad of [0, 1.5, '60', -5, 'never']) expect(layer(bad).ok).toBe(false);
   });
 });

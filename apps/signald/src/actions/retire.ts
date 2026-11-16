@@ -1,5 +1,5 @@
 import type { Session, Snapshot } from '@signal/shared';
-import { issueKey } from '@signal/shared';
+import { DEFAULT_RETIRE_AFTER_MINUTES, issueKey } from '@signal/shared';
 import type { Collector } from '../collectors/collector.js';
 import { key } from '../registry/scan.js';
 import { claudeArgs, outcome } from '../routes/sessions.js';
@@ -21,12 +21,21 @@ export interface RetireOptions {
 }
 
 /**
+ * A project's `retireAfterMinutes` as the retirer uses it (#310): unset is the default for
+ * every project, `"off"` is null, so its sessions are left alone.
+ */
+export function retireMinutes(setting: number | 'off' | undefined): number | null {
+  if (setting === 'off') return null;
+  return setting ?? DEFAULT_RETIRE_AFTER_MINUTES;
+}
+
+/**
  * The retirer: Sweep's session rule (skills/sweep, "idle and its issue is closed" is `safe`),
- * run by signald on its own, for the projects that opt in. Each minute it stops, with
- * `claude stop`, a background session that has sat idle on a closed issue for the project's
- * `retireAfterMinutes`. Stopping keeps the worktree and the transcript; the session can be
- * resumed. Each stop is a run of kind `action`, so it shows in the Stream like one from the
- * Sessions tab.
+ * run by signald on its own, for every project that hasn't turned it off (#310). Each minute it
+ * stops, with `claude stop`, a background session that has sat idle on a closed issue for the
+ * project's `retireAfterMinutes`. Stopping keeps the worktree and the transcript; the session
+ * can be resumed. Each stop is a run of kind `action`, so it shows in the Stream like one from
+ * the Sessions tab.
  *
  * It never touches an interactive session (that belongs to the Claude app: close it there), a
  * session whose worktree has uncommitted files (Sweep's `review`), or one whose issue the
@@ -48,13 +57,13 @@ export function retirer(options: RetireOptions): Collector {
         try {
           const state = ctx.snapshot();
           watchIdle(state, idleSince, now());
-          for (const { session, minutes } of due(state, idleSince, options.after, now())) {
+          for (const { session, issueN, minutes } of due(state, idleSince, options.after, now())) {
             if (tried.has(session.sessionId)) continue;
             tried.add(session.sessionId);
-            const result = await stop(session, minutes, options);
+            const result = await stop(session, issueN, minutes, options);
             log(
               `${result.ok ? 'stopped' : `couldn't stop (${result.message})`} ${session.name}: ` +
-                `#${session.issueN} closed, idle ${minutes}m+`,
+                `#${issueN} closed, idle ${minutes}m+`,
             );
           }
         } catch (err) {
@@ -91,21 +100,34 @@ export function due(
   idleSince: ReadonlyMap<string, number>,
   after: RetireOptions['after'],
   now: number,
-): { session: Session; minutes: number }[] {
-  const out: { session: Session; minutes: number }[] = [];
+): { session: Session; issueN: number; minutes: number }[] {
+  const out: { session: Session; issueN: number; minutes: number }[] = [];
   for (const session of Object.values(state.sessions)) {
     if (session.kind !== 'background' || session.status !== 'idle') continue;
-    if (session.projectId == null || session.issueN == null) continue;
+    if (session.projectId == null) continue;
     const minutes = after(session.projectId);
     if (minutes == null) continue;
-    const issue = state.issues[issueKey(session.projectId, session.issueN)];
-    if (issue?.state !== 'closed') continue;
+    const worktree = worktreeOf(session.cwd, state);
+    const issueN = issueOf(session, worktree?.issueN ?? null, state);
+    if (issueN == null) continue;
+    if (state.issues[issueKey(session.projectId, issueN)]?.state !== 'closed') continue;
     const since = idleSince.get(session.sessionId);
     if (since == null || now - since < minutes * 60_000) continue;
-    if ((worktreeOf(session.cwd, state)?.dirtyCount ?? 0) > 0) continue;
-    out.push({ session, minutes });
+    if ((worktree?.dirtyCount ?? 0) > 0) continue;
+    out.push({ session, issueN, minutes });
   }
   return out.sort((a, b) => a.session.sessionId.localeCompare(b.session.sessionId));
+}
+
+/**
+ * The issue a session works on: the `#N` in its name when the snapshot knows that issue, else
+ * its worktree's (#310). A renamed session can carry another number, like "typed view pr
+ * #1069", a PR's, while its worktree `signal-802-837f` still says #802.
+ */
+function issueOf(session: Session, fromWorktree: number | null, state: Snapshot): number | null {
+  const named = session.issueN;
+  if (named != null && state.issues[issueKey(session.projectId!, named)]) return named;
+  return fromWorktree ?? named;
 }
 
 /** The deepest worktree that holds a folder, as `projectFor` finds a session's project. */
@@ -116,7 +138,12 @@ function worktreeOf(cwd: string, state: Snapshot) {
     .sort((a, b) => b.path.length - a.path.length)[0];
 }
 
-async function stop(session: Session, minutes: number, { claude, runs }: RetireOptions) {
+async function stop(
+  session: Session,
+  issueN: number,
+  minutes: number,
+  { claude, runs }: RetireOptions,
+) {
   const args = claudeArgs('stop', session.sessionId.slice(0, 8));
   const started = performance.now();
   const record = runs.create({
@@ -125,7 +152,7 @@ async function stop(session: Session, minutes: number, { claude, runs }: RetireO
     status: 'running',
     sessionId: session.sessionId,
     projectId: session.projectId,
-    issueN: session.issueN,
+    issueN,
   });
   const out = await claude(args).catch((err: Error) => ({
     stdout: '',
@@ -135,7 +162,7 @@ async function stop(session: Session, minutes: number, { claude, runs }: RetireO
   const result = outcome('stop', out, Math.round(performance.now() - started));
   runs.finish(record.id, result.ok ? 'done' : 'failed', {
     ...result,
-    retired: `idle ${minutes}m on closed #${session.issueN}`,
+    retired: `idle ${minutes}m on closed #${issueN}`,
   });
   return result;
 }

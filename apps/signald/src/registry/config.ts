@@ -78,9 +78,10 @@ export interface ProjectConfig {
   vaultPrefixes?: string[];
   /**
    * Stop this project's background sessions once they've sat idle this many minutes on a closed
-   * issue (signald's retirer, actions/retire.ts). Unset: they're left for you or Sweep.
+   * issue (signald's retirer, actions/retire.ts). Unset: DEFAULT_RETIRE_AFTER_MINUTES (30,
+   * #310). `"off"`: they're left for you or Sweep.
    */
-  retireAfterMinutes?: number;
+  retireAfterMinutes?: number | 'off';
   /** How Approve & merge (#80) merges this project's PRs. Squash when unset. */
   mergeMethod?: MergeMethod;
   /** Whether Approve & merge deletes the PR's branch. Off when unset. */
@@ -288,8 +289,11 @@ export function validateConfigLayer(input: unknown): Validated {
           project.vaultPrefixes = strings(value.vaultPrefixes, `${path}.vaultPrefixes`);
         if (value.retireAfterMinutes !== undefined) {
           const m = value.retireAfterMinutes;
-          if (typeof m !== 'number' || !Number.isInteger(m) || m < 1)
-            errors.push(`${path}.retireAfterMinutes must be a whole number of minutes, 1 or more`);
+          if (m === 'off') project.retireAfterMinutes = 'off';
+          else if (typeof m !== 'number' || !Number.isInteger(m) || m < 1)
+            errors.push(
+              `${path}.retireAfterMinutes must be a whole number of minutes, 1 or more, or "off"`,
+            );
           else project.retireAfterMinutes = m;
         }
         if (value.mergeMethod !== undefined) {
