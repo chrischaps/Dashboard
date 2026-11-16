@@ -19,7 +19,10 @@ param(
     # Worktrees, one path per line, whose target/ is its own item even when the worktree is
     # safe to remove (#277). Signal's cleanup on close passes the ones a project limits to
     # their build output, so it can take the target/ and leave the worktree.
-    [string]$TargetsForFile
+    [string]$TargetsForFile,
+    # Leave out Claude data for missing paths and its `claude purge` dry runs (#304). Signal's
+    # cleanup on close takes only worktrees and their target/, so it has no use for them.
+    [switch]$SkipClaudeData
 )
 
 . (Join-Path $PSScriptRoot 'lib.ps1')
@@ -135,22 +138,24 @@ foreach ($rk in $repos.Keys) {
     }
 }
 
-Phase 'Claude data for missing paths'
 $missing = @{}
-try {
-    $cfg = Get-Content (Join-Path $env:USERPROFILE '.claude.json') -Raw | ConvertFrom-Json
-    foreach ($p in $cfg.projects.PSObject.Properties.Name) {
-        if (-not (Test-Path -LiteralPath $p)) { $missing[(ConvertTo-NormPath $p)] = $p }
-    }
-} catch { [void]$warnings.Add("Couldn't read ~/.claude.json.") }
-foreach ($d in @(Get-ChildItem (Join-Path $env:USERPROFILE '.claude\projects') -Directory -ErrorAction SilentlyContinue)) {
-    $f = Get-ChildItem -LiteralPath $d.FullName -Filter *.jsonl -File -ErrorAction SilentlyContinue | Select-Object -First 1
-    if (-not $f) { continue }
-    foreach ($line in (Get-Content -LiteralPath $f.FullName -TotalCount 30)) {
-        if ($line -match '"cwd":"((?:[^"\\]|\\.)*)"') {
-            $cwd = $Matches[1] -replace '\\\\', '\'
-            if (-not (Test-Path -LiteralPath $cwd)) { $missing[(ConvertTo-NormPath $cwd)] = $cwd }
-            break
+if (-not $SkipClaudeData) {
+    Phase 'Claude data for missing paths'
+    try {
+        $cfg = Get-Content (Join-Path $env:USERPROFILE '.claude.json') -Raw | ConvertFrom-Json
+        foreach ($p in $cfg.projects.PSObject.Properties.Name) {
+            if (-not (Test-Path -LiteralPath $p)) { $missing[(ConvertTo-NormPath $p)] = $p }
+        }
+    } catch { [void]$warnings.Add("Couldn't read ~/.claude.json.") }
+    foreach ($d in @(Get-ChildItem (Join-Path $env:USERPROFILE '.claude\projects') -Directory -ErrorAction SilentlyContinue)) {
+        $f = Get-ChildItem -LiteralPath $d.FullName -Filter *.jsonl -File -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $f) { continue }
+        foreach ($line in (Get-Content -LiteralPath $f.FullName -TotalCount 30)) {
+            if ($line -match '"cwd":"((?:[^"\\]|\\.)*)"') {
+                $cwd = $Matches[1] -replace '\\\\', '\'
+                if (-not (Test-Path -LiteralPath $cwd)) { $missing[(ConvertTo-NormPath $cwd)] = $cwd }
+                break
+            }
         }
     }
 }
@@ -345,12 +350,20 @@ foreach ($rt in $repoTargets) {
 # `claude purge <path>` resolves a path to the project that contains it, so a deleted
 # worktree's path purges its *main repo's* data. Only a plan that names the missing
 # path itself is ever offered, and only for review.
-Phase 'claude purge dry runs' ("claude purge --dry-run on {0} missing paths" -f $missing.Count)
-foreach ($k in $missing.Keys) {
+# The dry runs go $Throttle at a time (#304), with progress on the console so a slow run
+# isn't read as a stuck one.
+if (-not $SkipClaudeData) {
+    Phase 'claude purge dry runs' ("claude purge --dry-run on {0} missing paths, {1} at a time" -f $missing.Count, $Throttle)
+}
+$keys = @($missing.Keys)
+$step = [Math]::Max(1, [int][Math]::Ceiling($keys.Count / 10))
+$dryRuns = Invoke-PurgeDryRuns -Paths @($keys | ForEach-Object { $missing[$_] }) -Throttle $Throttle -OnDone {
+    param($done, $total)
+    if ($done % $step -eq 0 -or $done -eq $total) { Note "purge dry runs: $done of $total" }
+}
+foreach ($k in $keys) {
     $p = $missing[$k]
-    $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-    $plan = @(& claude purge $p --dry-run 2>&1 | ForEach-Object { "$_" })
-    $ErrorActionPreference = $prev
+    $plan = @($dryRuns[$p])
     $refs = @($plan | ForEach-Object { if ($_ -match 'projects\["([^"]+)"\]') { $Matches[1] } })
     $foreign = @($refs | Where-Object { (ConvertTo-NormPath $_) -ne $k })
     if ($foreign.Count -gt 0) { $v = 'keep'; $why = "Purge would resolve to $($foreign[0]), a different project. Never purge this." }

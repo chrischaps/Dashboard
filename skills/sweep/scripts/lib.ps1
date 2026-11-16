@@ -81,6 +81,41 @@ function Wait-DirSizes($Handle) {
     return $sizes
 }
 
+# `claude purge <path> --dry-run` for every missing project path, $Throttle at a time (#304).
+# Each one starts a Node process and takes about 2 s: one after another, 319 paths took 17
+# minutes, and a Signal sweep hit claude -p's 20-minute background limit. 16 at once took
+# 4.3 s. A dry run only reads. Returns path -> its output lines, stderr included, as the
+# serial `2>&1` gave them. $OnDone(done, total) is called as each one is collected.
+function Invoke-PurgeDryRuns([string[]]$Paths, [int]$Throttle = 8, [scriptblock]$OnDone) {
+    $result = @{}
+    if (-not $Paths -or $Paths.Count -eq 0) { return $result }
+    $pool = [runspacefactory]::CreateRunspacePool(1, $Throttle)
+    $pool.Open()
+    $probe = {
+        param($p)
+        $ErrorActionPreference = 'Continue'
+        @(& claude purge $p --dry-run 2>&1 | ForEach-Object { "$_" })
+    }
+    try {
+        $jobs = @(foreach ($p in $Paths) {
+            $ps = [powershell]::Create()
+            $ps.RunspacePool = $pool
+            [void]$ps.AddScript($probe).AddArgument($p)
+            [pscustomobject]@{ PS = $ps; Handle = $ps.BeginInvoke(); Path = $p }
+        })
+        $done = 0
+        foreach ($j in $jobs) {
+            $out = @($j.PS.EndInvoke($j.Handle) | ForEach-Object { "$_" })
+            $err = @($j.PS.Streams.Error | ForEach-Object { "$_" })
+            $result[$j.Path] = @($out + $err)
+            $j.PS.Dispose()
+            $done++
+            if ($OnDone) { & $OnDone $done $jobs.Count }
+        }
+    } finally { $pool.Close() }
+    return $result
+}
+
 # ---------------------------------------------------------------- processes and sessions
 
 function Get-ProcessTable {
