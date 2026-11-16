@@ -1,7 +1,7 @@
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   emptySnapshot,
   reduce,
@@ -330,5 +330,42 @@ describe('Store', () => {
     second.publish({ kind: 'issue.updated', issue: issue(1, 'renamed') });
     expect(second.cursor()).toBe(501);
     second.close();
+  });
+
+  it('reads the tables once per cursor, and a publish reads them afresh (#307)', () => {
+    const store = Store.open({ path: ':memory:' });
+    store.publish({ kind: 'issue.updated', issue: issue(1) });
+    const all = vi.spyOn(Object.getPrototypeOf(store.db.prepare('SELECT 1')), 'all');
+    const first = store.snapshot();
+    const reads = all.mock.calls.length;
+    expect(reads).toBeGreaterThan(0);
+    const again = store.snapshot();
+    expect(all.mock.calls.length).toBe(reads);
+    expect(again.issues).toBe(first.issues);
+
+    store.publish({ kind: 'issue.updated', issue: issue(1, 'renamed') });
+    const fresh = store.snapshot();
+    expect(all.mock.calls.length).toBe(2 * reads);
+    expect(fresh.issues['p#1']!.title).toBe('renamed');
+    expect(first.issues['p#1']!.title).toBe('Issue 1');
+    all.mockRestore();
+  });
+
+  it('adds what it holds in memory fresh, without a publish (#307)', () => {
+    const store = Store.open({ path: ':memory:' });
+    const cursor = store.snapshot().cursor;
+    store.reportSource('git', 60_000, null); // a first good read: held, not logged
+    expect(store.cursor()).toBe(cursor);
+    expect(store.snapshot().sources.git!.state).toBe('ok');
+  });
+
+  it('shares a snapshot callers cannot change (#307)', () => {
+    const store = Store.open({ path: ':memory:' });
+    store.publish({ kind: 'issue.updated', issue: issue(1) });
+    const snap = store.snapshot();
+    expect(() => {
+      (snap.issues['p#1'] as { title: string }).title = 'scribbled';
+    }).toThrow(TypeError);
+    expect(store.snapshot().issues['p#1']!.title).toBe('Issue 1');
   });
 });

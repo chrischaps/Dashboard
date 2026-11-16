@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execa } from 'execa';
 import type { SkillRunDenial } from '@signal/shared';
-import { run, type RunResult } from '../run.js';
+import { failed, run, spawnable, vanished, type RunResult } from '../run.js';
 
 /**
  * The one way M4 starts `claude` (DESIGN.md §8, #24's seam). Launch (#22), session control
@@ -56,7 +56,8 @@ async function runToFiles(
   const out = join(dir, 'stdout');
   const err = join(dir, 'stderr');
   try {
-    const { exitCode } = await execa(file, args, {
+    const target = spawnable(file, options.env);
+    const result = await execa(target, args, {
       cwd: options.cwd,
       env: options.env,
       shell: false,
@@ -65,6 +66,9 @@ async function runToFiles(
       stdout: { file: out },
       stderr: { file: err },
     });
+    const { exitCode } = result;
+    // A kept path that stopped working is looked up afresh next time (#307).
+    if (failed(result)) vanished(file, target);
     const read = (p: string) => readFile(p, 'utf8').catch(() => '');
     return {
       stdout: (await read(out)).trim(),

@@ -76,6 +76,8 @@ export class Store {
   private disk: DiskState | null = null;
   /** How far Signal trails GitHub (#275): an hour and a day of samples, in memory. */
   private readonly lag: LagMeter;
+  /** The snapshot's tables at the cursor they were read at (#307). */
+  private held: Tables | null = null;
 
   static open(options: StoreOptions): Store {
     if (options.path !== ':memory:') mkdirSync(dirname(options.path), { recursive: true });
@@ -190,7 +192,28 @@ export class Store {
     return (this.stmt('SELECT coalesce(max(id), 0) AS id FROM event').get() as { id: number }).id;
   }
 
+  /**
+   * The whole picture. The tables' part is read once per cursor and shared until the next
+   * publish (#307): every table write goes through `write()`, which logs an event and so moves
+   * the cursor, and a full read was ~100 ms that collectors asked for many times a minute.
+   * What's held in memory is added fresh on each call, as it changes without a publish.
+   *
+   * Callers share the tables' part, so they must not change it. Under tests it's frozen, so
+   * a caller that tries fails there instead of corrupting every later read.
+   */
   snapshot(): Snapshot {
+    if (this.held?.cursor !== this.cursor()) this.held = frozenInTests(this.readTables());
+    return {
+      ...this.held,
+      build: this.build,
+      github: this.quota,
+      disk: this.disk,
+      sources: this.sources,
+    };
+  }
+
+  /** The snapshot's tables as they stand now, without the parts held in memory. */
+  private readTables(): Tables {
     // One read transaction, so the cursor matches the rows.
     return this.db.transaction(() => ({
       cursor: this.cursor(),
@@ -231,10 +254,6 @@ export class Store {
           ]),
         ),
       },
-      build: this.build,
-      github: this.quota,
-      disk: this.disk,
-      sources: this.sources,
       stream: this.stmt(
         'SELECT id, at, kind, project_id, ref, summary FROM event ORDER BY id DESC LIMIT ?',
       )
@@ -650,6 +669,21 @@ export class Store {
 }
 
 type Row = Record<string, unknown>;
+
+/** What `snapshot()` reads from the tables; the rest it holds in memory. */
+type Tables = Omit<Snapshot, 'build' | 'github' | 'disk' | 'sources'>;
+
+/** Freezes `value` all the way down when running under vitest; returns it as is otherwise. */
+function frozenInTests<T>(value: T): T {
+  if (!process.env.VITEST) return value;
+  const freeze = (v: unknown) => {
+    if (v === null || typeof v !== 'object' || Object.isFrozen(v)) return;
+    Object.freeze(v);
+    for (const child of Object.values(v)) freeze(child);
+  };
+  freeze(value);
+  return value;
+}
 
 const json = (value: unknown) => JSON.stringify(value);
 const str = (v: unknown) => v as string;
