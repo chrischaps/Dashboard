@@ -131,6 +131,7 @@ const collectors: Collector[] = config.fake
         runs: runsOf(store),
         dir: join(config.home, 'sweep'),
         vaultDir: () => configuredVault(config),
+        progress: (runId, p) => store.reportProgress(runId, p),
       }),
       // #277: the free space where the worktrees are, for the Field's low-disk warning.
       diskCollector({ root: registryConfig.roots[0] ?? '~/dev' }),

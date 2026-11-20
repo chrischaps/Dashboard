@@ -558,6 +558,37 @@
         },
         "closeInApp": { "type": "array", "items": { "type": "object" } }
       }
+    },
+
+    "SweepProgress": {
+      "type": "object",
+      "description": "What execute.ps1 -Progress rewrites as it goes (#303): after each item, and every few seconds while a phase waits on its deletions.",
+      "required": ["schema", "at", "phase", "done", "total", "step", "freedBytes", "current"],
+      "properties": {
+        "schema": { "const": "signal.sweep.progress/1" },
+        "at": { "type": "string", "description": "When it was written, UTC." },
+        "phase": {
+          "enum": ["checking", "caches", "targets", "worktrees", "sessions", "reporting"]
+        },
+        "done": {
+          "type": "integer",
+          "description": "Items settled so far, whatever their outcome."
+        },
+        "total": { "type": "integer", "description": "Items the sweep was asked to run." },
+        "step": {
+          "type": "object",
+          "required": ["done", "total"],
+          "properties": {
+            "done": { "type": "integer" },
+            "total": { "type": "integer" }
+          }
+        },
+        "freedBytes": {
+          "type": "integer",
+          "description": "Free space now minus before, as the drive reports it."
+        },
+        "current": { "type": ["string", "null"], "description": "The item in hand." }
+      }
     }
   }
 }

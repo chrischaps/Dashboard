@@ -230,3 +230,88 @@ export function sweepKept(plan: Pick<SweepPlan, 'items'>): SweepKept[] {
 /** How many items the plan held back because they hold work. */
 export const workKept = (kept: readonly SweepKept[]): number =>
   kept.filter((k) => k.holdsWork).reduce((n, k) => n + k.count, 0);
+
+// --- Progress while a sweep executes (#303) -------------------------------------------------
+//
+// `execute.ps1 -Progress <path>` rewrites a small JSON there as it goes: which phase, how many
+// of the items it has settled, what the drive has gained, and the item in hand. signald reads
+// it every second or two and passes it on as the SSE event `progress`, held in memory and never
+// written to the event table, so a hundred-item sweep doesn't push the Stream's window out.
+
+/** The executor's phases, in the order it runs them. */
+export type SweepPhase = 'checking' | 'caches' | 'targets' | 'worktrees' | 'sessions' | 'reporting';
+
+export const SWEEP_PHASE_LABEL: Record<SweepPhase, string> = {
+  checking: 're-checking against live state',
+  caches: 'deleting build caches',
+  targets: 'clearing kept worktrees’ target/',
+  worktrees: 'removing worktrees',
+  sessions: 'stopping background sessions',
+  reporting: 'measuring the drive',
+};
+
+/** What `execute.ps1 -Progress` writes (result.schema.json, `$defs.SweepProgress`). */
+export interface SweepProgress {
+  schema: 'signal.sweep.progress/1';
+  /** When the executor last wrote it: each item, and every few seconds while it waits. */
+  at: string;
+  phase: SweepPhase;
+  /** Items settled, whatever their outcome, of all the sweep was asked to run. */
+  done: number;
+  total: number;
+  /** How far through its own items the phase is. */
+  step: { done: number; total: number };
+  /** Free space now minus before, measured on the drive. Other writes can make it negative. */
+  freedBytes: number;
+  /** The item in hand; null between items. */
+  current: string | null;
+}
+
+export function asSweepProgress(v: unknown): SweepProgress | null {
+  const p = v as SweepProgress | null;
+  return p &&
+    typeof p === 'object' &&
+    p.schema === 'signal.sweep.progress/1' &&
+    typeof p.at === 'string' &&
+    !Number.isNaN(Date.parse(p.at)) &&
+    typeof p.done === 'number' &&
+    typeof p.total === 'number' &&
+    typeof p.phase === 'string'
+    ? p
+    : null;
+}
+
+/** The SSE event `progress`: one run's progress, or null once it has none (it ended). */
+export interface ProgressPatch {
+  runId: string;
+  progress: SweepProgress | null;
+}
+
+/** How long an executor may go without writing before the run says it may be hung. */
+export const PROGRESS_STALL_MS = 3 * 60_000;
+/** How long after the run starts a missing progress file means the executor writes none. */
+export const PROGRESS_GRACE_MS = 30_000;
+
+/** What a running sweep can say about itself. */
+export type ProgressState =
+  | { kind: 'starting' }
+  /** No progress came, past the grace: an installed executor from before #303 (#205). */
+  | { kind: 'unavailable' }
+  | { kind: 'moving'; progress: SweepProgress }
+  /** Nothing written for `PROGRESS_STALL_MS`: it may be hung on `progress.current`. */
+  | { kind: 'stalled'; progress: SweepProgress; quietMs: number };
+
+export function progressState(
+  run: Pick<Run, 'startedAt'>,
+  progress: SweepProgress | null | undefined,
+  now: number,
+): ProgressState {
+  if (!progress)
+    return now - Date.parse(run.startedAt) < PROGRESS_GRACE_MS
+      ? { kind: 'starting' }
+      : { kind: 'unavailable' };
+  const quietMs = now - Date.parse(progress.at);
+  return quietMs >= PROGRESS_STALL_MS
+    ? { kind: 'stalled', progress, quietMs }
+    : { kind: 'moving', progress };
+}

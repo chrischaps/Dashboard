@@ -13,6 +13,11 @@
   look at sessions and processes as it starts; the worktree itself is never touched. Desktop sessions are never touched; they're listed for the
   user to close. It never runs `claude purge`.
 
+  With -Progress it rewrites a small JSON at that path as it goes (#303): the phase, how many
+  items are settled of how many, the free space gained so far, and the item in hand. Signal
+  reads it every second or two, so a long sweep shows what it is doing and a hung one shows
+  where it stopped.
+
   It executes a plan only by its hash (#29): -PlanHash must be the hash the user saw, and
   the plan's items must still hash to it. A plan with one verdict or reason changed, by
   hand or by a model retyping it, is refused whole, before anything is checked or run.
@@ -20,7 +25,7 @@
 .EXAMPLE
   powershell -NoProfile -ExecutionPolicy Bypass -File execute.ps1 -Plan plan.json -PlanHash sha256:... -AllSafe -Report report.json
   powershell -NoProfile -ExecutionPolicy Bypass -File execute.ps1 -Plan plan.json -PlanHash sha256:... -Ids 'cache:c:/users/chris/dev/target-45' -DryRun
-  powershell -NoProfile -ExecutionPolicy Bypass -File execute.ps1 -Plan plan.json -PlanHash sha256:... -IdsFile ids.txt -Report report.json
+  powershell -NoProfile -ExecutionPolicy Bypass -File execute.ps1 -Plan plan.json -PlanHash sha256:... -IdsFile ids.txt -Report report.json -Progress progress.json
 #>
 param(
     [Parameter(Mandatory = $true)][string]$Plan,
@@ -30,6 +35,8 @@ param(
     [string]$IdsFile,
     [switch]$AllSafe,
     [string]$Report,
+    # Rewritten as the sweep goes (#303): result.schema.json, $defs.SweepProgress.
+    [string]$Progress,
     [switch]$DryRun,
     [int]$Throttle = 6
 )
@@ -64,9 +71,54 @@ function Add-Result($Item, [string]$Outcome, [string]$Reason, [int64]$Ms = 0) {
     })
 }
 
+# ---------------------------------------------------------------- progress (#303)
+
+# What Signal shows while this runs: rewritten at the start of each item, and every few seconds
+# while a phase waits on its deletions, so a write older than a few minutes means it is stuck.
+# Written beside the file and moved over it, so a reader never sees half of one. A write that
+# fails is let go: progress must never stop a sweep, nor change what it does.
+$prog = @{ phase = 'checking'; done = 0; total = 0; current = $null; wrote = [Diagnostics.Stopwatch]::StartNew() }
+function Save-SweepProgress([switch]$IfDue) {
+    if (-not $Progress) { return }
+    if ($IfDue -and $prog.wrote.ElapsedMilliseconds -lt 5000) { return }
+    try {
+        $obj = [ordered]@{
+            schema = 'signal.sweep.progress/1'
+            at = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
+            phase = $prog.phase
+            done = $results.Count
+            total = $wanted.Count
+            step = [ordered]@{ done = $prog.done; total = $prog.total }
+            freedBytes = [int64]((Get-DiskInfo $planObj.root).freeBytes - $diskBefore.freeBytes)
+            current = $prog.current
+        }
+        $tmp = "$Progress.tmp"
+        [IO.File]::WriteAllText($tmp, (ConvertTo-Json -InputObject $obj -Depth 4 -Compress), (New-Object System.Text.UTF8Encoding $false))
+        # No backup: [NullString], as PowerShell hands a .NET string parameter '' for $null.
+        if (Test-Path -LiteralPath $Progress) { [IO.File]::Replace($tmp, $Progress, [NullString]::Value) } else { [IO.File]::Move($tmp, $Progress) }
+    }
+    catch { }
+    $prog.wrote.Restart()
+}
+# A phase begins: its own count starts again.
+function Start-SweepPhase([string]$Phase, [int]$Total) {
+    $prog.phase = $Phase; $prog.done = 0; $prog.total = $Total; $prog.current = $null
+    Save-SweepProgress
+}
+# The item in hand, and how many of the phase's came before it.
+function Step-SweepProgress([int]$Done, [AllowNull()][string]$Current) {
+    $prog.done = $Done; $prog.current = $Current
+    Save-SweepProgress
+}
+# Waits on a deletion running in the pool, writing every few seconds that it still is.
+function Wait-SweepJob($Handle) {
+    while (-not $Handle.IsCompleted) { Start-Sleep -Milliseconds 500; Save-SweepProgress -IfDue }
+}
+
 # ---------------------------------------------------------------- phase 1: re-check
 
 $diskBefore = Get-DiskInfo $planObj.root
+Start-SweepPhase 'checking' $wanted.Count
 $table = Get-ProcessTable
 $sessions = @(Get-ClaudeSessions $table)
 $repoCache = @{}; $claimCache = @{}; $issueCache = @{}; $wtCache = @{}
@@ -281,7 +333,9 @@ function Test-SessionStillSafe($Item) {
 
 Say ("SWEEP {0} - re-checking {1} item(s) against live state" -f $(if ($DryRun) { '(dry run)' } else { '' }), $wanted.Count) 'Cyan'
 $approved = New-Object System.Collections.ArrayList
+$stepN = 0
 foreach ($i in $wanted) {
+    Step-SweepProgress ($stepN++) $i.label
     if ($i.verdict -ne 'safe') { Add-Result $i 'refused' "The plan marked it $($i.verdict): $($i.reason)"; continue }
     if ($i.action.manual) { Add-Result $i 'manual' $i.action.note; continue }
     $why = $(switch ($i.kind) {
@@ -321,6 +375,7 @@ else {
         }
     }
     Say ("  deleting {0} build cache folder(s), {1} at a time" -f $toDelete.Count, $Throttle)
+    Start-SweepPhase 'caches' $toDelete.Count
     $empty = Join-Path ([IO.Path]::GetTempPath()) ('sweep-empty-' + [guid]::NewGuid().ToString('N'))
     [void](New-Item -ItemType Directory -Path $empty)
     $pool = [runspacefactory]::CreateRunspacePool(1, $Throttle); $pool.Open()
@@ -341,17 +396,21 @@ else {
         [void]$ps.AddScript($remover).AddArgument($d).AddArgument($empty)
         [pscustomobject]@{ PS = $ps; H = $ps.BeginInvoke(); Path = $d }
     }
-    $deleted = @{}
+    # A cargo cache is settled as its folder goes; a worktree's target/ is part of the worktree,
+    # settled in phase 3. Results keep the plan's order, as the jobs are awaited in it.
+    $caches = @{}
+    foreach ($i in @($approved | Where-Object { $_.kind -eq 'cargo-cache' })) { $caches[(ConvertTo-NormPath $i.path)] = $i }
+    $stepN = 0
     foreach ($j in @($jobs)) {
+        $ci = $caches[(ConvertTo-NormPath $j.Path)]
+        Step-SweepProgress ($stepN++) $(if ($ci) { $ci.label } else { "$(Split-Path -Leaf (Split-Path -Parent $j.Path))/target" })
+        Wait-SweepJob $j.H
         $r = @($j.PS.EndInvoke($j.H)) | Select-Object -First 1
         $j.PS.Dispose()
-        $deleted[(ConvertTo-NormPath $j.Path)] = $r
         Say ("    {0} {1} ({2:N0} s)" -f $(if ($r.Gone) { 'gone' } else { 'LEFT' }), $j.Path, ($r.Ms / 1000)) $(if ($r.Gone) { 'DarkGray' } else { 'Red' })
-    }
-
-    foreach ($i in @($approved | Where-Object { $_.kind -eq 'cargo-cache' })) {
-        $r = $deleted[(ConvertTo-NormPath $i.path)]
-        if ($r.Gone) { Add-Result $i 'done' 'Deleted.' $r.Ms } else { Add-Result $i 'failed' 'Some files could not be deleted (in use?).' $r.Ms }
+        if ($ci) {
+            if ($r.Gone) { Add-Result $ci 'done' 'Deleted.' $r.Ms } else { Add-Result $ci 'failed' 'Some files could not be deleted (in use?).' $r.Ms }
+        }
     }
 
     # The target/ of each worktree that stays (#254), in parallel too. Sessions and processes
@@ -359,8 +418,13 @@ else {
     # not something a long queue has made stale. A deleted target/ under a live build is the one
     # thing this can do wrong.
     $targetJobs = New-Object System.Collections.ArrayList
-    foreach ($i in @($approved | Where-Object { $_.kind -eq 'worktree-target' })) {
-        while (@($targetJobs | Where-Object { -not $_.H.IsCompleted }).Count -ge $Throttle) { Start-Sleep -Milliseconds 200 }
+    $targets = @($approved | Where-Object { $_.kind -eq 'worktree-target' })
+    Start-SweepPhase 'targets' $targets.Count
+    $stepN = 0
+    foreach ($i in $targets) {
+        while (@($targetJobs | Where-Object { -not $_.H.IsCompleted }).Count -ge $Throttle) { Start-Sleep -Milliseconds 200; Save-SweepProgress -IfDue }
+        # Counted as each one starts; the wait below settles them.
+        Step-SweepProgress ($stepN++) $i.label
         $why = Test-WorktreeTargetStillSafe $i -Quick
         if ($why) { Add-Result $i 'skipped' $why; Say "  skip  $($i.label): $why" 'Yellow'; continue }
         $ps = [powershell]::Create(); $ps.RunspacePool = $pool
@@ -368,6 +432,8 @@ else {
         [void]$targetJobs.Add([pscustomobject]@{ PS = $ps; H = $ps.BeginInvoke(); Item = $i })
     }
     foreach ($j in $targetJobs) {
+        $prog.current = $j.Item.label
+        Wait-SweepJob $j.H
         $r = @($j.PS.EndInvoke($j.H)) | Select-Object -First 1
         $j.PS.Dispose()
         Say ("    {0} {1} ({2:N0} s)" -f $(if ($r.Gone) { 'gone' } else { 'LEFT' }), $j.Item.path, ($r.Ms / 1000)) $(if ($r.Gone) { 'DarkGray' } else { 'Red' })
@@ -380,7 +446,11 @@ else {
     # ------------------------------------------------------------ phase 3: worktrees, one at a time
 
     $touched = @{}
-    foreach ($i in @($approved | Where-Object { $_.kind -eq 'worktree' })) {
+    $worktrees = @($approved | Where-Object { $_.kind -eq 'worktree' })
+    Start-SweepPhase 'worktrees' $worktrees.Count
+    $stepN = 0
+    foreach ($i in $worktrees) {
+        Step-SweepProgress ($stepN++) $i.label
         $sw = [Diagnostics.Stopwatch]::StartNew()
         $why = Test-WorktreeStillSafe $i -Quick
         if ($why) { Add-Result $i 'skipped' $why $sw.ElapsedMilliseconds; Say "  skip  $($i.label): $why" 'Yellow'; continue }
@@ -414,7 +484,11 @@ else {
     # list, so a plan made before the fix, whose command still holds the uuid, stops too.
     # A session can end on its own between the re-check and here: that's skipped, not failed.
     $claude = $(if ($env:SWEEP_TEST_CLAUDE) { $env:SWEEP_TEST_CLAUDE } else { 'claude' })
-    foreach ($i in @($approved | Where-Object { $_.kind -eq 'session' })) {
+    $stops = @($approved | Where-Object { $_.kind -eq 'session' })
+    Start-SweepPhase 'sessions' $stops.Count
+    $stepN = 0
+    foreach ($i in $stops) {
+        Step-SweepProgress ($stepN++) $i.label
         $sw = [Diagnostics.Stopwatch]::StartNew()
         $live = Find-Live $i.evidence.sessionId
         if (-not $live) { Add-Result $i 'skipped' 'The session had already ended.' $sw.ElapsedMilliseconds; Say "  skip  $($i.label): already ended" 'Yellow'; continue }
@@ -430,6 +504,7 @@ else {
 
 # ---------------------------------------------------------------- report
 
+Start-SweepPhase 'reporting' 0
 $diskAfter = Get-DiskInfo $planObj.root
 $done = @($results | Where-Object { $_.outcome -eq 'done' })
 $desktop = @($all | Where-Object { $_.kind -eq 'session' -and $_.verdict -eq 'safe' -and $_.action.manual })

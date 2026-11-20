@@ -1,5 +1,12 @@
 import { create } from 'zustand';
-import { emptySnapshot, reduce, type Heartbeat, type Patch, type Snapshot } from '@signal/shared';
+import {
+  emptySnapshot,
+  reduce,
+  type Heartbeat,
+  type Patch,
+  type ProgressPatch,
+  type Snapshot,
+} from '@signal/shared';
 
 /** The line to signald: connecting until the first message, live while it flows. */
 export type Link = 'connecting' | 'live' | 'offline';
@@ -17,6 +24,8 @@ export interface SignalStore {
   applySnapshot(snapshot: Snapshot): void;
   applyPatch(patch: Patch): void;
   applyHeartbeat(heartbeat: Heartbeat): void;
+  /** A running sweep's progress (#303), or null once it has none. */
+  applyProgress(patch: ProgressPatch): void;
   setLink(link: Link): void;
 }
 
@@ -52,7 +61,16 @@ export const useSignal = create<SignalStore>()((set) => ({
         ...s.state,
         ...(heartbeat.sources ? { sources: heartbeat.sources } : {}),
         ...(heartbeat.github !== undefined ? { github: heartbeat.github } : {}),
+        ...(heartbeat.progress ? { progress: heartbeat.progress } : {}),
       },
     })),
+  // #303: progress isn't a logged event, so it isn't a patch: it only ever replaces one run's.
+  applyProgress: ({ runId, progress }) =>
+    set((s) => {
+      const next = { ...s.state.progress };
+      if (progress) next[runId] = progress;
+      else delete next[runId];
+      return { link: 'live', heardAt: Date.now(), state: { ...s.state, progress: next } };
+    }),
   setLink: (link) => set({ link }),
 }));

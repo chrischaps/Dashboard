@@ -15,6 +15,7 @@ import type { ServedBuild } from './build.ts';
 import type { SourceHealth, Sources } from './sources.ts';
 import type { GithubQuota } from './quota.ts';
 import type { DiskState } from './cleanup.ts';
+import type { SweepProgress } from './sweep.ts';
 
 /**
  * Everything a collector can tell the store (DESIGN.md §10). Each one is applied to SQLite,
@@ -109,12 +110,20 @@ export interface Snapshot {
   disk: DiskState | null;
   /** How each collector last fared, and when it last read (#31). */
   sources: Sources;
+  /**
+   * Each executing sweep's progress, by run id (#303). Held in memory, not in a table: it moves
+   * every second or two and is of no use once the run ends. Absent from a signald before #303.
+   */
+  progress?: Record<string, SweepProgress>;
   /** The most recent Stream rows, newest first. */
   stream: StreamEntry[];
 }
 
-/** The named SSE events on `GET /events`. */
-export type SseEventName = 'snapshot' | 'patch' | 'heartbeat';
+/**
+ * The named SSE events on `GET /events`. `progress` (#303) carries a `ProgressPatch` and has no
+ * id: it isn't in the event log, so a resumed stream gets it from the heartbeat instead.
+ */
+export type SseEventName = 'snapshot' | 'patch' | 'heartbeat' | 'progress';
 
 export interface Heartbeat {
   at: string;
@@ -123,6 +132,8 @@ export interface Heartbeat {
   sources?: Sources;
   /** The latest GitHub quota reading (#181), so the meter keeps up between events. */
   github?: GithubQuota | null;
+  /** Every running sweep's progress (#303), whole, for a stream that resumed from its backlog. */
+  progress?: Record<string, SweepProgress>;
 }
 
 /** How many Stream rows a snapshot carries and the UI keeps. */

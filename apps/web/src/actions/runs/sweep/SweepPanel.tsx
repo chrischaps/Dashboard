@@ -1,12 +1,16 @@
 import { useMemo, useState } from 'react';
 import {
+  SWEEP_PHASE_LABEL,
+  progressState,
   runError,
   workKept,
   type CarriedSkillStatus,
   type Run,
   type SweepExecuted,
+  type SweepProgress,
 } from '@signal/shared';
 import { useSignal } from '../../../store/signal';
+import { useClock } from '../../../ui/Freshness';
 import type { SkillPanelProps } from '../../seams';
 import { JsonPanel } from '../../JsonPanel';
 import { Button } from '../../../ui/primitives';
@@ -28,7 +32,7 @@ import {
   type SweepItem,
   type SweepPlan,
 } from './model';
-import { executeSweep, executedOf, executionsOf, isDryRun, summaryOf } from './execute';
+import { executeSweep, executedOf, executionsOf, isDryRun, stepLine, summaryOf } from './execute';
 import './sweep.css';
 
 /**
@@ -46,9 +50,14 @@ import './sweep.css';
  * Signal runs the copy in `~/.claude/skills/sweep`, and a fix merged to `skills/sweep` never
  * reaches it on its own (#205): when that copy differs from this checkout's, the panel says so
  * and offers the update, and the confirm step says it again, since executing is where it shows.
+ *
+ * While a sweep runs (#303), its card says how far it is: items settled of all, the space freed
+ * so far, measured on the drive, and the item in hand. One that has gone quiet for a few
+ * minutes says since when, and on what, so a hung sweep is seen rather than waited on.
  */
 export function SweepPanel(props: SkillPanelProps) {
   const runs = useSignal((s) => s.state.runs);
+  const progress = useSignal((s) => s.state.progress);
   const global = props.skill?.source === 'global';
   const carried = useCarriedSkills(global, props.skill?.id ?? null);
   const plan = asPlan(props.result);
@@ -61,6 +70,7 @@ export function SweepPanel(props: SkillPanelProps) {
       plan={plan}
       run={props.run}
       executions={executionsOf(runs, skillId, plan.planHash)}
+      progress={progress}
       installed={global ? (carried.value?.sweep ?? null) : null}
       onInstalled={carried.refresh}
     />
@@ -76,12 +86,15 @@ export function SweepView({
   plan,
   run,
   executions,
+  progress,
   installed = null,
   onInstalled = () => {},
 }: {
   plan: SweepPlan;
   run: Run;
   executions: Run[];
+  /** Each running execution's progress, by run id (#303). */
+  progress?: Record<string, SweepProgress>;
   installed?: Omit<CarriedSkillStatus, 'name'> | null;
   onInstalled?: () => void;
 }) {
@@ -128,7 +141,14 @@ export function SweepView({
         <Memory plan={plan} ticked={ticked} hot={hot} setHot={setHot} />
       </div>
       <Plan plan={plan} ticked={ticked} toggle={toggle} hot={hot} setHot={setHot} />
-      <Go plan={plan} run={run} executions={executions} ticked={ticked} behind={behind} />
+      <Go
+        plan={plan}
+        run={run}
+        executions={executions}
+        progress={progress}
+        ticked={ticked}
+        behind={behind}
+      />
       {plan.warnings.length > 0 && (
         <ul className="sweep-warnings" aria-label="Warnings">
           {plan.warnings.map((w) => (
@@ -148,12 +168,14 @@ function Go({
   plan,
   run,
   executions,
+  progress,
   ticked,
   behind,
 }: {
   plan: SweepPlan;
   run: Run;
   executions: Run[];
+  progress?: Record<string, SweepProgress>;
   ticked: ReadonlySet<string>;
   /** The installed skill differs from this checkout's, and its executor is the one that runs. */
   behind: boolean;
@@ -188,7 +210,12 @@ function Go({
   );
   return (
     <>
-      {latest && <Report run={latest} />}
+      {latest &&
+        (live ? (
+          <Running run={latest} progress={progress?.[latest.id]} />
+        ) : (
+          <Report run={latest} />
+        ))}
       <footer className="sweep-go">
         {swept ? (
           <span className="label">
@@ -197,10 +224,10 @@ function Go({
         ) : live ? (
           <>
             <Button variant="attention" disabled>
-              {isDryRun(latest) ? 'Dry run' : 'Sweeping'} · re-checking against live state…
+              {isDryRun(latest) ? 'Dry run' : 'Sweeping'}…
             </Button>
-            <span className="label sweep-pulse">
-              claims, sessions, git status and HEAD, item by item
+            <span className="label">
+              each item is re-checked against live state just before it goes
             </span>
           </>
         ) : armed ? (
@@ -251,6 +278,83 @@ function Go({
         )}
       </footer>
     </>
+  );
+}
+
+/**
+ * A sweep while it runs (#303): how far, what it has freed, what it's on. The executor writes
+ * at each item and every few seconds while it waits on a deletion, so a long silence means it
+ * is stuck, and the card says since when. An executor that writes nothing is an installed copy
+ * from before #303: the card says progress is unavailable, never 0%.
+ */
+function Running({ run, progress }: { run: Run; progress: SweepProgress | undefined }) {
+  const now = useClock(5_000);
+  const state = progressState(run, progress, now);
+  const dry = isDryRun(run);
+  const p = state.kind === 'moving' || state.kind === 'stalled' ? state.progress : null;
+  return (
+    <div
+      className="sweep-card sweep-progress"
+      data-state={state.kind}
+      role="status"
+      aria-label="Sweep progress"
+    >
+      <p className="sweep-card-title">
+        {dry ? 'Dry run' : 'Sweeping'}
+        {p && ` · ${SWEEP_PHASE_LABEL[p.phase] ?? p.phase}`} · since {clock(run.startedAt)}
+      </p>
+      {p && (
+        <>
+          <div
+            className="sweep-meter"
+            role="progressbar"
+            aria-label="items settled"
+            aria-valuemin={0}
+            aria-valuemax={p.total}
+            aria-valuenow={p.done}
+          >
+            <i data-seg="done" style={{ flexGrow: p.done }} />
+            <i data-seg="left" style={{ flexGrow: Math.max(0, p.total - p.done) }} />
+          </div>
+          <div className="sweep-stats">
+            <div className="sweep-stat" data-big>
+              <span className="label">settled</span>
+              <span className="sweep-num">
+                {p.done} <small>of {p.total}</small>
+              </span>
+            </div>
+            {!dry && (
+              <Stat
+                label="freed so far, measured"
+                bytes={Math.max(0, p.freedBytes)}
+                tone="live"
+                big
+              />
+            )}
+            <div className="sweep-stat sweep-hand">
+              <span className="label">{stepLine(p)}</span>
+              <span className="sweep-hand-name" title={p.current ?? undefined}>
+                {p.current || '—'}
+              </span>
+            </div>
+          </div>
+        </>
+      )}
+      {state.kind === 'stalled' && (
+        <p className="sweep-error" role="alert">
+          No progress since {clock(state.progress.at)} ({Math.floor(state.quietMs / 60_000)} min)
+          {state.progress.current ? `, still on ${state.progress.current}` : ''}: it may be hung
+          there.
+        </p>
+      )}
+      {state.kind === 'unavailable' && (
+        <p className="label">
+          progress unavailable · the installed sweep skill’s executor writes none, so it predates
+          #303 · update it to see N of M here; this sweep carries on regardless
+        </p>
+      )}
+      {state.kind === 'starting' && <p className="label sweep-pulse">reading the plan…</p>}
+    </div>
   );
 }
 
@@ -709,6 +813,14 @@ function Stat({
 
 /** Whole GB, grouped: the drive's numbers are big enough that decimals are noise. */
 const gb = (bytes: number) => Math.round(bytes / 1024 ** 3).toLocaleString('en-US');
+
+/** The time of day alone, for a run that started today. */
+function clock(iso: string): string {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime())
+    ? iso
+    : d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+}
 
 function when(iso: string): string {
   const d = new Date(iso);

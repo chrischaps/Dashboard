@@ -20,6 +20,7 @@ export const emptySnapshot = (): Snapshot => ({
   github: null,
   disk: null,
   sources: {},
+  progress: {},
   stream: [],
 });
 
