@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { Issue, Patch, Snapshot } from '@signal/shared';
+import type { Issue, Patch, Run, Snapshot } from '@signal/shared';
 import { createApp } from './app.js';
 import { loadConfig } from './config.js';
 import { Store } from './store/store.js';
@@ -138,5 +138,70 @@ describe('GET /events', () => {
     await collect(app, config.token, {}, (f) => f.length >= 1);
     await new Promise((r) => setTimeout(r, 20));
     expect(bus.size).toBe(before);
+  });
+});
+
+describe('GET /events, lean (#308)', () => {
+  const big = { items: 'x'.repeat(200_000) };
+  const sweep = (id: string, status: Run['status'], result: unknown): Run => ({
+    id,
+    kind: 'skill',
+    args: [],
+    status,
+    startedAt: '2026-11-16T05:53:35.699Z',
+    endedAt: status === 'running' ? null : '2026-11-16T05:55:00.000Z',
+    sessionId: null,
+    result,
+    target: null,
+    url: null,
+    projectId: null,
+    issueN: null,
+    skillId: 'global:sweep',
+  });
+
+  it('sends an ended run without its big result, and a live one whole', async () => {
+    const store = Store.open({ path: ':memory:' });
+    store.publish({ kind: 'run.updated', run: sweep('done', 'done', big) });
+    store.publish({ kind: 'run.updated', run: sweep('live', 'running', big) });
+    const config = loadConfig(['--dev']);
+    const app = createApp(config, { store });
+
+    const [frame] = await collect(app, config.token, {}, (f) => f.length >= 1);
+    const snapshot = JSON.parse(frame!.data!) as Snapshot;
+    expect(snapshot.runs.done).toMatchObject({ result: null, resultOmitted: true });
+    expect(snapshot.runs.done!.resultBytes).toBe(Buffer.byteLength(JSON.stringify(big)));
+    expect(snapshot.runs.live!.result).toEqual(big);
+    expect(frame!.data!.length).toBeLessThan(250_000);
+  });
+
+  it('sends a sweep that ends mid-stream without its plan, live patch and resume alike', async () => {
+    const store = Store.open({ path: ':memory:' });
+    store.publish({ kind: 'run.updated', run: sweep('s', 'running', null) });
+    const config = loadConfig(['--dev']);
+    const app = createApp(config, { store });
+
+    const live = await collect(
+      app,
+      config.token,
+      {},
+      (f) => f.length >= 2,
+      () => store.publish({ kind: 'run.updated', run: sweep('s', 'done', big) }),
+    );
+    const ended = JSON.parse(live[1]!.data!) as Patch;
+    expect(ended.event).toMatchObject({
+      kind: 'run.updated',
+      run: { id: 's', resultOmitted: true },
+    });
+
+    const resumed = await collect(
+      app,
+      config.token,
+      { 'Last-Event-ID': '1' },
+      (f) => f.length >= 2,
+    );
+    expect(resumed[1]!.data!.length).toBeLessThan(2_000);
+    expect((JSON.parse(resumed[1]!.data!) as Patch).event).toMatchObject({
+      run: { resultOmitted: true },
+    });
   });
 });

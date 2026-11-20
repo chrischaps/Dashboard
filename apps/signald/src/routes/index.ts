@@ -31,6 +31,7 @@ import { skillRoutes } from './skills.js';
 import { statusLineRoutes } from './statusline.js';
 import type { StatusLineDeps } from '../statusline/wire.js';
 import { requestRoutes, type FilingDeps } from './requests.js';
+import { runRoutes } from './runs.js';
 import { sweepRoutes, type SweepDeps } from './sweep.js';
 import { threadRoutes } from './threads.js';
 import { uploadRoutes } from './uploads.js';
@@ -156,6 +157,8 @@ export const ROUTES: RouteModule[] = [
   skillRunRoutes,
   /** #104: POST /api/uploads, a picture for a skill's `images` input, checked by its bytes. */
   uploadRoutes,
+  /** #308: GET /api/runs/:id/result, a run's whole result, when the snapshot left it behind. */
+  runRoutes,
   // --- M7 · Review ---
   /** #79: GET /api/pull/:owner/:repo/:n, one PR's body, checks, diff and conversation. */
   pullRoutes,

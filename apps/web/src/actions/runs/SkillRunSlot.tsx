@@ -20,6 +20,7 @@ import { Button } from '../../ui/primitives';
 import { JsonPanel } from '../JsonPanel';
 import { skillPanelFor } from '../seams';
 import { openSkillRun, runTime, runsOf, trayOf, useSkillRunStore } from './skillRun';
+import { FullRunOf } from './ResultPending';
 import './runs.css';
 
 type Values = Record<string, SkillInputValue>;
@@ -301,20 +302,20 @@ function RunView({ run, skill, again }: { run: Run; skill: Skill | null; again: 
       </div>
     );
 
-  if (run.status === 'done') {
-    return (
-      <div className="run-view">
-        {head}
-        {/* The registry hands back a component; it's a lookup, not one made here. */}
-        {createElement(skillPanelFor(name), { run, skill, result: run.result })}
-      </div>
-    );
-  }
-
   return (
     <div className="run-view">
       {head}
-      <RunFailure run={run} skill={skill} again={again} />
+      {/* A big result isn't in the snapshot (#308): it's read when the run is shown. */}
+      <FullRunOf run={run}>
+        {(run) =>
+          run.status === 'done' ? (
+            // The registry hands back a component; it's a lookup, not one made here.
+            createElement(skillPanelFor(name), { run, skill, result: run.result })
+          ) : (
+            <RunFailure run={run} skill={skill} again={again} />
+          )
+        }
+      </FullRunOf>
     </div>
   );
 }

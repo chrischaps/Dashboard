@@ -289,6 +289,15 @@ export class Store {
   }
 
   /**
+   * One run's result as it's stored, JSON text, for `GET /api/runs/:id/result` (#308) to send
+   * without parsing it: null when it has none, undefined when there's no such run.
+   */
+  runResultJson(id: string): string | null | undefined {
+    const row = this.stmt('SELECT result_json FROM run WHERE id = ?').get(id) as Row | undefined;
+    return row ? strOrNull(row.result_json) : undefined;
+  }
+
+  /**
    * Every run still `blocked`, `queued`, `running` or `paused`, however old (#132, #165, #153):
    * a launch queue, an epic waiting on a merge or a paused session must never lose its oldest
    * entry to RUN_WINDOW. `snapshot()` carries these too, beside the newest ended runs (#290).

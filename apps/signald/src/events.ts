@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { streamSSE, type SSEMessage } from 'hono/streaming';
 import type { Heartbeat, Patch, SseEventName, Snapshot } from '@signal/shared';
 import type { Store } from './store/store.js';
+import { leanPatch, leanSnapshot } from './store/wire.js';
 
 export interface EventsOptions {
   /** How often an idle stream sends a heartbeat. */
@@ -17,6 +18,9 @@ export interface EventsOptions {
  * A reconnecting EventSource sends `Last-Event-ID` (or `?lastEventId=` by hand). If the log
  * still holds everything after it, the stream resumes with just those patches; otherwise it
  * starts over with a snapshot. Ids come from SQLite, so this also works across a daemon restart.
+ *
+ * Snapshots and patches go out lean (#308, `store/wire.ts`): an ended run's big result stays
+ * behind, for `GET /api/runs/:id/result`.
  */
 export function eventsRoute(store: Store, options: EventsOptions = {}): Hono {
   const heartbeatMs = options.heartbeatMs ?? 15_000;
@@ -54,17 +58,17 @@ export function eventsRoute(store: Store, options: EventsOptions = {}): Hono {
           retryMs,
         );
         for (const patch of backlog) {
-          send('patch', patch, patch.entry.id);
+          send('patch', leanPatch(patch), patch.entry.id);
           cursor = patch.entry.id;
         }
       } else {
-        const snapshot: Snapshot = store.snapshot();
+        const snapshot: Snapshot = leanSnapshot(store.snapshot());
         cursor = snapshot.cursor;
         send('snapshot', snapshot, snapshot.cursor, retryMs);
       }
       const unsubscribe = store.subscribe((patch: Patch) => {
         cursor = patch.entry.id;
-        send('patch', patch, patch.entry.id);
+        send('patch', leanPatch(patch), patch.entry.id);
       });
       const heartbeat = setInterval(
         () =>
