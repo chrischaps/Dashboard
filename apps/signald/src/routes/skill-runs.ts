@@ -14,6 +14,7 @@ import {
   type SkillRunStarted,
 } from '@signal/shared';
 import { parseClaudeJson, permissionDenials, slashPrompt, type Claude } from '../actions/claude.js';
+import type { RunProcesses } from '../actions/run-processes.js';
 import type { Runs } from '../actions/runs.js';
 import { checkSchema } from '../actions/schema.js';
 import { tooBig, type Uploads } from '../uploads/uploads.js';
@@ -134,6 +135,7 @@ export const skillRunRoutes: RouteModule = (api, { store, actions, uploads, resu
     void finish(
       actions.claude,
       actions.runs,
+      actions.processes,
       run.id,
       args,
       project?.path ?? homedir(),
@@ -199,15 +201,28 @@ export async function readResultFile(
 async function finish(
   claude: Claude,
   runs: Runs,
+  processes: RunProcesses | undefined,
   id: string,
   args: string[],
   cwd: string,
   schema: unknown,
   resultFile: ResultFile | null,
 ): Promise<void> {
+  // A run that signald already ended (a stop, #305) keeps the reason it was given.
+  const end: Runs['finish'] = (runId, status, result) => {
+    const now = runs.get(runId);
+    return now && !isRunLive(now) ? now : runs.finish(runId, status, result);
+  };
   try {
-    // An empty, closed stdin: with an open one, `claude -p` waits 3 s for input first.
-    const out = await claude(args, { cwd, input: '' });
+    const out = await claude(args, {
+      cwd,
+      // An empty, closed stdin: with an open one, `claude -p` waits 3 s for input first.
+      input: '',
+      // #305: what claude starts can outlive it, so the run keeps claude's pid to end its tree.
+      onSpawn: (pid) => processes?.record(id, pid),
+    });
+    // Claude is done; anything it started and left running ends with the run.
+    await processes?.end(id);
     const denials = permissionDenials(out.stdout);
     if (denials.length > 0) {
       const parsed = parseClaudeJson(out.stdout);
@@ -219,13 +234,13 @@ async function finish(
         denials,
         said: typeof value === 'string' ? value.slice(0, 2000) : null,
       };
-      runs.finish(id, 'failed', denied);
+      end(id, 'failed', denied);
       return;
     }
     const parsed = parseClaudeJson(out.stdout);
     if (!parsed.ok) {
       const why = out.exitCode !== 0 && out.stderr.trim() ? out.stderr.trim() : parsed.error;
-      runs.finish(id, 'failed', { error: why.slice(0, 2000) });
+      end(id, 'failed', { error: why.slice(0, 2000) });
       return;
     }
     let value = parsed.value;
@@ -233,7 +248,7 @@ async function finish(
       const file = await readResultFile(resultFile.dir, resultFile.path);
       if (!file.ok) {
         const said = typeof value === 'string' && value.trim() ? ` It said: ${value.trim()}` : '';
-        runs.finish(id, 'failed', { error: `${file.error}.${said}`.slice(0, 2000) });
+        end(id, 'failed', { error: `${file.error}.${said}`.slice(0, 2000) });
         return;
       }
       value = file.value;
@@ -245,13 +260,15 @@ async function finish(
         problems,
         value,
       };
-      runs.finish(id, 'failed', invalid);
+      end(id, 'failed', invalid);
       return;
     }
-    runs.finish(id, 'done', value);
+    end(id, 'done', value);
   } catch (e) {
-    runs.finish(id, 'failed', { error: e instanceof Error ? e.message : String(e) });
+    end(id, 'failed', { error: e instanceof Error ? e.message : String(e) });
   } finally {
+    // A throw before the end above still mustn't leave claude's tree running.
+    await processes?.end(id).catch(() => []);
     // The result is in the run now; the file was only its way in (#120).
     if (resultFile) await rm(resultFile.dir, { recursive: true, force: true }).catch(() => {});
   }

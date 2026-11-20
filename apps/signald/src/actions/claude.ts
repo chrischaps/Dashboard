@@ -29,6 +29,11 @@ export type Claude = (
      * measured 2026-10-28).
      */
     handsOff?: boolean;
+    /**
+     * Told claude's pid as soon as it has started (#305), so a skill run can end claude's whole
+     * tree later, not only claude. Not for `handsOff`: a `--bg` session is meant to outlive us.
+     */
+    onSpawn?: (pid: number) => void;
   },
 ) => Promise<RunResult>;
 
@@ -42,6 +47,7 @@ export interface ClaudeOptions {
 export function claudeCli(options: ClaudeOptions = {}): Claude {
   const bin = options.bin ?? process.env.SIGNAL_CLAUDE_BIN ?? 'claude';
   const spawn = options.spawn ?? run;
+  // A hand-off's process is never kept (`onSpawn` is not passed on): it's meant to outlive us.
   return (args, { handsOff, ...opts } = {}) =>
     handsOff && !options.spawn ? runToFiles(bin, args, opts) : spawn(bin, args, opts);
 }

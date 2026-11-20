@@ -2,6 +2,7 @@ import { serve } from '@hono/node-server';
 import { basename, join } from 'node:path';
 import { claudeCli } from './actions/claude.js';
 import { retireMinutes, retirer } from './actions/retire.js';
+import { runProcesses } from './actions/run-processes.js';
 import { endOrphanedSkillRuns, runsOf } from './actions/runs.js';
 import { DEFAULT_CLEAN_ON_CLOSE } from '@signal/shared';
 import { configuredVault, createApp } from './app.js';
@@ -45,8 +46,10 @@ if (!config.fake) {
 const opening = performance.now();
 const store = Store.open({ path: config.dbPath });
 const openMs = performance.now() - opening;
-// A skill run is a child of the signald that started it; one still live died with it (#113).
-const orphans = endOrphanedSkillRuns(store, runsOf(store));
+// A skill run is a child of the signald that started it; one still live died with it (#113),
+// and what its claude started is ended now too, so a retry runs alone (#305).
+const processes = runProcesses(store.db);
+const orphans = await endOrphanedSkillRuns(store, runsOf(store), processes);
 if (orphans.length > 0)
   console.log(`runs: ended ${orphans.length} skill run(s) the last signald left running`);
 // Worktrees (#16): one collector, shared with the API so the Worktrees tab can ask for sizes.
@@ -85,6 +88,7 @@ const alerts = new Alerts({
 });
 const app = createApp(config, {
   store,
+  processes,
   devices,
   alerts,
   ready,
@@ -189,6 +193,10 @@ let stopping = false;
 const shutdown = async () => {
   if (stopping) return;
   stopping = true;
+  // #305: our skill runs end with us, their trees too: claude alone would leave its children.
+  await endOrphanedSkillRuns(store, runsOf(store), processes).catch((e: unknown) =>
+    console.log(`runs: couldn't end the skill runs: ${(e as Error).message}`),
+  );
   stopAlerts();
   stopSettling();
   nudges.stop();
