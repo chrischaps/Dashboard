@@ -320,6 +320,17 @@ export const MIGRATIONS: readonly string[] = [
   /* 17 */ `
   ALTER TABLE issue ADD COLUMN sub_issues_unread INTEGER;
   `,
+
+  // Migration 18 (#305): the process each live skill run started, so a signald that restarts
+  // can end what the last one left running: claude's pid and when it started, which tells the
+  // process apart from a later one given the same pid. The daemon's own; no event carries it.
+  /* 18 */ `
+  CREATE TABLE run_process (
+    run_id     TEXT PRIMARY KEY,
+    pid        INTEGER NOT NULL,
+    created_ms INTEGER NOT NULL
+  );
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

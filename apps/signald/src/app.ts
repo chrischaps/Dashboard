@@ -8,6 +8,7 @@ import { serveStatic } from '@hono/node-server/serve-static';
 import { proxy } from 'hono/proxy';
 import { DEFAULT_MERGE_POLICY, type Health, type MergePolicy, type Peer } from '@signal/shared';
 import { claudeCli, type Claude } from './actions/claude.js';
+import { runProcesses, type RunProcesses } from './actions/run-processes.js';
 import { runsOf } from './actions/runs.js';
 import type { Config } from './config.js';
 import { eventsRoute, type EventsOptions } from './events.js';
@@ -62,6 +63,8 @@ export interface Services {
   vault?: VaultQuery;
   /** M4 (#24): how `claude` is spawned. Defaults to the real CLI; tests pass a fake. */
   claude?: Claude;
+  /** #305: where skill runs' processes are kept. Defaults to the store's `run_process`. */
+  processes?: RunProcesses;
   /** How a launch runs `git` (#163: a fetch before an epic's run). Tests pass a recorder. */
   spawn?: RouteDeps['actions']['spawn'];
   /** PR actions (#80): how `gh` is spawned. Defaults to the real one; tests pass a recorder. */
@@ -160,6 +163,7 @@ export function createApp(config: Config, services: Services = {}): Hono {
     actions: {
       claude: services.claude ?? claudeCli(),
       runs: runsOf(store),
+      processes: services.processes ?? runProcesses(store.db),
       ...(services.spawn ? { spawn: services.spawn } : {}),
     },
     gh: services.gh ?? ((args, options) => run('gh', args, options)),

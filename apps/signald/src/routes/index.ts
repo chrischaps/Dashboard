@@ -2,6 +2,7 @@ import type { Hono, MiddlewareHandler } from 'hono';
 import type { Machine, MergePolicy } from '@signal/shared';
 import type { Claude } from '../actions/claude.js';
 import type { LauncherDeps } from '../actions/launch.js';
+import type { RunProcesses } from '../actions/run-processes.js';
 import type { Runs } from '../actions/runs.js';
 import type { Config } from '../config.js';
 import type { Runner } from '../collectors/claims.js';
@@ -74,7 +75,13 @@ export interface RouteDeps {
    * `spawn` is for the other programs a launch runs (`git fetch` before an epic's run, #163);
    * unset, the real ones.
    */
-  actions: { claude: Claude; runs: Runs; spawn?: LauncherDeps['spawn'] };
+  actions: {
+    claude: Claude;
+    runs: Runs;
+    /** #305: the process each skill run started, to end its tree. Unset, none are kept. */
+    processes?: RunProcesses;
+    spawn?: LauncherDeps['spawn'];
+  };
   /** PR actions (#80): `gh` with an argument array. Tests swap it for a recorder. */
   gh: (args: string[], options?: { input?: string }) => Promise<RunResult>;
   /** A project's merge method and branch deletion, from `signal.config.json` (#80). */

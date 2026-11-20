@@ -117,6 +117,8 @@ export interface SweepResult {
   sizeBytes?: number | null;
   ramBytes?: number | null;
   ms?: number;
+  /** Of `ms`, the live re-check right before the delete or remove (#302); null where none. */
+  checkMs?: number | null;
 }
 
 /** What `execute.ps1` writes (result.schema.json, `$defs.SweepReport`). */
@@ -139,6 +141,10 @@ export interface SweepReport {
   >;
   results: SweepResult[];
   closeInApp: { sessionId?: string; name?: string; ramBytes?: number | null; reason?: string }[];
+  /** How long a repo's claims and issue states stayed trusted once read (#302). */
+  repoTtlSeconds?: number;
+  /** Each phase's time and how many of each live read it made; absent before #302. */
+  phases?: { name: string; ms: number; reads?: Record<string, number> }[];
 }
 
 /** Items the plan held back, gathered under one reason. */
