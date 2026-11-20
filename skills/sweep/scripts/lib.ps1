@@ -491,7 +491,10 @@ function Get-WorktreeIssueNumber($Wt) {
 
 # Git facts about one worktree. Unmerged counts commits whose patch is not already in
 # origin's default branch (`git cherry`), plus any merge commits, which cherry skips.
-function Get-WorktreeGit($Wt, [string]$DefaultRef) {
+# -ForVerdict reads only what Get-WorktreeVerdict decides on (exists, head, dirty and unmerged
+# counts) and leaves out onDefault, lastCommitAt and lastIndexWriteAt, which only the plan's
+# evidence shows: three fewer git processes for each worktree the executor re-checks (#302).
+function Get-WorktreeGit($Wt, [string]$DefaultRef, [switch]$ForVerdict) {
     $g = [ordered]@{
         exists = (Test-Path -LiteralPath $Wt.path -PathType Container)
         head = $Wt.head
@@ -515,8 +518,9 @@ function Get-WorktreeGit($Wt, [string]$DefaultRef) {
                 }
             }
         }
-        $g.onDefault = ((Invoke-Git $Wt.path @('merge-base', '--is-ancestor', 'HEAD', $DefaultRef)).Code -eq 0)
+        if (-not $ForVerdict) { $g.onDefault = ((Invoke-Git $Wt.path @('merge-base', '--is-ancestor', 'HEAD', $DefaultRef)).Code -eq 0) }
     }
+    if ($ForVerdict) { return $g }
     $lc = Invoke-Git $Wt.path @('log', '-1', '--format=%cI')
     if ($lc.Code -eq 0 -and $lc.Out.Count) { $g.lastCommitAt = $lc.Out[0] }
     $gd = Invoke-Git $Wt.path @('rev-parse', '--absolute-git-dir')

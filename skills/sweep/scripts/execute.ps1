@@ -68,7 +68,7 @@ function Read-ProcessTable { Add-Read 'processTables'; return Get-ProcessTable }
 function Read-Sessions($Table) { Add-Read 'sessionLists'; return @(Get-ClaudeSessions $Table) }
 function Read-Claims([string]$RepoPath) { Add-Read 'claims'; return Get-Claims $RepoPath }
 function Read-WorktreeList([string]$RepoPath) { Add-Read 'worktreeLists'; return @(Get-Worktrees $RepoPath) }
-function Read-WorktreeGit($Wt, [string]$DefaultRef) { Add-Read 'worktreeGit'; return Get-WorktreeGit $Wt $DefaultRef }
+function Read-WorktreeGit($Wt, [string]$DefaultRef) { Add-Read 'worktreeGit'; return Get-WorktreeGit $Wt $DefaultRef -ForVerdict }
 
 Phase 'plan'
 $planObj = [IO.File]::ReadAllText($Plan, [Text.Encoding]::UTF8) | ConvertFrom-Json
