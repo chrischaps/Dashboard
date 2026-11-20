@@ -23,6 +23,7 @@ import { launchRoutes } from './launch.js';
 import { machineRoutes } from './machine.js';
 import { githubLagRoutes } from './github-lag.js';
 import { prActionRoutes } from './pr-actions.js';
+import { presentationRoutes } from './presentations.js';
 import { pullRoutes } from './pull.js';
 import { requestWorkRoutes, type CarriedSkillDeps } from './request-work.js';
 import { sessionRoutes } from './sessions.js';
@@ -69,6 +70,8 @@ export interface RouteDeps {
   sizes?: { requestSizes(projectId: string): number };
   /** The Vault index (#18), read-only. Always present; empty until the collector fills it. */
   vault: VaultQuery;
+  /** #318: the folder presentations are saved in, read per request so a config edit takes. */
+  presentationsDir: () => string;
   /**
    * M4's actions (#24's seam): `claude` without a shell (`actions/claude.ts`) and the `run`
    * rows (`actions/runs.ts`). Launch (#22), session control (#23) and skill runs (#26) use
@@ -138,6 +141,8 @@ export const ROUTES: RouteModule[] = [
   machineRoutes,
   /** #275: GET /api/github/lag, how far Signal trails GitHub, per source. */
   githubLagRoutes,
+  /** #318: GET /api/presentations/:project/:file, a presentation saved to OneDrive. */
+  presentationRoutes,
   /** #17: GET /api/issue/:owner/:repo/:n, one issue's body and comment count. */
   issueRoutes,
   /** #16: POST /api/worktrees/sizes, queue a project's worktree sizes. */

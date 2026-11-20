@@ -1,6 +1,8 @@
 import { Link } from 'react-router';
 import {
+  localPresentation,
   mergePresentations,
+  presentationPlace,
   type IssueDetail,
   type Presentation,
   type PresentationSource,
@@ -10,11 +12,11 @@ import type { DetailState } from './useIssueDetail';
 import type { ThreadsState } from './threads';
 
 /**
- * The pages that show this issue's change: every task ends with one (a claude.ai Artifact),
- * linked from the issue's comments, the PR that closed it, or the Vault note about it. signald finds the
- * GitHub ones with the issue (`IssueDetail.presentations`) and the Vault ones with its direct
- * threads; this puts them in one list. claude.ai can't be framed here, so each opens in its
- * own tab, where the user is signed in.
+ * The pages that show this issue's change: every task ends with one, linked from the issue's
+ * comments, the PR that closed it, or the Vault note about it. signald finds the GitHub ones with
+ * the issue (`IssueDetail.presentations`) and the Vault ones with its direct threads; this puts
+ * them in one list. Each opens in its own tab: a page saved to OneDrive from signald (#318), an
+ * older claude.ai Artifact on claude.ai, where the user is signed in.
  */
 export function issuePresentations(
   detail: IssueDetail | null,
@@ -73,7 +75,11 @@ export function Presentations({
                 href={p.url}
                 target="_blank"
                 rel="noreferrer noopener"
-                title="Open the presentation on claude.ai"
+                title={
+                  localPresentation(p.url)
+                    ? `Open ${localPresentation(p.url)!.file} from OneDrive`
+                    : 'Open the presentation on claude.ai'
+                }
               >
                 <span className="ifocus-slide" aria-hidden="true">
                   <span className="ifocus-slide-n">{String(i + 1).padStart(2, '0')}</span>
@@ -81,7 +87,7 @@ export function Presentations({
                 </span>
                 <span className="ifocus-deck-text">
                   <span className="ifocus-deck-label">{p.label}</span>
-                  <span className="ifocus-deck-id">{artifactId(p.url)} ↗</span>
+                  <span className="ifocus-deck-id">{presentationPlace(p.url)} ↗</span>
                 </span>
               </a>
               <span className="ifocus-deck-from">
@@ -129,12 +135,6 @@ function Source({ source, projectId }: { source: PresentationSource; projectId: 
   ) : (
     <>{source.name}</>
   );
-}
-
-/** The short end of an Artifact's id, enough to tell two apart. */
-function artifactId(url: string): string {
-  const id = url.split('/').pop() ?? '';
-  return `artifact ${id.slice(0, 8)}`;
 }
 
 const day = (iso: string) =>

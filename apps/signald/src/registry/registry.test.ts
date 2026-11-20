@@ -339,6 +339,7 @@ describe('signal.config.json and config.local.json', () => {
     expect(config).toEqual({
       roots: ['~/dev'],
       vault: BUILT_IN_CONFIG.vault,
+      presentations: '~/OneDrive/Documents/Presentations',
       hidden: ['ardour/ardour'],
       links: [],
       projects: { [SOBA]: { name: 'Soba (laptop)', vaultPrefixes: ['Soba '] } },
@@ -352,6 +353,7 @@ describe('signal.config.json and config.local.json', () => {
     expect(sources).toEqual({
       roots: 'local',
       vault: 'built-in',
+      presentations: 'built-in',
       hidden: 'shared',
       links: 'built-in',
       projects: 'shared+local',
@@ -379,6 +381,7 @@ describe('signal.config.json and config.local.json', () => {
       expect(describeSources(first).split('\n')).toEqual([
         `roots    ← ${join(home, 'config.local.json')}`,
         `vault    ← ${join(home, 'config.local.json')}`,
+        'presentations ← built-in default',
         `hidden   ← ${shared}`,
         'links    ← built-in default',
         'projects ← built-in default',

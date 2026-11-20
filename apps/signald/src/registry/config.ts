@@ -28,6 +28,11 @@ export interface RegistryConfig {
   roots: string[];
   /** The Obsidian Vault the notes collector reads. */
   vault: string;
+  /**
+   * Where presentations are saved, one folder per project (#318). signald serves them to Issue
+   * focus and PR focus at `/api/presentations/<project>/<file>`.
+   */
+  presentations: string;
   /** Repos that are listed but hidden in the UI, by id, folder or name. */
   hidden: string[];
   /** Repos that share code. Each pair is linked both ways. */
@@ -110,6 +115,7 @@ export type ConfigField = keyof RegistryConfig;
 export const CONFIG_FIELDS: ConfigField[] = [
   'roots',
   'vault',
+  'presentations',
   'hidden',
   'links',
   'projects',
@@ -131,6 +137,7 @@ export type ConfigSource = 'built-in' | 'shared' | 'local' | 'shared+local';
 export const BUILT_IN_CONFIG: RegistryConfig = {
   roots: ['~/dev'],
   vault: "~/OneDrive/Documents/Claude's Vault",
+  presentations: '~/OneDrive/Documents/Presentations',
   hidden: [],
   links: [],
   projects: {},
@@ -188,6 +195,11 @@ export function validateConfigLayer(input: unknown): Validated {
     if (typeof input.vault !== 'string' || input.vault.trim() === '')
       errors.push('vault must be a folder path');
     else layer.vault = input.vault;
+  }
+  if (input.presentations !== undefined) {
+    if (typeof input.presentations !== 'string' || input.presentations.trim() === '')
+      errors.push('presentations must be a folder path');
+    else layer.presentations = input.presentations;
   }
   if (input.hidden !== undefined) layer.hidden = strings(input.hidden, 'hidden');
   if (input.hydrateVault !== undefined) {
@@ -339,6 +351,7 @@ export function mergeConfig(
   for (const field of [
     'roots',
     'vault',
+    'presentations',
     'hidden',
     'links',
     'hydrateVault',

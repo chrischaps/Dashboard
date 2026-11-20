@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   findPresentations,
   isWeakLabel,
+  localPresentation,
+  presentationTitle,
   mergePresentations,
   pullPresentations,
   type PresentationSource,
@@ -160,5 +162,88 @@ describe('pullPresentations', () => {
     // An empty list (a PR closing nothing) filters nothing.
     const none = pr('', ['#31: https://claude.ai/artifact/other031', '2026-11-04T11:00:00Z']);
     expect(pullPresentations(none, [])).toHaveLength(1);
+  });
+});
+
+// #318: after the claude.ai account reached its 1,000-artifact limit, PRs #312–#315 linked their
+// pages as files in OneDrive. These are those lines, as written.
+describe('findPresentations: pages saved to OneDrive', () => {
+  const served = (project: string, file: string) =>
+    `/api/presentations/${encodeURIComponent(project)}/${encodeURIComponent(file)}`;
+
+  it("reads a path in backticks, labelled by the file's name, not the sentence round it", () => {
+    const pr314 =
+      "The Artifact quota is full, so it's a local file: `~/OneDrive/Documents/Presentations/Dashboard/2026-11-20 - Sweep Shows Its Progress (#303).html` — before/after, the four states.";
+    expect(findPresentations(pr314, 303)).toEqual([
+      {
+        url: served('Dashboard', '2026-11-20 - Sweep Shows Its Progress (#303).html'),
+        label: 'Sweep Shows Its Progress',
+      },
+    ]);
+    const pr313 =
+      "**Presentation:** `~/OneDrive/Documents/Presentations/Dashboard/2026-11-20 - Ended Means Ended (#305).html`. It's a local file because the account is at its 1000-artifact limit.";
+    expect(findPresentations(pr313, 305)[0]!.label).toBe('Ended Means Ended');
+    const pr315 =
+      'Presentation: `~/OneDrive/Documents/Presentations/Dashboard/2026-11-20 - What the Wire Carries (GH-308).html` (the Artifact quota is full, 1000/1000).';
+    expect(findPresentations(pr315, 308)[0]!.label).toBe('What the Wire Carries');
+  });
+
+  it('finds the same file once however its path is written', () => {
+    const file = "2026-11-20 - The Root File's Budget.html";
+    const forms = [
+      `~/OneDrive/Documents/Presentations/Flint/${file}`,
+      String.raw`C:\Users\chris\OneDrive\Documents\Presentations\Flint` + '\\' + file,
+      `C:/Users/chris/OneDrive/Documents/Presentations/Flint/${file}`,
+      `/c/Users/chris/OneDrive/Documents/Presentations/Flint/${file}`,
+      `file:///C:/Users/chris/OneDrive/Documents/Presentations/Flint/${file.replaceAll(' ', '%20')}`,
+    ];
+    const one = [{ url: served('Flint', file), label: "The Root File's Budget" }];
+    for (const form of forms) expect(findPresentations(form), form).toEqual(one);
+    expect(findPresentations(forms.join('\n'))).toEqual(one);
+  });
+
+  it('ends a path at its .html, so two on a line are two, and a full stop after one is fine', () => {
+    const got = findPresentations(
+      'Before: ~/OneDrive/Documents/Presentations/Flint/a one.html, after: ~/OneDrive/Documents/Presentations/Flint/b two.html.',
+    );
+    expect(got.map((p) => p.label)).toEqual(['a one', 'b two']);
+  });
+
+  it('keeps link text, and takes no template or prose that merely names the folder', () => {
+    expect(
+      findPresentations(
+        '[the four states](<~/OneDrive/Documents/Presentations/Dashboard/2026-11-20 - x.html>)',
+      )[0]!.label,
+    ).toBe('the four states');
+    expect(
+      findPresentations(
+        'write it to `~/OneDrive/Documents/Presentations/<project>/<date> - <title>.html`',
+      ),
+    ).toEqual([]);
+    expect(findPresentations('Saved in ~/OneDrive/Documents/Presentations/Dashboard.')).toEqual([]);
+  });
+
+  it("leaves out another issue's row, and a file's own tag doesn't count as the line naming it", () => {
+    const rows = [
+      '| #302 | ~/OneDrive/Documents/Presentations/Dashboard/2026-11-20 - Reads Once (302).html |',
+      '| #303 | ~/OneDrive/Documents/Presentations/Dashboard/2026-11-20 - Progress (#303).html |',
+    ].join('\n');
+    expect(findPresentations(rows, 303).map((p) => p.label)).toEqual(['Progress']);
+    // The path's "(#305)" isn't the line naming #305, so the line still names no issue.
+    expect(
+      findPresentations('Presentation: ~/OneDrive/Documents/Presentations/D/x (#305).html', 9),
+    ).toHaveLength(1);
+  });
+
+  it('reads a served URL back to its project and file', () => {
+    const url = served('Flint', "2026-11-20 - Float's Tears, Ported.html");
+    expect(localPresentation(url)).toEqual({
+      project: 'Flint',
+      file: "2026-11-20 - Float's Tears, Ported.html",
+    });
+    expect(localPresentation('https://claude.ai/artifact/abc')).toBeNull();
+    expect(localPresentation('/api/presentations/a/b/c.html')).toBeNull();
+    expect(presentationTitle('2026-11-20 - One Entry, Once (994).html')).toBe('One Entry, Once');
+    expect(presentationTitle('notes.html')).toBe('notes');
   });
 });
