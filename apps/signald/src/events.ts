@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { streamSSE, type SSEMessage } from 'hono/streaming';
-import type { Heartbeat, Patch, SseEventName, Snapshot } from '@signal/shared';
+import type { Heartbeat, Patch, ProgressPatch, SseEventName, Snapshot } from '@signal/shared';
 import type { Store } from './store/store.js';
 
 export interface EventsOptions {
@@ -12,7 +12,8 @@ export interface EventsOptions {
 
 /**
  * `GET /events` (DESIGN.md §10). On connect it sends `snapshot` (the whole state, id = its
- * cursor), then a `patch` per event (id = the event's id), and a `heartbeat` when idle.
+ * cursor), then a `patch` per event (id = the event's id), and a `heartbeat` when idle. A
+ * running sweep's `progress` (#303) goes out as it moves, without an id: it isn't logged.
  *
  * A reconnecting EventSource sends `Last-Event-ID` (or `?lastEventId=` by hand). If the log
  * still holds everything after it, the stream resumes with just those patches; otherwise it
@@ -49,6 +50,7 @@ export function eventsRoute(store: Store, options: EventsOptions = {}): Hono {
             cursor,
             sources: store.sourceHealth(),
             github: store.githubQuota(),
+            progress: store.runProgress(),
           } satisfies Heartbeat,
           undefined,
           retryMs,
@@ -66,6 +68,10 @@ export function eventsRoute(store: Store, options: EventsOptions = {}): Hono {
         cursor = patch.entry.id;
         send('patch', patch, patch.entry.id);
       });
+      // #303: a sweep's progress, live and unlogged, so it carries no id.
+      const unsubscribeProgress = store.subscribeProgress((p: ProgressPatch) =>
+        send('progress', p),
+      );
       const heartbeat = setInterval(
         () =>
           send('heartbeat', {
@@ -73,6 +79,7 @@ export function eventsRoute(store: Store, options: EventsOptions = {}): Hono {
             cursor,
             sources: store.sourceHealth(),
             github: store.githubQuota(),
+            progress: store.runProgress(),
           } satisfies Heartbeat),
         heartbeatMs,
       );
@@ -80,6 +87,7 @@ export function eventsRoute(store: Store, options: EventsOptions = {}): Hono {
       await new Promise<void>((resolve) => stream.onAbort(resolve));
       clearInterval(heartbeat);
       unsubscribe();
+      unsubscribeProgress();
     });
   });
 

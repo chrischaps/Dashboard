@@ -1,7 +1,13 @@
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
-import type { CarriedSkillStatus, Run, SweepExecuted, SweepReport } from '@signal/shared';
-import { executionsOf, summaryOf } from './execute';
+import { describe, expect, it, vi } from 'vitest';
+import type {
+  CarriedSkillStatus,
+  Run,
+  SweepExecuted,
+  SweepProgress,
+  SweepReport,
+} from '@signal/shared';
+import { executionsOf, stepLine, summaryOf } from './execute';
 import { SweepPanel, SweepView } from './SweepPanel';
 import {
   asPlan,
@@ -502,7 +508,7 @@ describe('sweeping from the panel (#29)', () => {
   it('says so while it runs, and why when it fails', () => {
     expect(
       render(execution('b', false, '2026-10-29T08:05:00Z', { status: 'running', result: null })),
-    ).toContain('Sweeping · re-checking against live state');
+    ).toContain('Sweeping…');
     const html = render(
       execution('b', false, '2026-10-29T08:05:00Z', {
         status: 'failed',
@@ -511,6 +517,83 @@ describe('sweeping from the panel (#29)', () => {
     );
     expect(html).toContain('The sweep failed');
     expect(html).toContain('execute.ps1 wrote no report');
+  });
+
+  // #303: on 2026-11-09 a sweep said `running` and nothing else for 17 minutes and more.
+  describe('while it runs (#303)', () => {
+    const started = '2026-11-09T19:30:00.000Z';
+    const running = execution('r', false, started, { status: 'running', result: null });
+    const progress = (over: Partial<SweepProgress> = {}): SweepProgress => ({
+      schema: 'signal.sweep.progress/1',
+      at: '2026-11-09T19:47:00.000Z',
+      phase: 'worktrees',
+      done: 41,
+      total: 99,
+      step: { done: 31, total: 88 },
+      freedBytes: 52.3 * GB,
+      current: 'Dashboard-251',
+      ...over,
+    });
+    const at = (iso: string, p?: SweepProgress, run = running) => {
+      vi.useFakeTimers({ now: Date.parse(iso) });
+      try {
+        return renderToStaticMarkup(
+          <SweepView
+            plan={plan}
+            run={planRun}
+            executions={[run]}
+            progress={p ? { [run.id]: p } : {}}
+          />,
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    };
+
+    it('shows how many are settled of all, what it freed, and the item in hand', () => {
+      const html = at('2026-11-09T19:47:02.000Z', progress());
+      expect(html).toContain('data-state="moving"');
+      expect(html).toContain('Sweeping · removing worktrees');
+      expect(html).toContain('aria-valuenow="41"');
+      expect(html).toContain('aria-valuemax="99"');
+      expect(html).toContain('41 <small>of 99</small>');
+      expect(html).toContain('freed so far, measured');
+      expect(html).toContain('52.3 <small>GB</small>');
+      expect(html).toContain('worktree 32 of 88');
+      expect(html).toContain('Dashboard-251');
+      expect(html).not.toContain('role="alert"');
+    });
+
+    it('says since when, and on what, once the executor has been quiet for minutes', () => {
+      const html = at('2026-11-09T19:51:30.000Z', progress());
+      expect(html).toContain('data-state="stalled"');
+      expect(html).toMatch(/No progress since \d\d:47 \(4 min\), still on Dashboard-251/);
+    });
+
+    it('says progress is unavailable, not 0%, when an older executor writes none', () => {
+      const html = at('2026-11-09T19:31:00.000Z');
+      expect(html).toContain('data-state="unavailable"');
+      expect(html).toContain('progress unavailable');
+      expect(html).not.toContain('role="progressbar"');
+      // Just started: nothing to show yet, and nothing wrong.
+      expect(at('2026-11-09T19:30:05.000Z')).toContain('reading the plan');
+    });
+
+    it('counts the steps of a phase, and leaves freed bytes off a dry run', () => {
+      expect(stepLine({ phase: 'caches', step: { done: 0, total: 6 }, current: 'target-45' })).toBe(
+        'folder 1 of 6',
+      );
+      expect(stepLine({ phase: 'checking', step: { done: 99, total: 99 }, current: null })).toBe(
+        '99 of 99 done',
+      );
+      expect(stepLine({ phase: 'reporting', step: { done: 0, total: 0 }, current: null })).toBe(
+        'in hand',
+      );
+      const dry = execution('d', true, started, { status: 'running', result: null });
+      const html = at('2026-11-09T19:47:02.000Z', progress({ phase: 'checking' }), dry);
+      expect(html).toContain('Dry run · re-checking against live state');
+      expect(html).not.toContain('freed so far');
+    });
   });
 
   // #205: Signal runs ~/.claude/skills/sweep, and a fix merged to skills/sweep never reached it.

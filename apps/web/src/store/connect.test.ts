@@ -84,6 +84,32 @@ describe('the line to signald (#249)', () => {
     expect(FakeSource.all).toHaveLength(2);
   });
 
+  // #303: a sweep's progress arrives as its own event, unlogged, and replaces only its run's.
+  it("keeps each running sweep's progress, and lets it go when its run has none", () => {
+    const p = {
+      schema: 'signal.sweep.progress/1',
+      at: '2026-11-09T19:47:00.000Z',
+      phase: 'worktrees',
+      done: 41,
+      total: 99,
+      step: { done: 31, total: 88 },
+      freedBytes: 1,
+      current: 'Dashboard-251',
+    };
+    const send = (data: unknown) =>
+      latest().dispatchEvent(new MessageEvent('progress', { data: JSON.stringify(data) }));
+    send({ runId: 'a', progress: p });
+    send({ runId: 'b', progress: { ...p, current: 'target-45' } });
+    expect(useSignal.getState().state.progress?.a?.current).toBe('Dashboard-251');
+    send({ runId: 'a', progress: null });
+    expect(Object.keys(useSignal.getState().state.progress ?? {})).toEqual(['b']);
+    // A resumed stream's heartbeat carries the whole of it.
+    latest().dispatchEvent(
+      new MessageEvent('heartbeat', { data: JSON.stringify({ cursor: 0, at: 0, progress: {} }) }),
+    );
+    expect(useSignal.getState().state.progress).toEqual({});
+  });
+
   it('closes everything when the shell goes', () => {
     stop();
     expect(open()).toHaveLength(0);

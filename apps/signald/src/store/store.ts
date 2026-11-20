@@ -32,6 +32,8 @@ import {
   type SourceProblem,
   type Sources,
   type StreamEntry,
+  type SweepProgress,
+  type ProgressPatch,
   type UsageReading,
   type Worktree,
   sameHealth,
@@ -78,6 +80,13 @@ export class Store {
   private readonly lag: LagMeter;
   /** The snapshot's tables at the cursor they were read at (#307). */
   private held: Tables | null = null;
+  /**
+   * Each executing sweep's progress (#303). In memory and off the event log: it moves every
+   * second or two, and a hundred-item sweep logged as `run.updated` rows would push everything
+   * else out of the Stream's window. Replaced whole on each change, as snapshots share it.
+   */
+  private progress: Record<string, SweepProgress> = {};
+  private readonly progressBus = new EventBus<ProgressPatch>();
 
   static open(options: StoreOptions): Store {
     if (options.path !== ':memory:') mkdirSync(dirname(options.path), { recursive: true });
@@ -126,6 +135,28 @@ export class Store {
 
   subscribe(listener: (patch: Patch) => void): () => void {
     return this.bus.subscribe(listener);
+  }
+
+  /**
+   * A running sweep's latest progress (#303), or null once it has none. Kept in memory and
+   * handed to `subscribeProgress` listeners, never logged: it has no event id.
+   */
+  reportProgress(runId: string, progress: SweepProgress | null): void {
+    if (!progress && !(runId in this.progress)) return;
+    const next = { ...this.progress };
+    if (progress) next[runId] = progress;
+    else delete next[runId];
+    this.progress = next;
+    this.progressBus.emit({ runId, progress });
+  }
+
+  /** Every running sweep's progress (#303), for the heartbeat. */
+  runProgress(): Record<string, SweepProgress> {
+    return this.progress;
+  }
+
+  subscribeProgress(listener: (patch: ProgressPatch) => void): () => void {
+    return this.progressBus.subscribe(listener);
   }
 
   /** The commit this signald runs (#126), without reading the whole snapshot. */
@@ -209,6 +240,7 @@ export class Store {
       github: this.quota,
       disk: this.disk,
       sources: this.sources,
+      progress: this.progress,
     };
   }
 

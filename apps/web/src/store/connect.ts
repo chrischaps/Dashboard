@@ -1,4 +1,4 @@
-import type { Heartbeat, Patch, SseEventName, Snapshot } from '@signal/shared';
+import type { Heartbeat, Patch, ProgressPatch, SseEventName, Snapshot } from '@signal/shared';
 import { withTokenParam } from '../token';
 import { isRemote } from '../ui/remote';
 import { useSignal } from './signal';
@@ -22,7 +22,8 @@ export const SILENCE_MS = 45_000;
  * says what happened.
  */
 export function connectEvents(url = withTokenParam('/events')): () => void {
-  const { applySnapshot, applyPatch, applyHeartbeat, setLink } = useSignal.getState();
+  const { applySnapshot, applyPatch, applyHeartbeat, applyProgress, setLink } =
+    useSignal.getState();
   let source: EventSource;
   let heard = Date.now();
   let retry: ReturnType<typeof setTimeout> | undefined;
@@ -45,6 +46,7 @@ export function connectEvents(url = withTokenParam('/events')): () => void {
     });
     on<Patch>('patch', applyPatch);
     on<Heartbeat>('heartbeat', applyHeartbeat);
+    on<ProgressPatch>('progress', applyProgress);
     current.addEventListener('error', () => {
       if (current !== source) return;
       if (current.readyState !== EventSource.CLOSED) {

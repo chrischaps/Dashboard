@@ -5,6 +5,8 @@ import {
   type SweepExecuteRequest,
   type SweepExecuteStarted,
   type SweepExecuted,
+  type SweepPhase,
+  type SweepProgress,
   type SweepReport,
 } from '@signal/shared';
 import { signalFetch } from '../../../token';
@@ -47,6 +49,30 @@ export function executionsOf(
 }
 
 export const isDryRun = (run: Run): boolean => run.args.includes('-DryRun');
+
+/** What one of a phase's items is called, for "worktree 32 of 88" (#303). */
+const STEP_NOUN: Record<SweepPhase, string> = {
+  checking: 'checking',
+  caches: 'folder',
+  targets: 'target/',
+  worktrees: 'worktree',
+  sessions: 'session',
+  reporting: '',
+};
+
+/**
+ * Where a running sweep is within its phase (#303). The executor counts the items before the
+ * one in hand, so the one in hand is the next: `worktree 32 of 88` while it removes the 32nd.
+ * Between items, or in a phase with none, just how many it has done.
+ */
+export function stepLine(p: Pick<SweepProgress, 'phase' | 'step' | 'current'>): string {
+  const { done, total } = p.step;
+  if (total <= 0) return 'in hand';
+  const noun = STEP_NOUN[p.phase] ?? p.phase;
+  return p.current
+    ? `${noun} ${Math.min(done + 1, total)} of ${total}`
+    : `${done} of ${total} done`;
+}
 
 /** A finished execution's result, if it is one. */
 export const executedOf = (run: Run): SweepExecuted | null =>

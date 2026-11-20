@@ -16,6 +16,7 @@ import type { Runs } from '../actions/runs.js';
 import type { RunResult } from '../run.js';
 import { sweepPlanHash } from '../sweep/hash.js';
 import { sweepNote, writeSweepNote } from '../sweep/note.js';
+import { withProgress, type ProgressSink } from '../sweep/progress.js';
 import { readSweepReport } from '../sweep/report.js';
 import type { RouteModule } from './index.js';
 
@@ -26,6 +27,8 @@ export interface SweepDeps {
   /** The Vault folder, or null when there isn't one (then no note, and the run says so). */
   vaultDir: () => string | null;
   now?: () => Date;
+  /** How often to read the executor's progress file (#303); tests make it quick. */
+  progressEveryMs?: number;
 }
 
 /**
@@ -41,8 +44,10 @@ export interface SweepDeps {
  * Then `execute.ps1` from the skill's own folder, with the plan, the hash and the ids in files:
  * it checks the hash again, re-derives every item's verdict from live state (claims, sessions,
  * git status, unmerged commits, HEAD) and drops whatever changed, before `git worktree remove`,
- * `claude stop` or deleting a cache. Its report becomes the run's result, `SweepExecuted`, and a
- * note in the Vault, which the Stream shows as `note.added`. One sweep at a time.
+ * `claude stop` or deleting a cache. While it runs, the progress it writes (#303) reaches the
+ * panel as `progress` events: N of M, bytes freed, the item in hand. Its report becomes the
+ * run's result, `SweepExecuted`, and a note in the Vault, which the Stream shows as
+ * `note.added`. One sweep at a time.
  */
 export const sweepRoutes: RouteModule = (api, { config, store, actions, sweep }) => {
   let running: string | null = null;
@@ -106,6 +111,7 @@ export const sweepRoutes: RouteModule = (api, { config, store, actions, sweep })
       plan: join(dir, `${stem}.plan.json`),
       ids: join(dir, `${stem}.ids.txt`),
       report: join(dir, `${stem}-${Date.now()}.report.json`),
+      progress: join(dir, `${stem}-${Date.now()}.progress.json`),
     };
     await mkdir(dir, { recursive: true });
     await writeFile(files.plan, JSON.stringify(plan), 'utf8');
@@ -126,12 +132,20 @@ export const sweepRoutes: RouteModule = (api, { config, store, actions, sweep })
       files.ids,
       '-Report',
       files.report,
+      // #303: an installed executor from before it ignores this, and the panel says so.
+      '-Progress',
+      files.progress,
       ...(body.dryRun ? ['-DryRun'] : []),
     ];
     const run = actions.runs.create({ kind: 'action', args, status: 'running', skillId: skill.id });
     running = run.id;
     void execute(
-      { ...sweep, runs: actions.runs },
+      {
+        ...sweep,
+        runs: actions.runs,
+        progress: (p) => store.reportProgress(run.id, p),
+        progressPath: files.progress,
+      },
       run.id,
       planRun.id,
       plan,
@@ -143,9 +157,12 @@ export const sweepRoutes: RouteModule = (api, { config, store, actions, sweep })
   });
 };
 
-/** Runs the executor and ends the run with its report. Never throws: every end is a run update. */
-async function execute(
-  deps: SweepDeps & { runs: Runs },
+/**
+ * Runs the executor and ends the run with its report. Never throws: every end is a run update.
+ * While it runs, what it writes to `progressPath` goes to `progress` (#303).
+ */
+export async function execute(
+  deps: SweepDeps & { runs: Runs; progress: ProgressSink; progressPath: string },
   id: string,
   planRunId: string,
   plan: SweepPlan,
@@ -155,7 +172,12 @@ async function execute(
 ): Promise<void> {
   const { runs } = deps;
   try {
-    const out = await deps.powershell(args);
+    const out = await withProgress(
+      deps.progressPath,
+      deps.progress,
+      () => deps.powershell(args),
+      deps.progressEveryMs,
+    );
     let report: SweepReport;
     try {
       report = await readSweepReport(reportPath);

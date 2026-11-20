@@ -7,10 +7,13 @@ import {
   SWEEP_EXECUTES,
   isSweepExecuted,
   keptWhy,
+  progressState,
   workKept,
   sweepKept,
   sweepRuns,
+  type ProgressPatch,
   type Run,
+  type SweepProgress,
   type Skill,
   type SweepItem,
   type SweepPlan,
@@ -300,7 +303,13 @@ describe("a kept worktree's target/ (#254)", () => {
 
 describe('POST /api/sweep/execute', () => {
   const setup = (
-    options: { result?: unknown; status?: Run['status']; report?: 'write' | 'none' } = {},
+    options: {
+      result?: unknown;
+      status?: Run['status'];
+      report?: 'write' | 'none';
+      /** #303: what the fake executor does before it writes its report, given its flags. */
+      during?: (at: (flag: string) => string) => Promise<void>;
+    } = {},
   ) => {
     const home = mkdtempSync(join(tmpdir(), 'signal-sweep-'));
     const vault = mkdtempSync(join(tmpdir(), 'signal-vault-'));
@@ -331,6 +340,7 @@ describe('POST /api/sweep/execute', () => {
     const powershell = async (args: readonly string[]) => {
       calls.push([...args]);
       const at = (flag: string) => args[args.indexOf(flag) + 1]!;
+      await options.during?.(at);
       if (options.report !== 'none')
         writeFileSync(at('-Report'), JSON.stringify(REPORT(at('-PlanHash'))), 'utf8');
       setTimeout(settle, 0);
@@ -345,7 +355,12 @@ describe('POST /api/sweep/execute', () => {
     };
     const app = createApp(config, {
       store,
-      sweep: { powershell, vaultDir: () => vault, now: () => new Date(2026, 9, 29, 10, 5) },
+      sweep: {
+        powershell,
+        vaultDir: () => vault,
+        now: () => new Date(2026, 9, 29, 10, 5),
+        progressEveryMs: 5,
+      },
     });
     const post = (body: unknown, token: string | null = config.token) =>
       app.request(`http://127.0.0.1:${config.port}/api/sweep/execute`, {
@@ -364,7 +379,7 @@ describe('POST /api/sweep/execute', () => {
         await new Promise((r) => setTimeout(r, 10));
       return store.run(id)!;
     };
-    return { post, calls, ended, plan, vault, home };
+    return { post, calls, ended, plan, vault, home, store };
   };
   const SAFE = ['worktree:c:/dev/app-11', 'cache:c:/dev/target-old'];
 
@@ -490,6 +505,107 @@ describe('POST /api/sweep/execute', () => {
     expect(done.status).toBe('failed');
     expect((done.result as { error: string }).error).toMatch(/sync ~\/\.claude\/skills\/sweep/);
     expect(readdirSync(vault)).toEqual([]);
+  });
+
+  // #303: a 40-minute sweep said `running` and nothing else until it ended.
+  it("passes the executor's progress on as it moves, without logging a row for each", async () => {
+    const step = (done: number, current: string | null, freedGb: number): SweepProgress => ({
+      schema: 'signal.sweep.progress/1',
+      at: new Date(Date.UTC(2026, 10, 9, 19, 30, done)).toISOString(),
+      phase: done < 2 ? 'caches' : 'worktrees',
+      done,
+      total: 2,
+      step: { done: done % 2, total: 1 },
+      freedBytes: freedGb * GB,
+      current,
+    });
+    const steps = [step(0, 'target-old', 0), step(1, 'app-11', 9.2), step(2, null, 9.2)];
+    const pause = () => new Promise((r) => setTimeout(r, 40));
+    let progressFile = '';
+    let midway: Record<string, SweepProgress> | undefined;
+    const { post, plan, calls, ended, store, home } = setup({
+      during: async (at) => {
+        progressFile = at('-Progress');
+        for (const [n, p] of steps.entries()) {
+          // PowerShell 5.1's UTF-8 can lead with a BOM; the reader takes it either way.
+          writeFileSync(progressFile, (n === 1 ? '\uFEFF' : '') + JSON.stringify(p), 'utf8');
+          await pause();
+          if (n === 1) {
+            midway = store.snapshot().progress;
+            // Caught mid-write: not new, and the last good reading stands.
+            writeFileSync(progressFile, '{"schema":"signal.sweep.prog', 'utf8');
+            await pause();
+          }
+        }
+      },
+    });
+    const seen: ProgressPatch[] = [];
+    store.subscribeProgress((p) => seen.push(p));
+
+    const { run } = (await (
+      await post({ runId: 'plan-run', planHash: plan.planHash, ids: SAFE })
+    ).json()) as { run: Run };
+    const done = await ended(run.id);
+    expect(done.status).toBe('done');
+
+    // Asked for beside the report, under <home>/sweep.
+    expect(calls[0]).toContain('-Progress');
+    expect(progressFile.startsWith(join(home, 'sweep'))).toBe(true);
+    // Each reading once and in order, then null as the run ends; all of them this run's.
+    expect(seen.map((p) => p.progress)).toEqual([...steps, null]);
+    expect(seen.every((p) => p.runId === run.id)).toBe(true);
+    expect(midway).toEqual({ [run.id]: steps[1] });
+    expect(store.snapshot().progress).toEqual({});
+    // The run itself was logged twice, started and ended: progress never reaches the Stream.
+    const logged = (store.since(0) ?? []).filter(
+      (p) => p.event.kind === 'run.updated' && p.event.run.id === run.id,
+    );
+    expect(logged).toHaveLength(2);
+    expect(existsSync(progressFile)).toBe(false);
+  });
+
+  it('ends with no progress when the executor writes none (an installed copy before #303)', async () => {
+    const { post, plan, ended, store } = setup();
+    const seen: ProgressPatch[] = [];
+    store.subscribeProgress((p) => seen.push(p));
+    const { run } = (await (
+      await post({ runId: 'plan-run', planHash: plan.planHash, ids: SAFE })
+    ).json()) as { run: Run };
+    expect((await ended(run.id)).status).toBe('done');
+    // Nothing to say, and nothing said: no null for a run that never had progress.
+    expect(seen).toEqual([]);
+  });
+});
+
+describe('progressState (#303)', () => {
+  const run = { startedAt: '2026-11-09T19:30:00.000Z' };
+  const at = (iso: string) => Date.parse(iso);
+  const p: SweepProgress = {
+    schema: 'signal.sweep.progress/1',
+    at: '2026-11-09T19:40:00.000Z',
+    phase: 'worktrees',
+    done: 40,
+    total: 99,
+    step: { done: 31, total: 88 },
+    freedBytes: 50 * GB,
+    current: 'Dashboard-251',
+  };
+
+  it('is starting until the grace runs out with no progress, then unavailable', () => {
+    expect(progressState(run, undefined, at('2026-11-09T19:30:10.000Z')).kind).toBe('starting');
+    expect(progressState(run, null, at('2026-11-09T19:31:00.000Z')).kind).toBe('unavailable');
+  });
+
+  it('is moving while the executor writes, and stalled after a quiet few minutes', () => {
+    expect(progressState(run, p, at('2026-11-09T19:41:00.000Z'))).toEqual({
+      kind: 'moving',
+      progress: p,
+    });
+    expect(progressState(run, p, at('2026-11-09T19:44:00.000Z'))).toEqual({
+      kind: 'stalled',
+      progress: p,
+      quietMs: 4 * 60_000,
+    });
   });
 });
 

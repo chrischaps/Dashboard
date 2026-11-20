@@ -11,6 +11,7 @@ import {
   type SweepExecuted,
   type SweepItem,
   type SweepPlan,
+  type SweepProgress,
   type Worktree,
 } from '@signal/shared';
 import type { Collector } from '../collectors/collector.js';
@@ -19,6 +20,7 @@ import { key } from '../registry/scan.js';
 import type { RunResult } from '../run.js';
 import { sweepPlanHash } from './hash.js';
 import { sweepNote, writeSweepNote } from './note.js';
+import { withProgress } from './progress.js';
 import { readSweepPlan, readSweepReport } from './report.js';
 
 export interface CleanupOptions {
@@ -37,6 +39,8 @@ export interface CleanupOptions {
   retryMs?: number;
   now?: () => Date;
   log?: (message: string) => void;
+  /** Where an execution's progress goes (#303): the store's `reportProgress`. */
+  progress?: (runId: string, progress: SweepProgress | null) => void;
 }
 
 /** A closed issue's worktree to clean, and how far its project lets the cleanup go. */
@@ -112,6 +116,7 @@ export function cleanupOnClose(options: CleanupOptions): Collector {
           targetsFor: join(options.dir, `${stamp}.targets.txt`),
           ids: join(options.dir, `${stamp}.ids.txt`),
           report: join(options.dir, `${stamp}.report.json`),
+          progress: join(options.dir, `${stamp}.progress.json`),
         };
         const targetsOnly = due.filter((c) => c.mode === 'targets').map((c) => c.worktree.path);
         await writeFile(files.targetsFor, targetsOnly.join('\n'), 'utf8');
@@ -199,6 +204,8 @@ export function cleanupOnClose(options: CleanupOptions): Collector {
           files.ids,
           '-Report',
           files.report,
+          '-Progress',
+          files.progress,
         ];
         const run = options.runs.create({
           kind: 'action',
@@ -208,7 +215,11 @@ export function cleanupOnClose(options: CleanupOptions): Collector {
           ...where,
         });
         try {
-          const out = await options.powershell(args);
+          const out = await withProgress(
+            files.progress,
+            (p) => options.progress?.(run.id, p),
+            () => options.powershell(args),
+          );
           const report = await readSweepReport(files.report).catch(() => {
             throw new Error(
               `execute.ps1 wrote no report (exit ${out.exitCode}): ${(out.stderr || out.stdout).trim().slice(-500)}`,
