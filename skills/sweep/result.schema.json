@@ -552,11 +552,37 @@
               "reason": { "type": "string" },
               "sizeBytes": { "type": ["integer", "null"] },
               "ramBytes": { "type": ["integer", "null"] },
-              "ms": { "type": "integer" }
+              "ms": { "type": "integer" },
+              "checkMs": {
+                "type": ["integer", "null"],
+                "description": "Of ms, how long the live re-check right before the delete or remove took (#302); null where there was none."
+              }
             }
           }
         },
-        "closeInApp": { "type": "array", "items": { "type": "object" } }
+        "closeInApp": { "type": "array", "items": { "type": "object" } },
+        "repoTtlSeconds": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "How long a repo's claims and issue states, read once for all its worktrees, were trusted before being read again (#302)."
+        },
+        "phases": {
+          "type": "array",
+          "description": "How long each phase of the executor took, in order, and how many of each live read it made (#302). They add up to about durationMs.",
+          "items": {
+            "type": "object",
+            "required": ["name", "ms"],
+            "properties": {
+              "name": { "type": "string" },
+              "ms": { "type": "integer", "minimum": 0 },
+              "reads": {
+                "type": "object",
+                "description": "claims, issueReads, mergedPrReads, worktreeLists, worktreeGit, processTables, sessionLists: how many times each was read in the phase.",
+                "additionalProperties": { "type": "integer" }
+              }
+            }
+          }
+        }
       }
     }
   }

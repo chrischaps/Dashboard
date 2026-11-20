@@ -17,6 +17,13 @@
   the plan's items must still hash to it. A plan with one verdict or reason changed, by
   hand or by a model retyping it, is refused whole, before anything is checked or run.
 
+  Right before each delete or remove (#302) it reads that worktree's own state fresh: its
+  HEAD and lock (`git worktree list`), `git status` and commits, one process table, and the
+  sessions in it. What belongs to the whole repo, its claim branches on origin and the state
+  of its issues, is read once for all of that repo's worktrees and trusted for
+  -RepoTtlSeconds (30 by default). The report's `phases` say how long each phase took and
+  what it read.
+
 .EXAMPLE
   powershell -NoProfile -ExecutionPolicy Bypass -File execute.ps1 -Plan plan.json -PlanHash sha256:... -AllSafe -Report report.json
   powershell -NoProfile -ExecutionPolicy Bypass -File execute.ps1 -Plan plan.json -PlanHash sha256:... -Ids 'cache:c:/users/chris/dev/target-45' -DryRun
@@ -31,12 +38,39 @@ param(
     [switch]$AllSafe,
     [string]$Report,
     [switch]$DryRun,
-    [int]$Throttle = 6
+    [int]$Throttle = 6,
+    # How long a repo's claims and issue states stay trusted once read, in phases 2 and 3 (#302).
+    [int]$RepoTtlSeconds = 30
 )
 
 . (Join-Path $PSScriptRoot 'lib.ps1')
 $clock = [Diagnostics.Stopwatch]::StartNew()
 $startedAt = (Get-Date).ToString('o')
+
+# Each phase's time goes in the report, with how many of each read it made (#302), as the
+# inventory's phases do (#257). A new phase ends the one before it, so they add up to the run.
+$phases = New-Object System.Collections.ArrayList
+$phaseName = $null
+$phaseStartMs = 0
+$phaseReads = [ordered]@{}
+function Phase([string]$Name) {
+    $at = $clock.ElapsedMilliseconds
+    if ($script:phaseName) { [void]$phases.Add([ordered]@{ name = $script:phaseName; ms = [int64]($at - $script:phaseStartMs); reads = $script:phaseReads }) }
+    $script:phaseName = $Name
+    $script:phaseStartMs = $at
+    $script:phaseReads = [ordered]@{}
+}
+function Add-Read([string]$What) {
+    if ($script:phaseReads.Contains($What)) { $script:phaseReads[$What]++ } else { $script:phaseReads[$What] = 1 }
+}
+# The reads that cost time, each counted where it's made.
+function Read-ProcessTable { Add-Read 'processTables'; return Get-ProcessTable }
+function Read-Sessions($Table) { Add-Read 'sessionLists'; return @(Get-ClaudeSessions $Table) }
+function Read-Claims([string]$RepoPath) { Add-Read 'claims'; return Get-Claims $RepoPath }
+function Read-WorktreeList([string]$RepoPath) { Add-Read 'worktreeLists'; return @(Get-Worktrees $RepoPath) }
+function Read-WorktreeGit($Wt, [string]$DefaultRef) { Add-Read 'worktreeGit'; return Get-WorktreeGit $Wt $DefaultRef }
+
+Phase 'plan'
 $planObj = [IO.File]::ReadAllText($Plan, [Text.Encoding]::UTF8) | ConvertFrom-Json
 if (-not $AllSafe -and -not $Ids -and -not $IdsFile) { throw 'Pass -AllSafe, -Ids or -IdsFile.' }
 $all = @($planObj.items | ForEach-Object { $_ })
@@ -57,18 +91,21 @@ if (-not $AllSafe) {
 }
 
 $results = New-Object System.Collections.ArrayList
-function Add-Result($Item, [string]$Outcome, [string]$Reason, [int64]$Ms = 0) {
+# $CheckMs: of $Ms, how long the live re-check right before it took (#302), where there was one.
+function Add-Result($Item, [string]$Outcome, [string]$Reason, [int64]$Ms = 0, $CheckMs = $null) {
     [void]$results.Add([ordered]@{
         id = $Item.id; kind = $Item.kind; label = $Item.label; path = $Item.path
         outcome = $Outcome; reason = $Reason; sizeBytes = $Item.sizeBytes; ramBytes = $Item.ramBytes; ms = $Ms
+        checkMs = $(if ($null -ne $CheckMs) { [int64]$CheckMs } else { $null })
     })
 }
 
 # ---------------------------------------------------------------- phase 1: re-check
 
+Phase 're-check'
 $diskBefore = Get-DiskInfo $planObj.root
-$table = Get-ProcessTable
-$sessions = @(Get-ClaudeSessions $table)
+$table = Read-ProcessTable
+$sessions = @(Read-Sessions $table)
 $repoCache = @{}; $claimCache = @{}; $issueCache = @{}; $wtCache = @{}
 
 function Get-Fresh([string]$RepoPath) {
@@ -79,29 +116,53 @@ function Get-Fresh([string]$RepoPath) {
             [void](Invoke-Git $RepoPath @('fetch', '--quiet', 'origin', ($info.defaultRef -replace '^origin/', '')))
         }
         $repoCache[$k] = $info
-        $claimCache[$k] = Get-Claims $RepoPath
-        $wtCache[$k] = @(Get-Worktrees $RepoPath)
+        $claimCache[$k] = Read-Claims $RepoPath
+        $wtCache[$k] = @(Read-WorktreeList $RepoPath)
     }
     return $k
 }
 
-# The issue a worktree is tied to, read once per sweep.
+# The issue a worktree is tied to, read once in phase 1, and again with its repo's claims
+# once they are $RepoTtlSeconds old (Update-RepoReads).
 function Get-LiveIssue([string]$K, $Info, $N) {
     if (-not $N) { return $null }
     if (-not $issueCache.ContainsKey("$K#$N")) {
+        Add-Read 'issueReads'
         $st = Get-IssueStates $Info.owner $Info.name @($N)
         $issueCache["$K#$N"] = $(if ($st.ContainsKey($N)) { $st[$N] } else { $null })
     }
     return $issueCache["$K#$N"]
 }
 
+# What belongs to a whole repo, read once for all of its worktrees in phases 2 and 3 (#302):
+# its claim branches on origin, and the state of every issue this sweep has read in it, in one
+# call. It is read again once it is $RepoTtlSeconds old, and always on a repo's first worktree
+# there, so neither is ever older than that at a delete. A read that fails leaves the claims
+# unknown, or the issue unread, and the verdict rules skip whatever needed them.
+$repoReadAt = @{}
+function Update-RepoReads([string]$K, [string]$RepoPath) {
+    if ($repoReadAt.ContainsKey($K) -and ($clock.ElapsedMilliseconds - $repoReadAt[$K]) -lt ($RepoTtlSeconds * 1000)) { return }
+    $info = $repoCache[$K]
+    $claimCache[$K] = Read-Claims $RepoPath
+    $nums = @($issueCache.Keys | Where-Object { $_.StartsWith("$K#") } | ForEach-Object { $_.Substring($K.Length + 1) } |
+        Where-Object { $_ -match '^\d+$' } | ForEach-Object { [int]$_ })
+    if ($nums.Count) {
+        Add-Read 'issueReads'
+        $read = Read-IssueStates $info.owner $info.name $nums
+        foreach ($n in $nums) { $issueCache["$K#$n"] = $(if ($read.States.ContainsKey($n)) { $read.States[$n] } else { $null }) }
+    }
+    $repoReadAt[$K] = $clock.ElapsedMilliseconds
+}
+
 # Whether a merged pull request's head is this HEAD (#300), read live and only when it matters:
-# the issue is closed and git finds commits that aren't in the default branch.
+# the issue is closed and git finds commits that aren't in the default branch. Read once per
+# HEAD per sweep: a pull request that merged stays merged, and a new HEAD is a new read.
 $mergedCache = @{}
 function Get-LiveMergedPr([string]$K, $Info, $Git, $Issue) {
     if (-not ($Git.unmergedCount -gt 0 -and $Git.head -and $Issue -and $Issue.closed)) { return [pscustomobject]@{ pr = $null; known = $null } }
     $key = "$K@$($Git.head)"
     if (-not $mergedCache.ContainsKey($key)) {
+        Add-Read 'mergedPrReads'
         $read = Read-MergedPullRequests $Info.owner $Info.name @($Git.head)
         $pr = $null
         if ($read.Merged.ContainsKey($Git.head)) {
@@ -114,15 +175,18 @@ function Get-LiveMergedPr([string]$K, $Info, $Git, $Issue) {
 }
 
 # What Get-WorktreeVerdict reads about one worktree, from live state. The process table is read
-# last, so a lock's pid is checked as close to the unlock in phase 3 as it can be (#256).
-function Get-LiveWorktreeFacts([string]$K, $Wt) {
+# last, so a lock's pid is checked as close to the unlock in phase 3 as it can be (#256). With
+# -Fresh (right before a delete or remove) the sessions are read from that same table, once,
+# so the sessions in this worktree are as new as its lock and processes (#302).
+function Get-LiveWorktreeFacts([string]$K, $Wt, [switch]$Fresh) {
     $info = $repoCache[$K]
-    $git = Get-WorktreeGit $Wt $info.defaultRef
+    $git = Read-WorktreeGit $Wt $info.defaultRef
     $n = Get-WorktreeIssueNumber $Wt
     $claims = $claimCache[$K]
     $issue = Get-LiveIssue $K $info $n
     $merged = Get-LiveMergedPr $K $info $git $issue
-    $liveTable = Get-ProcessTable
+    $liveTable = Read-ProcessTable
+    if ($Fresh) { $script:sessions = @(Read-Sessions $liveTable) }
     return [pscustomobject]@{
         locked = $Wt.locked; lock = (Get-WorktreeLock $Wt $liveTable); prunable = $Wt.prunable; git = $git; issueNumber = $n; issue = $issue
         claimsKnown = ($null -ne $claims); claim = $(if ($claims -and $n -and $claims.ContainsKey($n)) { $claims[$n] } else { $null })
@@ -133,18 +197,20 @@ function Get-LiveWorktreeFacts([string]$K, $Wt) {
 }
 
 # Re-derives a worktree's verdict from live state. Returns $null when it is still safe,
-# or the reason it no longer is.
+# or the reason it no longer is. -Quick is the check right before a remove (#302): the repo's
+# claims and issue states as Update-RepoReads keeps them, and everything about this worktree
+# read again now: `git worktree list` for its HEAD and lock, its git state, one process table,
+# and the sessions in it.
 function Test-WorktreeStillSafe($Item, [switch]$Quick) {
     $ev = $Item.evidence
     $k = Get-Fresh $ev.repoPath
     if ($Quick) {
-        $claimCache[$k] = Get-Claims $ev.repoPath
-        $wtCache[$k] = @(Get-Worktrees $ev.repoPath)
-        $script:sessions = @(Get-ClaudeSessions (Get-ProcessTable))
+        Update-RepoReads $k $ev.repoPath
+        $wtCache[$k] = @(Read-WorktreeList $ev.repoPath)
     }
     $wt = $wtCache[$k] | Where-Object { (ConvertTo-NormPath $_.path) -eq (ConvertTo-NormPath $Item.path) } | Select-Object -First 1
     if (-not $wt) { return 'It is no longer a worktree of its repo.' }
-    $e = Get-LiveWorktreeFacts $k $wt
+    $e = Get-LiveWorktreeFacts $k $wt -Fresh:$Quick
     $vr = Get-WorktreeVerdict $e
     if ($vr[0] -ne 'safe') { return "Now $($vr[0]): $($vr[1])" }
     # Only the lock the plan showed, and called dead, is ever cleared.
@@ -184,7 +250,7 @@ function Test-CacheStillSafe($Item) {
         $place = Get-LiveCachePlaces | Where-Object { $_.kind -eq 'worktree' -and (ConvertTo-NormPath $_.path) -eq (ConvertTo-NormPath $o.path) } | Select-Object -First 1
         $o.facts = Get-LiveWorktreeFacts $place.key $place.wt
     }
-    $e = [pscustomobject]@{ usedBy = @(Get-ProcessesUsing (Get-ProcessTable) $p); hoursSinceWrite = ((Get-Date) - (Get-LastWrite $p)).TotalHours; owners = $owners }
+    $e = [pscustomobject]@{ usedBy = @(Get-ProcessesUsing (Read-ProcessTable) $p); hoursSinceWrite = ((Get-Date) - (Get-LastWrite $p)).TotalHours; owners = $owners }
     $vr = Get-CacheVerdict $e
     if ($vr[0] -ne 'safe') { return "Now $($vr[0]): $($vr[1])" }
     return $null
@@ -198,9 +264,8 @@ function Test-WorktreeTargetStillSafe($Item, [switch]$Quick) {
     if (-not $ev.repoPath -or (Split-Path -Leaf $Item.path) -ne 'target') { return 'Not a target/ folder; refusing.' }
     $k = Get-Fresh $ev.repoPath
     if ($Quick) {
-        $claimCache[$k] = Get-Claims $ev.repoPath
-        $wtCache[$k] = @(Get-Worktrees $ev.repoPath)
-        $script:sessions = @(Get-ClaudeSessions (Get-ProcessTable))
+        Update-RepoReads $k $ev.repoPath
+        $wtCache[$k] = @(Read-WorktreeList $ev.repoPath)
     }
     $parent = ConvertTo-NormPath (Split-Path -Parent $Item.path)
     $wt = $wtCache[$k] | Where-Object { (ConvertTo-NormPath $_.path) -eq $parent } | Select-Object -First 1
@@ -209,7 +274,7 @@ function Test-WorktreeTargetStillSafe($Item, [switch]$Quick) {
     if (-not $t) { return 'Already gone.' }
     # The same facts the worktree's own verdict reads (#277): whether it is still safe to remove
     # decides whether a target/ written in the last day may go.
-    $e = Get-LiveWorktreeFacts $k $wt
+    $e = Get-LiveWorktreeFacts $k $wt -Fresh:$Quick
     $e | Add-Member -NotePropertyName worktreeSafe -NotePropertyValue ((Get-WorktreeVerdict $e)[0] -eq 'safe')
     $vr = Get-WorktreeTargetVerdict $e $t
     if ($vr[0] -ne 'safe') { return "Now $($vr[0]): $($vr[1])" }
@@ -297,9 +362,10 @@ foreach ($i in $wanted) {
 Say ("  {0} still safe, {1} manual, {2} dropped" -f $approved.Count, @($results | Where-Object { $_.outcome -eq 'manual' }).Count, @($results | Where-Object { $_.outcome -ne 'manual' }).Count)
 
 # Only ids and status are wanted here, so no process table (and no RAM figures).
-function Find-Live([string]$SessionId) { @(Get-ClaudeSessions @{ ById = @{} }) | Where-Object { $_.sessionId -eq $SessionId } | Select-Object -First 1 }
+function Find-Live([string]$SessionId) { @(Read-Sessions @{ ById = @{} }) | Where-Object { $_.sessionId -eq $SessionId } | Select-Object -First 1 }
 
 if ($DryRun) {
+    Phase 'dry run'
     foreach ($i in $approved) {
         $cmd = @($i.action.command)
         # A session stops by the live short id (phase 4), whatever a plan from before #170 holds:
@@ -312,6 +378,7 @@ if ($DryRun) {
 else {
     # ------------------------------------------------------------ phase 2: caches in parallel
 
+    Phase 'caches'
     $toDelete = New-Object System.Collections.ArrayList
     foreach ($i in $approved) {
         if ($i.kind -eq 'cargo-cache') { [void]$toDelete.Add($i.path) }
@@ -358,32 +425,43 @@ else {
     # are read again only once a slot is free, so that look is the last thing before rd runs,
     # not something a long queue has made stale. A deleted target/ under a live build is the one
     # thing this can do wrong.
+    Phase 'worktree targets'
     $targetJobs = New-Object System.Collections.ArrayList
     foreach ($i in @($approved | Where-Object { $_.kind -eq 'worktree-target' })) {
         while (@($targetJobs | Where-Object { -not $_.H.IsCompleted }).Count -ge $Throttle) { Start-Sleep -Milliseconds 200 }
+        $sw = [Diagnostics.Stopwatch]::StartNew()
         $why = Test-WorktreeTargetStillSafe $i -Quick
-        if ($why) { Add-Result $i 'skipped' $why; Say "  skip  $($i.label): $why" 'Yellow'; continue }
+        if ($why) { Add-Result $i 'skipped' $why $sw.ElapsedMilliseconds $sw.ElapsedMilliseconds; Say "  skip  $($i.label): $why" 'Yellow'; continue }
         $ps = [powershell]::Create(); $ps.RunspacePool = $pool
         [void]$ps.AddScript($remover).AddArgument($i.path).AddArgument($empty)
-        [void]$targetJobs.Add([pscustomobject]@{ PS = $ps; H = $ps.BeginInvoke(); Item = $i })
+        [void]$targetJobs.Add([pscustomobject]@{ PS = $ps; H = $ps.BeginInvoke(); Item = $i; CheckMs = $sw.ElapsedMilliseconds })
     }
     foreach ($j in $targetJobs) {
         $r = @($j.PS.EndInvoke($j.H)) | Select-Object -First 1
         $j.PS.Dispose()
         Say ("    {0} {1} ({2:N0} s)" -f $(if ($r.Gone) { 'gone' } else { 'LEFT' }), $j.Item.path, ($r.Ms / 1000)) $(if ($r.Gone) { 'DarkGray' } else { 'Red' })
-        if ($r.Gone) { Add-Result $j.Item 'done' 'Deleted the build output; the worktree stays.' $r.Ms }
-        else { Add-Result $j.Item 'failed' 'Some files could not be deleted (in use?). The next build rebuilds what went.' $r.Ms }
+        if ($r.Gone) { Add-Result $j.Item 'done' 'Deleted the build output; the worktree stays.' ($j.CheckMs + $r.Ms) $j.CheckMs }
+        else { Add-Result $j.Item 'failed' 'Some files could not be deleted (in use?). The next build rebuilds what went.' ($j.CheckMs + $r.Ms) $j.CheckMs }
     }
     $pool.Close()
     Remove-Item -LiteralPath $empty -Force
 
     # ------------------------------------------------------------ phase 3: worktrees, one at a time
 
+    Phase 'worktrees'
     $touched = @{}
-    foreach ($i in @($approved | Where-Object { $_.kind -eq 'worktree' })) {
+    $removing = @($approved | Where-Object { $_.kind -eq 'worktree' })
+    $at = 0
+    foreach ($i in $removing) {
+        $at++
+        $tag = "[$at/$($removing.Count)]"
+        # The test seam (execute.test.ps1): a script run before each re-check, which changes a
+        # worktree after phase 1 and after this phase has read its repo once (#302).
+        if ($env:SWEEP_TEST_BEFORE_WORKTREE) { & $env:SWEEP_TEST_BEFORE_WORKTREE $i.path }
         $sw = [Diagnostics.Stopwatch]::StartNew()
         $why = Test-WorktreeStillSafe $i -Quick
-        if ($why) { Add-Result $i 'skipped' $why $sw.ElapsedMilliseconds; Say "  skip  $($i.label): $why" 'Yellow'; continue }
+        $checkMs = $sw.ElapsedMilliseconds
+        if ($why) { Add-Result $i 'skipped' $why $sw.ElapsedMilliseconds $checkMs; Say "  $tag skip  $($i.label): $why" 'Yellow'; continue }
         $repoPath = $i.evidence.repoPath
         # The re-check above just found this lock dead, and the one the plan showed (#256).
         # git refuses to remove or prune a locked worktree, and there is no --force here.
@@ -391,25 +469,26 @@ else {
         $unlocked = ''
         if ($liveWt.locked) {
             $u = Invoke-Git $repoPath @('worktree', 'unlock', $i.path)
-            if ($u.Code -ne 0) { $msg = "git worktree unlock: $(@($u.Out) -join ' ')"; Add-Result $i 'failed' $msg $sw.ElapsedMilliseconds; Say "  FAILED  $($i.label): $msg" 'Red'; continue }
+            if ($u.Code -ne 0) { $msg = "git worktree unlock: $(@($u.Out) -join ' ')"; Add-Result $i 'failed' $msg $sw.ElapsedMilliseconds $checkMs; Say "  $tag FAILED  $($i.label): $msg" 'Red'; continue }
             $unlocked = 'git worktree unlock, '
         }
         $touched[(ConvertTo-NormPath $repoPath)] = $repoPath
-        if ($i.action.type -eq 'worktree-prune') { Add-Result $i 'done' "$($unlocked)Pruned." $sw.ElapsedMilliseconds; continue }
+        if ($i.action.type -eq 'worktree-prune') { Add-Result $i 'done' "$($unlocked)Pruned." $sw.ElapsedMilliseconds $checkMs; continue }
         $why = Remove-IgnoredLinks $i.path
-        if ($why) { Add-Result $i 'failed' $why $sw.ElapsedMilliseconds; Say "  FAILED  $($i.label): $why" 'Red'; continue }
+        if ($why) { Add-Result $i 'failed' $why $sw.ElapsedMilliseconds $checkMs; Say "  $tag FAILED  $($i.label): $why" 'Red'; continue }
         $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
         # pnpm's paths run past 260 characters, which git refuses without core.longpaths (#206).
         $msg = (& git -c core.longpaths=true -C $repoPath worktree remove $i.path 2>&1 | ForEach-Object { "$_" }) -join ' '
         $code = $LASTEXITCODE
         $ErrorActionPreference = $prev
-        if ($code -eq 0 -and -not (Test-Path -LiteralPath $i.path)) { Add-Result $i 'done' "$($unlocked)git worktree remove" $sw.ElapsedMilliseconds; Say "  removed $($i.label)" 'Green' }
-        else { $msg += Get-Leftovers $i.path; Add-Result $i 'failed' "git worktree remove: $msg" $sw.ElapsedMilliseconds; Say "  FAILED  $($i.label): $msg" 'Red' }
+        if ($code -eq 0 -and -not (Test-Path -LiteralPath $i.path)) { Add-Result $i 'done' "$($unlocked)git worktree remove" $sw.ElapsedMilliseconds $checkMs; Say ("  {0} removed {1} (check {2:N1} s, remove {3:N1} s)" -f $tag, $i.label, ($checkMs / 1000), (($sw.ElapsedMilliseconds - $checkMs) / 1000)) 'Green' }
+        else { $msg += Get-Leftovers $i.path; Add-Result $i 'failed' "git worktree remove: $msg" $sw.ElapsedMilliseconds $checkMs; Say "  $tag FAILED  $($i.label): $msg" 'Red' }
     }
     foreach ($rp in $touched.Values) { [void](Invoke-Git $rp @('worktree', 'prune')) }
 
     # ------------------------------------------------------------ phase 4: background sessions
 
+    Phase 'sessions'
     # `claude stop` takes the short id, never the full uuid (#170). It comes from the live
     # list, so a plan made before the fix, whose command still holds the uuid, stops too.
     # A session can end on its own between the re-check and here: that's skipped, not failed.
@@ -430,6 +509,7 @@ else {
 
 # ---------------------------------------------------------------- report
 
+Phase 'report'
 $diskAfter = Get-DiskInfo $planObj.root
 $done = @($results | Where-Object { $_.outcome -eq 'done' })
 $desktop = @($all | Where-Object { $_.kind -eq 'session' -and $_.verdict -eq 'safe' -and $_.action.manual })
@@ -455,7 +535,12 @@ $reportObj = [ordered]@{
     }
     results = @($results)
     closeInApp = @($desktop | ForEach-Object { [ordered]@{ sessionId = $_.evidence.sessionId; name = $_.label; ramBytes = $_.ramBytes; reason = $_.reason } })
+    repoTtlSeconds = $RepoTtlSeconds
+    phases = $null
 }
+Phase $null
+$reportObj.phases = @($phases)
+$reportObj.durationMs = $clock.ElapsedMilliseconds
 $text = ConvertTo-Json -InputObject $reportObj -Depth 10
 if ($Report) { [IO.File]::WriteAllText($Report, $text, (New-Object System.Text.UTF8Encoding $false)) }
 
@@ -470,5 +555,12 @@ if ($DryRun) {
 if ($desktop.Count) {
     Say ("  close these {0} desktop session(s) in the Claude app ({1} RAM):" -f $desktop.Count, (Format-Bytes (($desktop | ForEach-Object { $_.ramBytes } | Measure-Object -Sum).Sum)))
     foreach ($d in $desktop) { Say "    - $($d.label)" }
+}
+Say ("  took: " + (@($phases | Where-Object { $_.ms -ge 100 } | ForEach-Object { '{0} {1:N1} s' -f $_.name, ($_.ms / 1000) }) -join ', ')) 'DarkGray'
+$wtDone = @($results | Where-Object { $_.kind -eq 'worktree' -and $null -ne $_.checkMs })
+if ($wtDone.Count) {
+    $p3 = $phases | Where-Object { $_.name -eq 'worktrees' } | Select-Object -First 1
+    $claimReads = $(if ($p3.reads.Contains('claims')) { $p3.reads['claims'] } else { 0 })
+    Say ("  worktrees: {0} in {1:N1} s, {2:N1} s each, of which the re-check {3:N1} s; claims read {4} time(s)" -f $wtDone.Count, ($p3.ms / 1000), ($p3.ms / 1000 / $wtDone.Count), ((($wtDone | ForEach-Object { $_.checkMs } | Measure-Object -Sum).Sum) / 1000 / $wtDone.Count), $claimReads) 'DarkGray'
 }
 if ($Report) { Say "  report: $Report" }

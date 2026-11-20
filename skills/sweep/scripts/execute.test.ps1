@@ -56,6 +56,12 @@
   dep-info names only a closed issue's idle worktree, or a folder that is gone; built for a
   worktree with a session in it, or from a main checkout, or naming nothing, it stays.
 
+  Phase 3 reads less (#302): a repo's claims and issue states are read once for all its
+  worktrees, and trusted for -RepoTtlSeconds. What belongs to one worktree is still read right
+  before it goes: a session that starts in a worktree, or a file written in one, after phase 1
+  and after phase 3 has read the repo, keeps that worktree. With the window at 0, an issue
+  reopened mid-sweep keeps its worktree too. The report's phases say what each phase read.
+
   Exits 0 when every check passes, 1 otherwise. Removes its temp root either way.
 
 .EXAMPLE
@@ -119,7 +125,7 @@ try {
 
     $wts = Join-Path $root 'wt'
     $wt = @{}
-    foreach ($n in @(11..16) + 19 + 20 + 22..29 + @(30..48) + @(52..55)) {
+    foreach ($n in @(11..16) + 19 + 20 + 22..29 + @(30..48) + @(52..55) + @(56..60)) {
         $wt[$n] = Join-Path $wts "app-$n"
         G $repo worktree add --quiet -b "issue-$n" $wt[$n] main
     }
@@ -371,7 +377,7 @@ try {
         [ordered]@{ pid = 999995; id = 'e32e32e3'; sessionId = 'e32e32e3-0000-4000-8000-000000000032'; name = 'Target test (#32)'; cwd = $wt[32]; kind = 'background'; status = 'idle'; startedAt = 0 }
     ))
     $issues = Join-Path $root 'issues.json'
-    Write-Utf8 $issues '{ "46": "CLOSED", "47": "CLOSED", "48": "CLOSED", "52": "CLOSED", "53": "CLOSED", "54": "CLOSED", "55": "CLOSED", "11": "CLOSED", "19": "CLOSED","12": "CLOSED", "13": "CLOSED", "14": "OPEN", "15": "CLOSED", "16": "CLOSED", "17": "CLOSED", "18": "CLOSED", "20": "CLOSED", "21": "CLOSED", "30": "CLOSED", "31": "CLOSED", "32": "CLOSED", "33": "CLOSED", "34": "CLOSED", "35": "CLOSED", "36": "CLOSED", "37": "CLOSED", "38": "CLOSED", "39": "OPEN", "40": "CLOSED", "41": "CLOSED", "42": "OPEN", "22": "CLOSED", "23": "CLOSED", "24": "CLOSED", "25": "CLOSED", "26": "CLOSED", "27": "CLOSED", "28": "OPEN", "29": "CLOSED", "44": "CLOSED", "45": "CLOSED" }'
+    Write-Utf8 $issues '{ "46": "CLOSED", "47": "CLOSED", "48": "CLOSED", "52": "CLOSED", "53": "CLOSED", "54": "CLOSED", "55": "CLOSED", "11": "CLOSED", "19": "CLOSED","12": "CLOSED", "13": "CLOSED", "14": "OPEN", "15": "CLOSED", "16": "CLOSED", "17": "CLOSED", "18": "CLOSED", "20": "CLOSED", "21": "CLOSED", "30": "CLOSED", "31": "CLOSED", "32": "CLOSED", "33": "CLOSED", "34": "CLOSED", "35": "CLOSED", "36": "CLOSED", "37": "CLOSED", "38": "CLOSED", "39": "OPEN", "40": "CLOSED", "41": "CLOSED", "42": "OPEN", "22": "CLOSED", "23": "CLOSED", "24": "CLOSED", "25": "CLOSED", "26": "CLOSED", "27": "CLOSED", "28": "OPEN", "29": "CLOSED", "44": "CLOSED", "45": "CLOSED", "56": "CLOSED", "57": "CLOSED", "58": "CLOSED", "59": "CLOSED", "60": "CLOSED" }'
     $env:SWEEP_TEST_AGENTS = $agents
     $env:SWEEP_TEST_ISSUES = $issues
     $env:SWEEP_TEST_MERGED = $merged
@@ -863,6 +869,77 @@ exit 1
     Check (Test-Path -LiteralPath (Join-Path $outside 'precious.txt')) "a plan aimed at another folder deletes nothing: $($ar[1].outcome), $($ar[1].reason)"
     Check (Test-Path -LiteralPath (Join-Path $outside 'target')) "a plan aimed at a target/ outside any worktree deletes nothing: $($ar[2].outcome), $($ar[2].reason)"
     Check (@($ar | Where-Object { $_.outcome -ne 'skipped' }).Count -eq 0) '  ...and all three are skipped'
+
+    # ------------------------------------------------------------ #302: what phase 3 reads again
+
+    # 56, 57 and 58 are clean and closed, and the honest plan calls each safe. Phase 3 reads the
+    # repo's claims and issue states once, on 56. Then, before 57 is checked, a stand-in hook
+    # starts a session in 57 and writes a file in 58: a change after phase 1, and after the
+    # repo was read. Each worktree's own reads must still see it.
+    foreach ($n in 56..60) { Check ((Item (WtId $n)).verdict -eq 'safe') "the inventory calls app-$n safe" }
+    $hookCalls = Join-Path $root 'hook-calls.txt'
+    $hook = Join-Path $root 'before-worktree.ps1'
+    Write-Utf8 $hook @'
+param([string]$Path)
+Add-Content -LiteralPath $env:SWEEP_TEST_HOOK_CALLS -Value $Path
+if (@(Get-Content -LiteralPath $env:SWEEP_TEST_HOOK_CALLS).Count -ne 2) { return }
+if ($env:SWEEP_TEST_HOOK_SESSION) {
+    $list = @(Get-Content -LiteralPath $env:SWEEP_TEST_AGENTS -Raw | ConvertFrom-Json | ForEach-Object { $_ })
+    $list += [pscustomobject]@{ pid = 999997; id = 'f57f57f5'; sessionId = 'f57f57f5-0000-4000-8000-000000000057'; name = 'Started mid-sweep (#57)'; cwd = $env:SWEEP_TEST_HOOK_SESSION; kind = 'background'; status = 'busy'; startedAt = 0 }
+    [IO.File]::WriteAllText($env:SWEEP_TEST_AGENTS, (ConvertTo-Json -InputObject @($list) -Depth 4), (New-Object System.Text.UTF8Encoding $false))
+}
+if ($env:SWEEP_TEST_HOOK_FILE) { [IO.File]::WriteAllText($env:SWEEP_TEST_HOOK_FILE, "written mid-sweep`n") }
+if ($env:SWEEP_TEST_HOOK_REOPEN) {
+    $map = Get-Content -LiteralPath $env:SWEEP_TEST_ISSUES -Raw | ConvertFrom-Json
+    $map.($env:SWEEP_TEST_HOOK_REOPEN) = 'OPEN'
+    [IO.File]::WriteAllText($env:SWEEP_TEST_ISSUES, (ConvertTo-Json -InputObject $map), (New-Object System.Text.UTF8Encoding $false))
+}
+'@
+    $env:SWEEP_TEST_BEFORE_WORKTREE = $hook
+    $env:SWEEP_TEST_HOOK_CALLS = $hookCalls
+    $env:SWEEP_TEST_HOOK_SESSION = $wt[57]
+    $env:SWEEP_TEST_HOOK_FILE = Join-Path $wt[58] 'late.txt'
+    $agentsBefore302 = Get-Content -LiteralPath $agents -Raw
+    $ids302 = Join-Path $root 'ids-302.txt'
+    Write-Utf8 $ids302 ((@((WtId 56), (WtId 57), (WtId 58))) -join "`n")
+    $rep302 = Join-Path $root 'report-302.json'
+    $r = Invoke-Sweep 'execute.ps1' @('-Plan', $planPath, '-PlanHash', $plan.planHash, '-IdsFile', $ids302, '-RepoTtlSeconds', '600', '-Report', $rep302)
+    if ($r.Code -ne 0) { Write-Host $r.Out -ForegroundColor DarkGray }
+    $report302 = [IO.File]::ReadAllText($rep302, [Text.Encoding]::UTF8) | ConvertFrom-Json
+    $res302 = @($report302.results | ForEach-Object { $_ })
+    function Out302([string]$Id) { $res302 | Where-Object { $_.id -eq $Id } | Select-Object -First 1 }
+    $seen = @(Get-Content -LiteralPath $hookCalls | ForEach-Object { ConvertTo-NormPath $_ })
+    Check ($seen.Count -eq 3 -and $seen[0] -eq (ConvertTo-NormPath $wt[56]) -and $seen[1] -eq (ConvertTo-NormPath $wt[57])) "phase 3 takes 56 first, and the hook changes 57 and 58 after it: $($seen -join ', ')"
+    $o = Out302 (WtId 56)
+    Check ((-not (Test-Path -LiteralPath $wt[56])) -and $o.outcome -eq 'done') "control: 56, unchanged, is removed: $($o.outcome), $($o.reason)"
+    $o = Out302 (WtId 57)
+    Check ((Test-Path -LiteralPath $wt[57]) -and $o.outcome -eq 'skipped' -and $o.reason -match 'Claude session is open') "a session started in a worktree after phase 1 keeps it: $($o.outcome), $($o.reason)"
+    $o = Out302 (WtId 58)
+    Check ((Test-Path -LiteralPath (Join-Path $wt[58] 'late.txt')) -and $o.outcome -eq 'skipped' -and $o.reason -match 'uncommitted') "a file written in a worktree after phase 1 keeps it: $($o.outcome), $($o.reason)"
+    $phases302 = @($report302.phases | ForEach-Object { $_ })
+    $p3 = $phases302 | Where-Object { $_.name -eq 'worktrees' } | Select-Object -First 1
+    Check ((@($phases302 | ForEach-Object { $_.name }) -join ',') -eq 'plan,re-check,caches,worktree targets,worktrees,sessions,report') "the report times each phase: $(@($phases302 | ForEach-Object { '{0} {1} ms' -f $_.name, $_.ms }) -join ', ')"
+    Check ($p3.reads.claims -eq 1 -and $p3.reads.issueReads -eq 1) "phase 3 read the repo's claims and issue states once for three worktrees: claims $($p3.reads.claims), issue reads $($p3.reads.issueReads)"
+    Check ($p3.reads.worktreeLists -eq 3 -and $p3.reads.processTables -eq 3 -and $p3.reads.sessionLists -eq 3 -and $p3.reads.worktreeGit -eq 3) "  ...and each worktree's HEAD and lock, git state, processes and sessions once each: $(($p3.reads.PSObject.Properties | ForEach-Object { "$($_.Name) $($_.Value)" }) -join ', ')"
+    Check (@($res302 | Where-Object { $null -eq $_.checkMs -or $_.checkMs -gt $_.ms }).Count -eq 0 -and $report302.repoTtlSeconds -eq 600) "  ...and each result says how long its re-check took: $(@($res302 | ForEach-Object { "$($_.checkMs) of $($_.ms) ms" }) -join ', ')"
+    Write-Utf8 $agents $agentsBefore302
+
+    # 59 and 60, with the window at 0: before 60 is checked its issue is reopened, so the
+    # issue states read again on 60 find it open, and it stays.
+    Remove-Item -LiteralPath $hookCalls
+    Remove-Item Env:SWEEP_TEST_HOOK_SESSION, Env:SWEEP_TEST_HOOK_FILE
+    $env:SWEEP_TEST_HOOK_REOPEN = '60'
+    Write-Utf8 $ids302 ((@((WtId 59), (WtId 60))) -join "`n")
+    $r = Invoke-Sweep 'execute.ps1' @('-Plan', $planPath, '-PlanHash', $plan.planHash, '-IdsFile', $ids302, '-RepoTtlSeconds', '0', '-Report', $rep302)
+    if ($r.Code -ne 0) { Write-Host $r.Out -ForegroundColor DarkGray }
+    $report302 = [IO.File]::ReadAllText($rep302, [Text.Encoding]::UTF8) | ConvertFrom-Json
+    $res302 = @($report302.results | ForEach-Object { $_ })
+    $o = Out302 (WtId 59)
+    Check ((-not (Test-Path -LiteralPath $wt[59])) -and $o.outcome -eq 'done') "control: 59 is removed: $($o.outcome), $($o.reason)"
+    $o = Out302 (WtId 60)
+    Check ((Test-Path -LiteralPath $wt[60]) -and $o.outcome -eq 'skipped' -and $o.reason -match 'is open') "an issue reopened mid-sweep keeps its worktree once the window is up: $($o.outcome), $($o.reason)"
+    $p3 = @($report302.phases | ForEach-Object { $_ }) | Where-Object { $_.name -eq 'worktrees' } | Select-Object -First 1
+    Check ($p3.reads.claims -eq 2 -and $p3.reads.issueReads -eq 2) "  ...the repo was read again for each worktree: claims $($p3.reads.claims), issue reads $($p3.reads.issueReads)"
 }
 finally {
     foreach ($p in @($byName, $byImage, $liveClaude, $otherProgram)) { if ($p -and -not $p.HasExited) { $p.Kill(); $p.WaitForExit(5000) | Out-Null } }
@@ -871,6 +948,7 @@ finally {
     Remove-Item Env:SWEEP_TEST_MERGED -ErrorAction SilentlyContinue
     Remove-Item Env:SWEEP_TEST_CLAUDE -ErrorAction SilentlyContinue
     Remove-Item Env:SWEEP_TEST_CALLS -ErrorAction SilentlyContinue
+    foreach ($v in 'SWEEP_TEST_BEFORE_WORKTREE', 'SWEEP_TEST_HOOK_CALLS', 'SWEEP_TEST_HOOK_SESSION', 'SWEEP_TEST_HOOK_FILE', 'SWEEP_TEST_HOOK_REOPEN') { Remove-Item "Env:$v" -ErrorAction SilentlyContinue }
     if (-not $Keep) {
         & cmd.exe /c rd /s /q "$root" 2>$null | Out-Null
     }
