@@ -152,6 +152,29 @@ export interface Run {
   issueN: number | null;
   /** `Skill.id`, for a skill run or an agent launched with a skill. */
   skillId: string | null;
+  /**
+   * #308: set only on the wire, when an ended run's result was too big to carry
+   * (`RESULT_INLINE_BYTES`). `result` is then null, and `runResultPath(id)` has the whole of it.
+   */
+  resultOmitted?: true;
+  /** With `resultOmitted`: the size of the result left behind, as JSON. */
+  resultBytes?: number;
+}
+
+/**
+ * #308: the biggest result an ended run carries in the snapshot and its patches. A Sweep plan
+ * was 280–750 KB and one was a third of msi's 2.28 MB snapshot; everything else measured under
+ * 55 KB, cleanup-on-close the largest (the Disk notice adds those up, so they stay).
+ */
+export const RESULT_INLINE_BYTES = 64 * 1024;
+
+/** Where a run's whole result is read (token required): `{ result }`, 404 for no such run. */
+export const runResultPath = (id: string): string => `/api/runs/${encodeURIComponent(id)}/result`;
+
+/** `GET runResultPath(id)`'s answer. */
+export interface RunResultAnswer {
+  id: string;
+  result: unknown;
 }
 
 /**

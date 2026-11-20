@@ -17,6 +17,7 @@ import { Button } from '../../ui/primitives';
 import { ImagesField, TextField } from '../runs/InputFields';
 import { SkillBehind, SkillMissing } from '../skills/InstallSkill';
 import { RunFailure } from '../runs/SkillRunSlot';
+import { FullRunOf } from '../runs/ResultPending';
 import { runTime, useSkillRunStore } from '../runs/skillRun';
 import { ProposalPanel } from '../runs/proposal/ProposalPanel';
 import { EMPTY_DRAFT, paneRun, pastRuns, useRequestStore, type RequestDraft } from './request';
@@ -180,8 +181,11 @@ function RequestPane({ projectId }: { projectId: string }) {
 
         {run && run.status === 'done' && (
           <>
-            {/* The proposal panel (#108): review, edit, file, or ask again. */}
-            <ProposalPanel run={run} skill={skill} result={run.result} />
+            {/* The proposal panel (#108): review, edit, file, or ask again. A big proposal
+                isn't in the snapshot (#308), and is read here. */}
+            <FullRunOf run={run}>
+              {(run) => <ProposalPanel run={run} skill={skill} result={run.result} />}
+            </FullRunOf>
             <div className="req-go">
               <span className="label">took {runTime(run)}</span>
               <Button variant="ghost" onClick={() => edit(projectId, { runId: null })}>
@@ -193,7 +197,9 @@ function RequestPane({ projectId }: { projectId: string }) {
 
         {run && !live && run.status !== 'done' && (
           <>
-            <RunFailure run={run} skill={skill} again="edit and try again…" />
+            <FullRunOf run={run}>
+              {(run) => <RunFailure run={run} skill={skill} again="edit and try again…" />}
+            </FullRunOf>
             <div className="req-go">
               <span className="label">{draft.text ? 'your draft is kept' : ''}</span>
               <Button onClick={() => edit(projectId, { runId: null })}>edit and try again…</Button>
