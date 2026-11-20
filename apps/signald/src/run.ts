@@ -45,10 +45,16 @@ export function failed(result: { exitCode?: number }): boolean {
 export async function run(
   file: string,
   args: readonly string[],
-  options: { cwd?: string; env?: Record<string, string>; input?: string } = {},
+  options: {
+    cwd?: string;
+    env?: Record<string, string>;
+    input?: string;
+    /** Told the process's pid once it has started (#305), before it ends. */
+    onSpawn?: (pid: number) => void;
+  } = {},
 ): Promise<RunResult> {
-  const once = (target: string) =>
-    execa(target, args, {
+  const once = (target: string) => {
+    const child = execa(target, args, {
       cwd: options.cwd,
       // Added to the inherited environment, e.g. GIT_COMMITTER_DATE in tests.
       env: options.env,
@@ -57,6 +63,9 @@ export async function run(
       shell: false,
       reject: false,
     });
+    if (child.pid !== undefined) options.onSpawn?.(child.pid);
+    return child;
+  };
   const target = spawnable(file, options.env);
   let result = await once(target);
   // The path we kept stopped working (moved, uninstalled): it never started, so ask again.

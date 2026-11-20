@@ -190,7 +190,7 @@ describe('runs.ts and migration 6', () => {
 });
 
 describe('endOrphanedSkillRuns (#113)', () => {
-  it('fails the skill runs a restart killed, and leaves the rest alone', () => {
+  it('fails the skill runs a restart killed, and leaves the rest alone', async () => {
     const store = Store.open({ path: ':memory:' });
     const runs = runsOf(store);
     const sweep = runs.create({
@@ -208,13 +208,13 @@ describe('endOrphanedSkillRuns (#113)', () => {
     runs.finish(done.id, 'done', { ok: true });
     const launch = runs.create({ kind: 'agent', args: ['--bg'], status: 'running' });
 
-    expect(endOrphanedSkillRuns(store, runs)).toEqual([sweep.id]);
+    expect(await endOrphanedSkillRuns(store, runs)).toEqual([sweep.id]);
     expect(store.run(sweep.id)).toMatchObject({ status: 'failed' });
     expect(store.run(sweep.id)!.endedAt).not.toBeNull();
     expect(String((store.run(sweep.id)!.result as { error: string }).error)).toMatch(/restarted/);
     expect(store.run(done.id)).toMatchObject({ status: 'done', result: { ok: true } });
     expect(store.run(launch.id)!.status).toBe('running');
     // Nothing left to end the second time.
-    expect(endOrphanedSkillRuns(store, runs)).toEqual([]);
+    expect(await endOrphanedSkillRuns(store, runs)).toEqual([]);
   });
 });

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { isRunLive, type Run, type RunKind, type RunStatus, type RunTarget } from '@signal/shared';
 import type { Store } from '../store/store.js';
+import type { RunProcesses } from './run-processes.js';
 
 /**
  * The `run` rows M4 writes (DESIGN.md §7, #24's seam). Every launch (#22), skill run (#26) and
@@ -81,19 +82,28 @@ export function runsOf(store: Store, now: () => Date = () => new Date()): Runs {
   };
 }
 
+/** What a skill run's error says when signald stopped or restarted under it (#113). */
+export const RESTARTED_ERROR = 'signald restarted while this ran, which ended it; run it again';
+
 /**
- * Ends the skill runs a previous signald left live (#113). A skill run is this daemon's own
- * `claude -p` child, so it can't outlive a restart; left `running`, it would hold the skill
- * forever, since a click reattaches to it and the route refuses a second run (#98). Launches
- * and session actions aren't touched: a `--bg` session carries on without us. Returns the ids.
+ * Ends the skill runs a signald leaves live (#113): at startup, those the last one left, and at
+ * a clean stop, its own. A skill run is this daemon's `claude -p` child; left `running`, it
+ * would hold the skill forever, since a click reattaches to it and the route refuses a second
+ * run (#98). Each is marked failed first, so the route's own ending of it (claude exiting as we
+ * kill it) can't overwrite why, and then its whole process tree is killed (#305): claude, and
+ * what claude started, which outlives it (an inventory ran on for 18 minutes beside its retry).
+ * Then every process still on record is ended, live run or not. Launches and session actions
+ * aren't touched: a `--bg` session carries on without us. Returns the ids it marked failed.
  */
-export function endOrphanedSkillRuns(store: Store, runs: Runs): string[] {
+export async function endOrphanedSkillRuns(
+  store: Store,
+  runs: Runs,
+  processes?: RunProcesses,
+): Promise<string[]> {
   const orphans = Object.values(store.snapshot().runs).filter(
     (r) => r.kind === 'skill' && isRunLive(r),
   );
-  for (const r of orphans)
-    runs.finish(r.id, 'failed', {
-      error: 'signald restarted while this ran, which ended it; run it again',
-    });
+  for (const r of orphans) runs.finish(r.id, 'failed', { error: RESTARTED_ERROR });
+  await processes?.endAll();
   return orphans.map((r) => r.id);
 }
