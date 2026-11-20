@@ -543,6 +543,65 @@
   border-left: 2px solid var(--attention);
 }
 
+/* --- #303: a sweep while it runs ---------------------------------------------------------- */
+
+.sweep-progress {
+  border-color: var(--edge);
+  border-left: 2px solid var(--ice);
+  animation: sweep-report-in var(--t-settle) var(--ease) both;
+}
+.sweep-progress[data-state='stalled'] {
+  border-left-color: var(--attention);
+}
+.sweep-progress[data-state='unavailable'] {
+  border-left-style: dashed;
+}
+
+/* Items settled of all, as the drive bar draws its parts: the done part lit, the rest open. */
+.sweep-meter {
+  display: flex;
+  height: 10px;
+  border: 1px solid var(--edge);
+}
+.sweep-meter i {
+  min-width: 0;
+  transition: flex-grow var(--t-settle) var(--ease);
+}
+.sweep-meter [data-seg='done'] {
+  background: var(--safe);
+  box-shadow: 0 0 14px rgb(182 255 92 / 0.45);
+}
+.sweep-progress[data-state='stalled'] .sweep-meter [data-seg='done'] {
+  background: var(--review);
+  box-shadow: none;
+}
+.sweep-progress[data-state='moving'] .sweep-meter [data-seg='left'] {
+  /* A slow shimmer where the work is still to come: it's alive between writes. */
+  background: linear-gradient(90deg, transparent, rgb(92 225 255 / 0.18), transparent) 0 0 / 50%
+    100% repeat-y;
+  animation: sweep-shimmer 2.4s linear infinite;
+}
+@keyframes sweep-shimmer {
+  from {
+    background-position: -50% 0;
+  }
+  to {
+    background-position: 150% 0;
+  }
+}
+
+.sweep-hand {
+  min-width: 0;
+  flex: 1 1 12rem;
+}
+.sweep-hand-name {
+  overflow: hidden;
+  font-size: var(--fs-small);
+  color: var(--bright);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 @keyframes sweep-report-in {
   from {
     opacity: 0;
@@ -623,7 +682,9 @@
 
 @media (prefers-reduced-motion: reduce) {
   .sweep-pulse,
-  .sweep-report {
+  .sweep-report,
+  .sweep-progress,
+  .sweep-progress .sweep-meter [data-seg='left'] {
     animation: none;
   }
 }

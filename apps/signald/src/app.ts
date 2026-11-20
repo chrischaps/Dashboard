@@ -173,6 +173,7 @@ export function createApp(config: Config, services: Services = {}): Hono {
         services.sweep?.powershell ?? ((args) => run('powershell.exe', args, { input: '' })),
       vaultDir: services.sweep?.vaultDir ?? (() => configuredVault(config)),
       now: services.sweep?.now,
+      progressEveryMs: services.sweep?.progressEveryMs,
     },
     uploads: services.uploads ?? new Uploads(join(config.home, 'uploads')),
     resultsDir: services.resultsDir ?? join(config.home, 'runs'),

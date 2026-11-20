@@ -695,11 +695,20 @@ exit 1
     Lock-Worktree 29 "claude session app-29 (pid $deadPid)"
     Write-Utf8 $ids ((@((WtId 11), (WtId 19),(WtId 12), (WtId 13), (WtId 14), (WtId 15), (WtId 16), (WtId 20), 'session:sess-busy-15', $idle17, $gone18, $unread20, $noKind21, $bare.id, $cacheId, $engineId, (WtId 22), (WtId 23), (WtId 24), (WtId 25), (WtId 26), (WtId 27), (WtId 28), (WtId 29), (WtId 44))) -join "`n")
     $reportPath = Join-Path $root 'report.json'
-    $r = Invoke-Sweep 'execute.ps1' @('-Plan', $forgedPath, '-PlanHash', $forged.planHash, '-IdsFile', $ids, '-Report', $reportPath)
+    $progressPath = Join-Path $root 'progress.json'
+    $r = Invoke-Sweep 'execute.ps1' @('-Plan', $forgedPath, '-PlanHash', $forged.planHash, '-IdsFile', $ids, '-Report', $reportPath, '-Progress', $progressPath)
     Check ($r.Code -eq 0 -and (Test-Path $reportPath)) 'the executor runs the forged plan and writes a report'
     if ($r.Code -ne 0) { Write-Host $r.Out -ForegroundColor DarkGray }
     $report = [IO.File]::ReadAllText($reportPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
     $results = @($report.results | ForEach-Object { $_ })
+
+    # #303: the progress it left is its last word: every item settled, the drive measured.
+    $pg = $(if (Test-Path -LiteralPath $progressPath) { [IO.File]::ReadAllText($progressPath, [Text.Encoding]::UTF8) | ConvertFrom-Json })
+    Check ($pg -and $pg.schema -eq 'signal.sweep.progress/1' -and $pg.phase -eq 'reporting') "-Progress leaves its last progress, at the report: $($pg.schema) $($pg.phase)"
+    Check ($pg.done -eq $results.Count -and $pg.total -eq $results.Count) "  ...with every item settled: $($pg.done) of $($pg.total), $($results.Count) in the report"
+    Check ($null -eq $pg.current -and ($pg.freedBytes -is [long] -or $pg.freedBytes -is [int]))"  ...nothing in hand, and the bytes freed so far as a number: $($pg.freedBytes)"
+    Check ([DateTime]::Parse($pg.at).ToUniversalTime() -gt (Get-Date).ToUniversalTime().AddMinutes(-5)) "  ...stamped when it was written: $($pg.at)"
+    Check (-not (Test-Path -LiteralPath "$progressPath.tmp")) '  ...and no half-written copy is left beside it'
     function Outcome([string]$Id) { ($results | Where-Object { $_.id -eq $Id } | Select-Object -First 1) }
 
     foreach ($case in @(

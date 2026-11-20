@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { Issue, Patch, Run, Snapshot } from '@signal/shared';
+import type { Issue, Patch, Run, Snapshot, SweepProgress } from '@signal/shared';
 import { createApp } from './app.js';
 import { loadConfig } from './config.js';
 import { Store } from './store/store.js';
@@ -97,6 +97,42 @@ describe('GET /events', () => {
     const beat = frames.find((f) => f.event === 'heartbeat')!;
     expect(JSON.parse(beat.data!)).toMatchObject({ cursor: 2, github: null }); // #181: the quota rides along
     expect(beat.id).toBeUndefined();
+  });
+
+  // #303: a sweep's progress moves every second or two; it goes out live but is never logged.
+  it("sends a sweep's progress as it moves, with no id, and in the heartbeat", async () => {
+    const store = Store.open({ path: ':memory:' });
+    store.publish({ kind: 'issue.updated', issue: issue(1) });
+    const config = loadConfig(['--dev']);
+    const app = createApp(config, { store, events: { heartbeatMs: 20 } });
+    const progress: SweepProgress = {
+      schema: 'signal.sweep.progress/1',
+      at: '2026-11-09T19:47:00.000Z',
+      phase: 'worktrees',
+      done: 41,
+      total: 99,
+      step: { done: 31, total: 88 },
+      freedBytes: 52 * 1024 ** 3,
+      current: 'Dashboard-251',
+    };
+    const cursor = store.cursor();
+
+    const frames = await collect(
+      app,
+      config.token,
+      {},
+      (f) => f.some((x) => x.event === 'heartbeat'),
+      () => store.reportProgress('run-1', progress),
+    );
+
+    const sent = frames.find((f) => f.event === 'progress')!;
+    expect(sent.id).toBeUndefined();
+    expect(JSON.parse(sent.data!)).toEqual({ runId: 'run-1', progress });
+    const beat = frames.find((f) => f.event === 'heartbeat')!;
+    expect(JSON.parse(beat.data!).progress).toEqual({ 'run-1': progress });
+    expect(store.snapshot().progress).toEqual({ 'run-1': progress });
+    // Nothing logged: the cursor, and so the Stream, never moved.
+    expect(store.cursor()).toBe(cursor);
   });
 
   it('resumes from Last-Event-ID with only the missed patches', async () => {
