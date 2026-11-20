@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } fr
 import { Link, useLocation } from 'react-router';
 import {
   checkRank,
+  localPresentation,
   pullKey,
   pullPresentations,
   pullSession,
@@ -607,8 +608,8 @@ function Why({
 }
 
 /**
- * 02 · the presentation. claude.ai won't be framed (`frame-ancestors 'self'`), so it's a card
- * that opens it in its own tab, signed in. It's looked for in the PR's body, then its comments
+ * 02 · the presentation, a card that opens it in its own tab: a page saved to OneDrive from
+ * signald (#318), or an older claude.ai Artifact on claude.ai, signed in. It's looked for in the PR's body, then its comments
  * (#270: agents often post the page once the PR is open), then, when the PR links none, on the
  * issue it closes. Its absence is said plainly: every task ends with one, so a PR without it
  * isn't finished.
@@ -691,7 +692,7 @@ function PresentationLinks({ found, where }: { found: Presentation[]; where?: st
       <a className="prfocus-pres" href={first!.url} target="_blank" rel="noreferrer noopener">
         <span className="prfocus-pres-label">{first!.label}</span>
         <span className="prfocus-pres-url">
-          {first!.url.replace(/^https:\/\//, '')}
+          {whereIs(first!.url)}
           {from && (from.kind !== 'pr' || where) && (
             <span className="prfocus-pres-from"> · linked in {said}</span>
           )}
@@ -711,6 +712,13 @@ function PresentationLinks({ found, where }: { found: Presentation[]; where?: st
       )}
     </>
   );
+}
+
+/** A presentation's address as the card shows it: the saved file's folder and name, or the URL. */
+function whereIs(url: string): string {
+  const local = localPresentation(url);
+  if (local) return `OneDrive/…/Presentations/${local.project}/${local.file}`;
+  return url.replace(/^https:\/\//, '');
 }
 
 function NoPresentation({ issue }: { issue?: number }) {

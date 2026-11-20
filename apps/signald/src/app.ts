@@ -101,6 +101,8 @@ export interface Services {
   remoteHosts?: readonly string[];
   /** #248: the machines to switch between, from `peers` in config.local.json. */
   peers?: readonly Peer[];
+  /** #318: where presentations are saved. Defaults to the registry config's `presentations`. */
+  presentationsDir?: () => string;
 }
 
 export function createApp(config: Config, services: Services = {}): Hono {
@@ -160,6 +162,7 @@ export function createApp(config: Config, services: Services = {}): Hono {
     pulls: services.pulls ?? pullDetails({ snapshot: () => store.snapshot(), policy: mergePolicy }),
     sizes: services.sizes,
     vault: services.vault ?? vaultQuery(store.db, { hydrate: false }),
+    presentationsDir: services.presentationsDir ?? (() => configuredPresentations(config)),
     actions: {
       claude: services.claude ?? claudeCli(),
       runs: runsOf(store),
@@ -241,6 +244,11 @@ export function createApp(config: Config, services: Services = {}): Hono {
   }
 
   return app;
+}
+
+/** The presentations folder from the registry config (#318), whether or not it exists yet. */
+export function configuredPresentations(config: Config): string {
+  return expandRoot(loadRegistryConfig(config.home, config.sharedConfigPath).config.presentations);
 }
 
 /** The Vault folder from the registry config, as the Vault collector reads it; null when absent. */

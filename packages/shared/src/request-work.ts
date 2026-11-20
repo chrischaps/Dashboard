@@ -227,7 +227,7 @@ export function filingOrder(p: RequestProposal): string[] {
 
 /** The last line of every ticket's Done when, as the repo's tickets end. */
 export const PRESENTED_LINE =
-  'The change is presented (an Artifact page that shows it) and a Vault note is written';
+  'The change is presented (a page saved to OneDrive that shows it) and a Vault note is written';
 
 export interface BodyContext {
   /** Issue numbers already filed, by local key. A key not here yet is named by its title. */
