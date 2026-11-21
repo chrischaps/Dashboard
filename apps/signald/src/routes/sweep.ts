@@ -132,7 +132,8 @@ export const sweepRoutes: RouteModule = (api, { config, store, actions, sweep })
       files.ids,
       '-Report',
       files.report,
-      // #303: an installed executor from before it ignores this, and the panel says so.
+      // #303. An installed executor from before it refuses the flag (its [Parameter()] makes it
+      // an advanced script, and those reject names they don't declare): see `staleSkillHint`.
       '-Progress',
       files.progress,
       ...(body.dryRun ? ['-DryRun'] : []),
@@ -156,6 +157,23 @@ export const sweepRoutes: RouteModule = (api, { config, store, actions, sweep })
     return c.json<SweepExecuteStarted>({ run }, 202);
   });
 };
+
+/**
+ * What to tell Chris when `execute.ps1` refuses a flag signald passes. signald runs the
+ * installed copy in `~/.claude/skills/sweep`, which installing never overwrites, so it falls
+ * behind whenever the executor gains a flag: #29's -PlanHash and -IdsFile, #303's -Progress.
+ * PowerShell names the flag it didn't know (NamedParameterNotFound), and so does the hint.
+ */
+export function staleSkillHint(said: string): string {
+  if (!/NamedParameterNotFound|parameter cannot be found that matches parameter name/.test(said))
+    return '';
+  // PowerShell wraps its error to the console's width, often right before the quoted name.
+  const flag = /matches\s+parameter\s+name\s+'([^']+)'/.exec(said)?.[1];
+  return (
+    ` The installed sweep skill is older than signald${flag ? ` and has no -${flag}` : ''}:` +
+    ' sync ~/.claude/skills/sweep from skills/sweep.'
+  );
+}
 
 /**
  * Runs the executor and ends the run with its report. Never throws: every end is a run update.
@@ -183,9 +201,7 @@ export async function execute(
       report = await readSweepReport(reportPath);
     } catch {
       const said = (out.stderr || out.stdout).trim();
-      const stale = /PlanHash|IdsFile/.test(said)
-        ? ' The installed sweep skill predates #29: sync ~/.claude/skills/sweep from skills/sweep.'
-        : '';
+      const stale = staleSkillHint(said);
       runs.finish(id, 'failed', {
         error:
           `execute.ps1 wrote no report (exit ${out.exitCode}).${stale} ${said.slice(-1500)}`.trim(),
