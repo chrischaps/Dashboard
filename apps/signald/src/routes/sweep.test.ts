@@ -20,6 +20,7 @@ import {
   type SweepReport,
 } from '@signal/shared';
 import { createApp } from '../app.js';
+import { staleSkillHint } from './sweep.js';
 import { loadConfig } from '../config.js';
 import { run as spawn } from '../run.js';
 import { Store } from '../store/store.js';
@@ -301,6 +302,34 @@ describe("a kept worktree's target/ (#254)", () => {
   });
 });
 
+describe('staleSkillHint', () => {
+  // What a #304-era executor said when #303's signald passed it -Progress, verbatim.
+  const PROGRESS_REFUSED = [
+    'C:\\Users\\chris\\.claude\\skills\\sweep\\scripts\\execute.ps1 : A parameter cannot be found that matches parameter name ',
+    "'Progress'.",
+    '    + CategoryInfo          : InvalidArgument: (:) [execute.ps1], ParentContainsErrorRecordException',
+    '    + FullyQualifiedErrorId : NamedParameterNotFound,execute.ps1',
+  ].join('\n');
+
+  it('names the flag an out-of-date executor refused, and says to sync the skill', () => {
+    // Wrapped where the console's width fell: right before the name.
+    expect(staleSkillHint(PROGRESS_REFUSED)).toMatch(
+      /has no -Progress: sync ~\/\.claude\/skills\/sweep/,
+    );
+    expect(
+      staleSkillHint("A parameter cannot be found that matches parameter name 'Progress'."),
+    ).toContain('has no -Progress');
+    expect(
+      staleSkillHint("A parameter cannot be found that matches parameter name 'PlanHash'."),
+    ).toContain('has no -PlanHash');
+  });
+
+  it('says nothing about the skill when the executor failed some other way', () => {
+    expect(staleSkillHint('')).toBe('');
+    expect(staleSkillHint('The plan hash does not match its items.')).toBe('');
+  });
+});
+
 describe('POST /api/sweep/execute', () => {
   const setup = (
     options: {
@@ -348,7 +377,7 @@ describe('POST /api/sweep/execute', () => {
         stdout: '',
         stderr:
           options.report === 'none'
-            ? "A parameter cannot be found that matches parameter name 'PlanHash'."
+            ? "A parameter cannot be found that matches parameter name 'Progress'."
             : '',
         exitCode: options.report === 'none' ? 1 : 0,
       };
@@ -503,7 +532,9 @@ describe('POST /api/sweep/execute', () => {
     ).json()) as { run: Run };
     const done = await ended(run.id);
     expect(done.status).toBe('failed');
-    expect((done.result as { error: string }).error).toMatch(/sync ~\/\.claude\/skills\/sweep/);
+    expect((done.result as { error: string }).error).toMatch(
+      /has no -Progress: sync ~\/\.claude\/skills\/sweep/,
+    );
     expect(readdirSync(vault)).toEqual([]);
   });
 
