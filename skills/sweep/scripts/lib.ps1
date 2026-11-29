@@ -846,6 +846,21 @@ function Get-WorktreeTargetVerdict($E, $T) {
 
 # ---------------------------------------------------------------- plan helpers
 
+# Build output held at review waits for a yes (#321): its open issue, its last day of writes or
+# an unread claim is a rebuild's cost, not a risk of loss, since what could lose something or
+# break a build is keep. So Sweep runs one when the user names it by id, never under -AllSafe,
+# and only while a live check still finds nothing that keeps it. Worktrees and sessions at
+# review hold work, and are never run.
+$SweepByYesKinds = @('worktree-target', 'cargo-cache')
+function Test-SweepByYes($Item) {
+    return $Item.verdict -eq 'review' -and -not $Item.action.manual -and $SweepByYesKinds -contains $Item.kind
+}
+
+# Whether a live verdict still lets an item run: safe always, review only for one run by a yes.
+function Test-LiveVerdictRuns([string]$Live, [switch]$ByYes) {
+    return $Live -eq 'safe' -or ($ByYes -and $Live -eq 'review')
+}
+
 function Get-PlanHash($Items) {
     $basis = ($Items | ForEach-Object { '{0}|{1}|{2}' -f $_.id, $_.verdict, $_.reason }) -join "`n"
     $sha = [System.Security.Cryptography.SHA256]::Create()

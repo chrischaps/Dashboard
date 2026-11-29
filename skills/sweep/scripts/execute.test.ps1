@@ -62,6 +62,10 @@
   and after phase 3 has read the repo, keeps that worktree. With the window at 0, an issue
   reopened mid-sweep keeps its worktree too. The report's phases say what each phase read.
 
+  Review build output on a yes (#321): a target/ held at review only for a rebuild's cost (an
+  open issue, written today with no issue) is deleted when named by id, never under -AllSafe;
+  one a session started in since is kept, and a review worktree named the same way is refused.
+
   Exits 0 when every check passes, 1 otherwise. Removes its temp root either way.
 
 .EXAMPLE
@@ -815,6 +819,37 @@ exit 1
     }
     Check (Test-Path -LiteralPath (Join-Path $t35 'tracked.txt')) '  the tracked file is still there'
     Check (Test-Path -LiteralPath (Join-Path $outside 'precious.txt')) "  and the folder the linked target/ points at"
+
+    # #321: review build output runs when named, never under -AllSafe, and only while nothing
+    # keeps it. 42 (open issue) and 51 (written today, no issue) are named; 43 gets a session.
+    $allSafeDry = Join-Path $root 'allsafe-dry-321.json'
+    $r = Invoke-Sweep 'execute.ps1' @('-Plan', $planPath, '-PlanHash', $plan.planHash, '-AllSafe', '-DryRun', '-Report', $allSafeDry)
+    $asd = @(([IO.File]::ReadAllText($allSafeDry, [Text.Encoding]::UTF8) | ConvertFrom-Json).results | ForEach-Object { $_ })
+    Check ($r.Code -eq 0 -and -not ($asd | Where-Object { $_.id -in @((TgId 42), (TgId 43), (TgId 51)) })) "-AllSafe never takes review build output: $(@($asd | Where-Object { $_.kind -eq 'worktree-target' } | ForEach-Object { Split-Path -Leaf (Split-Path -Parent $_.path) }) -join ', ')"
+    $state42 = Get-WorktreeState $wt[42]
+    $agentsBefore321 = Get-Content -LiteralPath $agents -Raw
+    $with43 = @($agentsBefore321 | ConvertFrom-Json | ForEach-Object { $_ }) + [pscustomobject]@{ pid = 999995; id = 'f43f43f4'; sessionId = 'f43f43f4-0000-4000-8000-000000000043'; name = 'Started late (#43)'; cwd = $wt[43]; kind = 'background'; status = 'busy'; startedAt = 0 }
+    Write-Utf8 $agents (ConvertTo-Json -Depth 4 -InputObject @($with43))
+    $ids321 = Join-Path $root 'ids-321.txt'
+    Write-Utf8 $ids321 ((@((TgId 42), (TgId 51), (TgId 43), (WtId 12))) -join "`n")
+    $dry321 = Join-Path $root 'dry-321.json'
+    $r = Invoke-Sweep 'execute.ps1' @('-Plan', $planPath, '-PlanHash', $plan.planHash, '-IdsFile', $ids321, '-DryRun', '-Report', $dry321)
+    $d321 = @(([IO.File]::ReadAllText($dry321, [Text.Encoding]::UTF8) | ConvertFrom-Json).results | ForEach-Object { $_ })
+    Check ($r.Code -eq 0 -and @($d321 | Where-Object { $_.outcome -eq 'would-run' }).Count -eq 2 -and (Test-Path -LiteralPath (Join-Path $wt[42] 'target'))) "a dry run of named review build output would clear two and clears none: $(@($d321 | ForEach-Object { $_.outcome }) -join ', ')"
+    $rep321 = Join-Path $root 'report-321.json'
+    $r = Invoke-Sweep 'execute.ps1' @('-Plan', $planPath, '-PlanHash', $plan.planHash, '-IdsFile', $ids321, '-Report', $rep321)
+    if ($r.Code -ne 0) { Write-Host $r.Out -ForegroundColor DarkGray }
+    $res321 = @(([IO.File]::ReadAllText($rep321, [Text.Encoding]::UTF8) | ConvertFrom-Json).results | ForEach-Object { $_ })
+    function Out321([string]$Id) { $res321 | Where-Object { $_.id -eq $Id } | Select-Object -First 1 }
+    Check ((-not (Test-Path -LiteralPath (Join-Path $wt[42] 'target'))) -and (Out321 (TgId 42)).outcome -eq 'done') "a named target/ on an open issue is deleted: $((Out321 (TgId 42)).outcome), $((Out321 (TgId 42)).reason)"
+    $now42 = Get-WorktreeState $wt[42]
+    Check ((Test-Path -LiteralPath $wt[42]) -and $now42.Head -eq $state42.Head -and $now42.Branch -eq $state42.Branch -and $now42.Status -eq $state42.Status) "  ...and its worktree stays as it was: $($now42.Branch) [$($now42.Status)]"
+    Check ((-not (Test-Path -LiteralPath (Join-Path $wt[51] 'target'))) -and (Out321 (TgId 51)).outcome -eq 'done') "a named target/ written today, tied to no issue, is deleted: $((Out321 (TgId 51)).outcome)"
+    $o = Out321 (TgId 43)
+    Check ((Test-Path -LiteralPath (Join-Path $wt[43] 'target')) -and $o.outcome -eq 'skipped' -and $o.reason -match 'Now keep: A Claude session is open') "a named review target/ that a session started in since is kept: $($o.outcome), $($o.reason)"
+    $o = Out321 (WtId 12)
+    Check ((Test-Path -LiteralPath $wt[12]) -and $o.outcome -eq 'refused') "a review worktree named the same way is refused: $($o.outcome), $($o.reason)"
+    Write-Utf8 $agents $agentsBefore321
 
     # #300: the honest plan's new safe items run, each re-derived from live state.
     $state53 = Get-WorktreeState $wt[53]

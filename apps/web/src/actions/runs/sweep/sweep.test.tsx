@@ -181,7 +181,7 @@ describe('the Sweep panel (#28)', () => {
       plan,
       new Set([...ticks, 'worktree:/dev/TheCapitol-216', 'session:#516 input']),
     );
-    expect(sel).toEqual({ count: 3, bytes: 28 * GB, ramBytes: 360 * MB });
+    expect(sel).toEqual({ count: 3, bytes: 28 * GB, ramBytes: 360 * MB, review: 0 });
   });
 
   it('splits the drive into used, ticked, review and free, and moves "after" with the ticks', () => {
@@ -386,6 +386,78 @@ describe("a kept worktree's target/ (#254)", () => {
       <SweepView plan={withTargets} run={run} executions={[run]} />,
     );
     expect(html).toContain('cleared the target/ of 2 worktrees · 20.0 GB');
+  });
+});
+
+describe('review build output, on a yes (#321)', () => {
+  const cache: SweepItem = {
+    id: 'cache:/dev/target-45',
+    kind: 'cargo-cache',
+    verdict: 'review',
+    reason:
+      'Written 2 h ago; it may still be in use, and no dep-info in it says what it was built for.',
+    label: 'target-45',
+    path: '/dev/target-45',
+    sizeBytes: 9 * GB,
+    ramBytes: null,
+    evidence: { usedBy: [], hoursSinceWrite: 2 },
+    action: {
+      type: 'delete-dir',
+      manual: false,
+      command: ['cmd', '/c', 'rd', '/s', '/q', '/dev/target-45'],
+      note: 'A build cache; cargo rebuilds it on the next build.',
+    },
+  };
+  const fresh = tg('TheCapitol-800', 'review', 3 * GB, { hoursSinceWrite: 2 });
+  const withReview: SweepPlan = {
+    ...plan,
+    items: [
+      ...plan.items,
+      fresh,
+      cache,
+      tg('TheCapitol-302', 'keep', 7 * GB, { claim: 'abc123', worktreeVerdict: 'keep' }),
+    ],
+  };
+  const ids = { target: fresh.id, cache: cache.id, work: 'worktree:/dev/TheCapitol-216' };
+
+  it('starts them unticked, and counts them once ticked', () => {
+    const ticks = defaultTicks(withReview);
+    expect(ticks.has(ids.target)).toBe(false);
+    expect(ticks.has(ids.cache)).toBe(false);
+    const sel = selectionOf(withReview, new Set([...ticks, ids.target, ids.cache]));
+    expect(sel).toEqual({ count: 5, bytes: 28 * GB + 12 * GB, ramBytes: 360 * MB, review: 2 });
+  });
+
+  it('never lets a review worktree or session in, nor a kept target/', () => {
+    const sel = selectionOf(
+      withReview,
+      new Set([ids.work, 'session:#516 input', 'worktree-target:/dev/TheCapitol-302/target']),
+    );
+    expect(sel.count).toBe(0);
+  });
+
+  it('moves a ticked one from the review segment to the ticked one', () => {
+    const before = driveBar(withReview, defaultTicks(withReview));
+    const after = driveBar(withReview, new Set([...defaultTicks(withReview), ids.cache]));
+    expect(after.ticked - before.ticked).toBe(9 * GB);
+    expect(before.review - after.review).toBe(9 * GB);
+    expect(after.used).toBe(before.used);
+  });
+
+  it("draws their boxes unticked but enabled, and a review worktree's disabled", () => {
+    const run = { id: 'r', status: 'done', result: withReview } as unknown as Run;
+    const html = renderToStaticMarkup(<SweepPanel run={run} skill={null} result={withReview} />);
+    const box = (id: string) => {
+      const at = html.indexOf(`id="sweep-${id}"`);
+      const start = html.lastIndexOf('<input', at);
+      return html.slice(start, html.indexOf('>', at));
+    };
+    expect(box(ids.cache)).not.toContain('disabled');
+    expect(box(ids.cache)).not.toContain('checked');
+    expect(box(ids.cache)).toContain('a rebuild is the cost');
+    expect(box(ids.target)).not.toContain('disabled');
+    expect(box(ids.work)).toContain('disabled');
+    expect(box(ids.work)).toContain('Holds work');
   });
 });
 

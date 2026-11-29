@@ -6,6 +6,7 @@ import {
   asSweepPlan,
   sweepKept,
   sweepRuns,
+  sweepRunsByYes,
   type SweepExecuteRequest,
   type SweepExecuteStarted,
   type SweepExecuted,
@@ -39,7 +40,8 @@ export interface SweepDeps {
  * Only a plan by its hash. The request names a finished `sweep` run and the hash the panel
  * showed; signald takes the plan from that run, never from the request, and recomputes the hash
  * from its items. A plan whose items don't hash to what it says (a verdict changed by a model
- * retyping it, say) is refused, and so is any id that isn't a safe item Sweep runs itself.
+ * retyping it, say) is refused, and so is any id that isn't a safe item Sweep runs itself, or
+ * review build output (a target/ or cargo cache, #321), which runs only when named like this.
  *
  * Then `execute.ps1` from the skill's own folder, with the plan, the hash and the ids in files:
  * it checks the hash again, re-derives every item's verdict from live state (claims, sessions,
@@ -88,10 +90,10 @@ export const sweepRoutes: RouteModule = (api, { config, store, actions, sweep })
     for (const id of ids) {
       const item = byId.get(id);
       if (!item) return c.json({ error: `the plan has no item ${id}` }, 400);
-      if (!sweepRuns(item) || !SWEEP_EXECUTES.includes(item.kind))
+      if (!(sweepRuns(item) && SWEEP_EXECUTES.includes(item.kind)) && !sweepRunsByYes(item))
         return c.json(
           {
-            error: `${item.label} is ${item.verdict}${item.action.manual ? ', by hand' : ''}; Sweep runs only safe items itself`,
+            error: `${item.label} is ${item.verdict}${item.action.manual ? ', by hand' : ''}; Sweep runs only safe items itself, and build output held at review`,
           },
           400,
         );
@@ -208,7 +210,7 @@ export async function execute(
       });
       return;
     }
-    const kept = sweepKept(plan);
+    const kept = sweepKept(plan, new Set(report.results.map((r) => r.id)));
     const result: SweepExecuted = { planRunId, report, kept, note: null };
     if (!dryRun) {
       const dir = deps.vaultDir();

@@ -119,7 +119,9 @@ Read the plan JSON and tell the user, in this order:
 
 Ask once, with AskUserQuestion: "Sweep the N safe items (X GB)?" The options are: sweep them all; dry run first (`-DryRun`, which re-checks and lists what would run); pick items (then pass `-Ids`); or not now.
 
-Only `safe` items are ever offered. If the user wants a `review` item gone, show them the evidence and the command to run themselves. Don't run it for them as part of the sweep.
+Only `safe` items are offered. A `review` worktree or session holds work: if the user wants one gone, show them the evidence and the command to run themselves, and don't run it for them as part of the sweep.
+
+Review build output is different (#321). A `worktree-target` or `cargo-cache` at `review` costs a rebuild and nothing else, since whatever could lose something or break a build is `keep`. If the user asks for one, pass its id in `-Ids`: the executor runs a named one while its live re-check finds nothing that keeps it. `-AllSafe` never takes it.
 
 ### 4. Execute
 
