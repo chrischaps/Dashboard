@@ -5,7 +5,10 @@
 
 .DESCRIPTION
   An item runs only if the plan marked it safe, its action isn't manual, and a fresh
-  check right now still says safe with the same HEAD. Worktrees go through
+  check right now still says safe with the same HEAD. The one exception is build output the
+  plan held at review (#321), a worktree's target/ or a cargo cache, whose only cost is a
+  rebuild: it runs when named in -Ids or -IdsFile, never under -AllSafe, and only while the
+  fresh check finds nothing that keeps it (a process, a session, a live lock or claim). Worktrees go through
   `git worktree remove` (never --force, never rm -rf) and `git worktree prune`, after the
   git-ignored folder links inside (pnpm's junctions) are unlinked, since git follows them.
   Cargo caches, and the git-ignored target/ inside a worktree being removed, are
@@ -290,7 +293,7 @@ function Get-LiveCachePlaces {
     return $script:cachePlaces
 }
 
-function Test-CacheStillSafe($Item) {
+function Test-CacheStillSafe($Item, [switch]$ByYes) {
     $p = $Item.path
     if ((ConvertTo-NormPath (Split-Path -Parent $p)) -ne (ConvertTo-NormPath $planObj.root) -or (Split-Path -Leaf $p) -notlike 'target-*') {
         return 'Not a target-* folder directly under the root; refusing.'
@@ -304,14 +307,14 @@ function Test-CacheStillSafe($Item) {
     }
     $e = [pscustomobject]@{ usedBy = @(Get-ProcessesUsing (Read-ProcessTable) $p); hoursSinceWrite = ((Get-Date) - (Get-LastWrite $p)).TotalHours; owners = $owners }
     $vr = Get-CacheVerdict $e
-    if ($vr[0] -ne 'safe') { return "Now $($vr[0]): $($vr[1])" }
+    if (-not (Test-LiveVerdictRuns $vr[0] -ByYes:$ByYes)) { return "Now $($vr[0]): $($vr[1])" }
     return $null
 }
 
 # The target/ of a worktree that stays (#254). Whatever the plan's path and evidence say, it
 # must be the target/ directly inside a linked worktree that git lists for this repo, so a
 # forged plan can't aim the deletion at a main checkout or anywhere else.
-function Test-WorktreeTargetStillSafe($Item, [switch]$Quick) {
+function Test-WorktreeTargetStillSafe($Item, [switch]$Quick, [switch]$ByYes) {
     $ev = $Item.evidence
     if (-not $ev.repoPath -or (Split-Path -Leaf $Item.path) -ne 'target') { return 'Not a target/ folder; refusing.' }
     $k = Get-Fresh $ev.repoPath
@@ -329,7 +332,7 @@ function Test-WorktreeTargetStillSafe($Item, [switch]$Quick) {
     $e = Get-LiveWorktreeFacts $k $wt -Fresh:$Quick
     $e | Add-Member -NotePropertyName worktreeSafe -NotePropertyValue ((Get-WorktreeVerdict $e)[0] -eq 'safe')
     $vr = Get-WorktreeTargetVerdict $e $t
-    if ($vr[0] -ne 'safe') { return "Now $($vr[0]): $($vr[1])" }
+    if (-not (Test-LiveVerdictRuns $vr[0] -ByYes:$ByYes)) { return "Now $($vr[0]): $($vr[1])" }
     # Only the lock the plan showed, and called dead, is passed over (#256).
     if ($wt.locked -and $wt.lockReason -cne $ev.lockReason) { return "It was locked since the plan: $($wt.lockReason)" }
     if ($wt.head -ne $ev.head) { return "HEAD moved since the plan, so someone is working here ($("$($ev.head)".Substring(0,8)) -> $($wt.head.Substring(0,8)))." }
@@ -401,12 +404,14 @@ $approved = New-Object System.Collections.ArrayList
 $stepN = 0
 foreach ($i in $wanted) {
     Step-SweepProgress ($stepN++) $i.label
-    if ($i.verdict -ne 'safe') { Add-Result $i 'refused' "The plan marked it $($i.verdict): $($i.reason)"; continue }
+    # A review target/ or cache runs only by name, never under -AllSafe (#321).
+    $byYes = Test-SweepByYes $i
+    if ($i.verdict -ne 'safe' -and -not $byYes) { Add-Result $i 'refused' "The plan marked it $($i.verdict): $($i.reason)"; continue }
     if ($i.action.manual) { Add-Result $i 'manual' $i.action.note; continue }
     $why = $(switch ($i.kind) {
         'worktree'    { Test-WorktreeStillSafe $i }
-        'worktree-target' { Test-WorktreeTargetStillSafe $i }
-        'cargo-cache' { Test-CacheStillSafe $i }
+        'worktree-target' { Test-WorktreeTargetStillSafe $i -ByYes:$byYes }
+        'cargo-cache' { Test-CacheStillSafe $i -ByYes:$byYes }
         'session'     { Test-SessionStillSafe $i }
         default       { "Sweep doesn't execute $($i.kind) items." }
     })
@@ -494,7 +499,7 @@ else {
         # Counted as each one starts; the wait below settles them.
         Step-SweepProgress ($stepN++) $i.label
         $sw = [Diagnostics.Stopwatch]::StartNew()
-        $why = Test-WorktreeTargetStillSafe $i -Quick
+        $why = Test-WorktreeTargetStillSafe $i -Quick -ByYes:(Test-SweepByYes $i)
         if ($why) { Add-Result $i 'skipped' $why $sw.ElapsedMilliseconds $sw.ElapsedMilliseconds; Say "  skip  $($i.label): $why" 'Yellow'; continue }
         $ps = [powershell]::Create(); $ps.RunspacePool = $pool
         [void]$ps.AddScript($remover).AddArgument($i.path).AddArgument($empty)

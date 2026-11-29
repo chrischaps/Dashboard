@@ -11,6 +11,7 @@ import {
   workKept,
   sweepKept,
   sweepRuns,
+  sweepRunsByYes,
   type ProgressPatch,
   type Run,
   type SweepProgress,
@@ -115,6 +116,16 @@ const ITEMS: SweepItem[] = [
     action: { type: 'close-in-app', manual: true, command: [], note: 'A desktop session.' },
   }),
 ];
+
+const FRESH_TARGET = item({
+  id: 'worktree-target:c:/dev/app-20/target',
+  kind: 'worktree-target',
+  verdict: 'review',
+  label: 'app-20/target',
+  reason: 'Issue #20 is open, so a rebuild may cost whoever comes back to it.',
+  sizeBytes: 5 * GB,
+  action: { type: 'delete-dir', manual: false, command: ['cmd', '/c', 'rd'], note: '' },
+});
 
 const planOf = (items = ITEMS): SweepPlan => ({
   schema: 'signal.sweep.plan/1',
@@ -509,6 +520,19 @@ describe('POST /api/sweep/execute', () => {
     expect(calls).toEqual([]);
   });
 
+  it('runs review build output when it is named by id (#321)', async () => {
+    const plan = planOf([...ITEMS, FRESH_TARGET]);
+    const { post, calls, ended } = setup({ result: plan });
+    const ids = [...SAFE, FRESH_TARGET.id];
+    const res = await post({ runId: 'plan-run', planHash: plan.planHash, ids });
+    expect(res.status).toBe(202);
+    const args = calls[0]!;
+    expect(args).not.toContain('-AllSafe');
+    expect(readFileSync(args[args.indexOf('-IdsFile') + 1]!, 'utf8').split('\n')).toEqual(ids);
+    const { run } = (await res.json()) as { run: Run };
+    expect((await ended(run.id)).status).toBe('done');
+  });
+
   it('refuses a run that is not a finished sweep, and empty or repeated ids', async () => {
     const running = setup({ status: 'running' });
     expect(
@@ -677,4 +701,28 @@ describe.skipIf(process.platform !== 'win32')('execute.ps1', () => {
     expect(out.stdout).toMatch(/\d+ passed\s*$/);
     expect(out.exitCode).toBe(0);
   }, 300_000);
+});
+
+describe('review build output, on a yes (#321)', () => {
+  it('is build output at review, never work, a kept item or one done by hand', () => {
+    expect(sweepRunsByYes(FRESH_TARGET)).toBe(true);
+    expect(sweepRunsByYes({ ...FRESH_TARGET, kind: 'cargo-cache' })).toBe(true);
+    // Not by default: it isn't one Sweep runs on its own.
+    expect(sweepRuns(FRESH_TARGET)).toBe(false);
+    for (const i of ITEMS) if (i.verdict === 'review') expect(sweepRunsByYes(i)).toBe(false);
+    expect(sweepRunsByYes({ ...FRESH_TARGET, verdict: 'keep' })).toBe(false);
+    expect(sweepRunsByYes({ ...FRESH_TARGET, verdict: 'safe' })).toBe(false);
+    expect(sweepRunsByYes({ ...FRESH_TARGET, kind: 'repo-target' })).toBe(false);
+    expect(
+      sweepRunsByYes({ ...FRESH_TARGET, action: { ...FRESH_TARGET.action, manual: true } }),
+    ).toBe(false);
+  });
+
+  it('leaves what the sweep was asked to run out of what it kept', () => {
+    const plan = planOf([...ITEMS, FRESH_TARGET]);
+    const labels = (asked?: Set<string>) => sweepKept(plan, asked).flatMap((k) => k.labels);
+    expect(labels()).toContain('app-20/target');
+    expect(labels(new Set([FRESH_TARGET.id]))).not.toContain('app-20/target');
+    expect(labels(new Set([FRESH_TARGET.id]))).toContain('app-12');
+  });
 });

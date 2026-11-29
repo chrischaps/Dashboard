@@ -74,10 +74,23 @@ export function asSweepPlan(v: unknown): SweepPlan | null {
 
 /**
  * An item Sweep itself runs: safe, and not one the user does by hand (a desktop session). A
- * review item holds work, so Sweep never offers it (skills/sweep/SKILL.md, step 3).
+ * review worktree or session holds work, so Sweep never offers it (skills/sweep/SKILL.md, step
+ * 3); review build output it runs only on a yes (`sweepRunsByYes`).
  */
 export const sweepRuns = (i: Pick<SweepItem, 'verdict' | 'action'>): boolean =>
   i.verdict === 'safe' && !i.action.manual;
+
+/**
+ * The kinds whose review verdict is a rebuild's cost, not a risk of loss (#321): what could lose
+ * something or break a build (a link, tracked files, a process or session, a live lock or
+ * claim) is `keep`, and what's left at review is an open issue, a day's writes or an unread
+ * claim. Sweep runs one when the user ticks it, never by default.
+ */
+export const SWEEP_BY_YES: readonly SweepKind[] = ['worktree-target', 'cargo-cache'];
+
+/** Review build output Sweep runs once the user names it: never ticked to begin with. */
+export const sweepRunsByYes = (i: Pick<SweepItem, 'verdict' | 'action' | 'kind'>): boolean =>
+  i.verdict === 'review' && !i.action.manual && SWEEP_BY_YES.includes(i.kind);
 
 /** The kinds `execute.ps1` acts on. */
 export const SWEEP_EXECUTES: readonly SweepKind[] = [
@@ -93,7 +106,7 @@ export interface SweepExecuteRequest {
   runId: string;
   /** The plan's hash, as the panel showed it. */
   planHash: string;
-  /** The ticked items, by id. Each must be one Sweep runs (`sweepRuns`). */
+  /** The ticked items, by id. Each must be one Sweep runs (`sweepRuns` or `sweepRunsByYes`). */
   ids: string[];
   /** Re-check and list what would run, removing nothing. */
   dryRun?: boolean;
@@ -206,11 +219,17 @@ export function keptWhy(reason: string): string {
   return reason.replace(/\d+/g, 'N').replace(/\.$/, '');
 }
 
-/** What the plan held back: work first, then the rest of review, then kept; each by size. */
-export function sweepKept(plan: Pick<SweepPlan, 'items'>): SweepKept[] {
+/**
+ * What the plan held back: work first, then the rest of review, then kept; each by size. Items
+ * in `asked`, the ones the sweep was asked to run, have an outcome of their own instead.
+ */
+export function sweepKept(
+  plan: Pick<SweepPlan, 'items'>,
+  asked: ReadonlySet<string> = new Set(),
+): SweepKept[] {
   const groups = new Map<string, SweepKept>();
   for (const i of plan.items) {
-    if (i.verdict === 'safe') continue;
+    if (i.verdict === 'safe' || asked.has(i.id)) continue;
     const why = keptWhy(i.reason);
     const holdsWork = i.verdict === 'review' && (i.kind === 'worktree' || i.kind === 'session');
     const key = `${i.verdict}|${holdsWork}|${why}`;

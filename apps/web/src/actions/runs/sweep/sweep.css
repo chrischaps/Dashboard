@@ -368,6 +368,12 @@
 .sweep-item[data-verdict='review'] input {
   outline: 1px solid var(--attention);
   outline-offset: 1px;
+  /* Review build output ticked on a yes (#321) fills amber, apart from the safe items' cyan. */
+  accent-color: var(--attention);
+}
+.sweep-row input:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
 }
 
 .sweep-name {

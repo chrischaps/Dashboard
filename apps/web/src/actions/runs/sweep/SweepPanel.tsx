@@ -39,8 +39,10 @@ import './sweep.css';
  * The panel for `sweep` (#28, DESIGN.md §9, the `D-Sweep` mock-up): what the clutter costs,
  * drawn. The drive as one bar, now and after; the reclaimable bytes as strips by kind; the RAM
  * each session holds; and the plan, a row per item with the evidence behind its verdict. Safe
- * items start ticked, review items are amber and can't be ticked (they hold work), and kept
- * items are greyed with their reason. Ticking moves the "after" on the drive bar and lights the
+ * items start ticked; review items are amber, and the build output among them (a target/ or a
+ * cargo cache, whose only cost is a rebuild) can be ticked but starts unticked (#321), while a
+ * review worktree or session can't be ticked at all (it holds work); kept items are greyed with
+ * their reason. Ticking moves the "after" on the drive bar and lights the
  * item's strip.
  *
  * Sweep (#29) sends the ticked ids and the plan's hash to signald, which runs only that plan,
@@ -245,6 +247,8 @@ function Go({
               </span>
             ) : (
               <span className="label">
+                {sel.review > 0 &&
+                  `${sel.review} of them held at review: the next build there starts cold · `}
                 each is checked again first; anything that changed since the plan is skipped
               </span>
             )}
@@ -708,13 +712,15 @@ function Row({
   const why =
     item.verdict === 'review' && (item.kind === 'worktree' || item.kind === 'session')
       ? 'Holds work, so Sweep never removes it. You decide.'
-      : item.verdict === 'review'
-        ? item.reason
-        : item.action.manual
-          ? item.action.note
-          : item.verdict === 'keep'
-            ? item.reason
-            : undefined;
+      : item.verdict === 'review' && can
+        ? `${item.reason} Tick it and Sweep deletes it; a rebuild is the cost.`
+        : item.verdict === 'review'
+          ? item.reason
+          : item.action.manual
+            ? item.action.note
+            : item.verdict === 'keep'
+              ? item.reason
+              : undefined;
   return (
     <li
       className="sweep-item"
@@ -767,7 +773,9 @@ function Row({
             <p className="label">
               {item.verdict === 'safe' && !item.action.manual
                 ? 'Sweep would run'
-                : 'to run yourself'}{' '}
+                : can
+                  ? 'Sweep runs, if you tick it'
+                  : 'to run yourself'}{' '}
               · <code>{item.action.command.join(' ')}</code>
             </p>
           )}

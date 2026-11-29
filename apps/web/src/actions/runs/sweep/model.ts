@@ -7,6 +7,7 @@ import {
   SWEEP_EXECUTES,
   asSweepPlan,
   sweepRuns,
+  sweepRunsByYes,
   type SweepItem,
   type SweepKind,
   type SweepPlan,
@@ -21,28 +22,33 @@ export type Kind = SweepKind;
 export const asPlan = asSweepPlan;
 
 /**
- * An item Sweep itself can run: safe, and not one the user does by hand (a desktop session).
- * A review item holds work, so Sweep never offers it (skills/sweep/SKILL.md, step 3); its row
- * shows the evidence and the command for the user to run themselves. signald refuses the same.
+ * An item Sweep itself can run: safe and not one the user does by hand (a desktop session), or
+ * build output held at review, whose only cost is a rebuild (#321). A review worktree or session
+ * holds work, so Sweep never offers it (skills/sweep/SKILL.md, step 3); its row shows the
+ * evidence and the command for the user to run themselves. signald refuses the same.
  */
-export const tickable = (i: SweepItem): boolean => sweepRuns(i) && SWEEP_EXECUTES.includes(i.kind);
+export const tickable = (i: SweepItem): boolean =>
+  (sweepRuns(i) && SWEEP_EXECUTES.includes(i.kind)) || sweepRunsByYes(i);
 
-/** Every item Sweep can run is ticked to begin with. */
+/** Every safe item Sweep can run is ticked to begin with; review build output waits for a yes. */
 export function defaultTicks(plan: SweepPlan): Set<string> {
-  return new Set(plan.items.filter(tickable).map((i) => i.id));
+  return new Set(plan.items.filter((i) => tickable(i) && i.verdict === 'safe').map((i) => i.id));
 }
 
 export interface Selection {
   count: number;
   bytes: number;
   ramBytes: number;
+  /** Of `count`, the build output held at review that the user ticked (#321). */
+  review: number;
 }
 
 export function selectionOf(plan: SweepPlan, ticked: ReadonlySet<string>): Selection {
-  const out = { count: 0, bytes: 0, ramBytes: 0 };
+  const out = { count: 0, bytes: 0, ramBytes: 0, review: 0 };
   for (const i of plan.items) {
     if (!ticked.has(i.id) || !tickable(i)) continue;
     out.count++;
+    if (i.verdict === 'review') out.review++;
     out.bytes += i.sizeBytes ?? 0;
     out.ramBytes += i.ramBytes ?? 0;
   }
@@ -65,7 +71,10 @@ export interface DriveBar {
 
 export function driveBar(plan: SweepPlan, ticked: ReadonlySet<string>): DriveBar {
   const sel = selectionOf(plan, ticked).bytes;
-  const review = bytesOf(plan.items.filter((i) => i.verdict === 'review'));
+  // A ticked review item is in `sel`, so it leaves the review segment (#321).
+  const review = bytesOf(
+    plan.items.filter((i) => i.verdict === 'review' && !(ticked.has(i.id) && tickable(i))),
+  );
   const { usedBytes, freeBytes } = plan.disk;
   const tick = Math.min(sel, usedBytes);
   const rev = Math.min(review, usedBytes - tick);
