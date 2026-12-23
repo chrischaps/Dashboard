@@ -61,7 +61,8 @@ foreach ($rp in (Get-MainRepos $Root)) {
     }
 }
 
-$caches = @(Get-ChildItem -LiteralPath $Root -Directory -Filter 'target-*' | ForEach-Object { $_.FullName })
+# Only what cargo marked as its own: a repo or a folder of notes can have the name too (#326).
+$caches = @(Get-ChildItem -LiteralPath $Root -Directory -Filter 'target-*' | ForEach-Object { $_.FullName } | Where-Object { -not (Get-NotCargoCacheReason $_) })
 $repoTargets = @($repos.Values | ForEach-Object {
     $info = $_
     Get-RepoTargets $info.path | ForEach-Object { $_ | Add-Member -NotePropertyName repo -NotePropertyValue $info -PassThru }
@@ -296,7 +297,7 @@ foreach ($w in $worktrees) {
                 liveSessions = @($live | ForEach-Object { [ordered]@{ sessionId = $_.sessionId; name = $_.name; status = $_.status } })
                 files = $(if (-not $target.isLink) { FilesOf $target.path } else { $null })
             }
-            action = [ordered]@{ type = 'delete-dir'; manual = $false; command = @('cmd', '/c', 'rd', '/s', '/q', $target.path); note = 'Only the build output: the worktree, its branch and its files stay, and the next build makes it again.' }
+            action = [ordered]@{ type = 'delete-dir'; manual = $false; command = @(); note = 'Only the build output: the worktree, its branch and its files stay, and the next build makes it again.' }
         })
     }
 }
@@ -322,7 +323,7 @@ foreach ($c in $caches) {
                     [ordered]@{ kind = $_.kind; path = $_.path; issueNumber = $(if ($_.facts) { $_.facts.issueNumber } else { $null }); sample = $_.sample; holds = (Get-CacheOwnerHold $_) }
                 })
         }
-        action = [ordered]@{ type = 'delete-dir'; manual = $false; command = @('cmd', '/c', 'rd', '/s', '/q', $c); note = 'A build cache; cargo rebuilds it on the next build.' }
+        action = [ordered]@{ type = 'delete-dir'; manual = $false; command = @(); note = 'A build cache; cargo rebuilds it on the next build.' }
     })
 }
 

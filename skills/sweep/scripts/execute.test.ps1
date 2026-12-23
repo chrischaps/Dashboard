@@ -330,6 +330,7 @@ try {
         $c = Join-Path $root $Name
         New-Item -ItemType Directory -Path (Join-Path $c 'debug\deps') -Force | Out-Null
         Write-Utf8 (Join-Path $c 'debug\deps\app.rlib') ('x' * 1024)
+        Write-Utf8 (Join-Path $c '.rustc_info.json') '{}'
         if ($Sources) {
             $esc = @($Sources | ForEach-Object { $_ -replace ' ', '\ ' })
             Write-Utf8 (Join-Path $c 'debug\app.d') ("$c\debug\app.exe: " + ($esc -join ' ') + "`n")
@@ -347,8 +348,9 @@ try {
     $cache = Join-Path $root 'target-old'
     New-Item -ItemType Directory -Path (Join-Path $cache 'debug') | Out-Null
     Write-Utf8 (Join-Path $cache 'debug\lib.rlib') 'x'
+    Write-Utf8 (Join-Path $cache '.rustc_info.json') '{}'
     $old = (Get-Date).AddDays(-7)
-    foreach ($p in @((Join-Path $cache 'debug\lib.rlib'), (Join-Path $cache 'debug'), $cache)) { (Get-Item -LiteralPath $p).LastWriteTime = $old }
+    foreach ($p in @((Join-Path $cache 'debug\lib.rlib'), (Join-Path $cache 'debug'), (Join-Path $cache '.rustc_info.json'), $cache)) { (Get-Item -LiteralPath $p).LastWriteTime = $old }
 
     # The main checkout's build output, at the root and in the engine (#255).
     $rootTarget = Join-Path $repo 'target'

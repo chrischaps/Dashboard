@@ -609,6 +609,30 @@ function Get-WorktreeVerdict($E) {
 
 # ---------------------------------------------------------------- caches
 
+# A path that means exactly the folder it spells (#326): \\?\ has Windows take it as it is, so
+# it isn't cut at 260 characters, nor "target-a." trimmed to its sibling target-a.
+function ConvertTo-LiteralPath([string]$Path) {
+    $p = ($Path -replace '/', '\').TrimEnd('\')
+    if ($p.StartsWith('\\?\')) { return $p }
+    if ($p.StartsWith('\\')) { return '\\?\UNC\' + $p.Substring(2) }
+    return '\\?\' + $p
+}
+
+# Why a target-* folder isn't a cargo cache, or $null when it is one (#326). The name proves
+# nothing: a repo can be called target-practice. Cargo marks every target folder it makes, with
+# a CACHEDIR.TAG that says so (other tools leave that file too, in their own words) and with
+# .rustc_info.json. A .git, a repo's folder or a worktree's file, outweighs both. The
+# inventory lists no folder this names a reason for, and the executor refuses it.
+function Get-NotCargoCacheReason([string]$Dir) {
+    # Everything else that reads a folder here takes such a name for its sibling's.
+    if ($Dir -match '[. ]$') { return 'Its name ends in a dot or a space, which Windows reads as another folder' }
+    $p = ConvertTo-LiteralPath $Dir
+    if ([IO.Directory]::Exists("$p\.git") -or [IO.File]::Exists("$p\.git")) { return 'It holds a .git, so it is a repo or a worktree' }
+    if ([IO.File]::Exists("$p\.rustc_info.json")) { return $null }
+    try { if ([IO.File]::ReadAllText("$p\CACHEDIR.TAG") -match 'created by cargo') { return $null } } catch { }
+    return 'It holds no cargo marker (CACHEDIR.TAG or .rustc_info.json), so it may be work'
+}
+
 function Get-LastWrite([string]$Dir) {
     $latest = (Get-Item -LiteralPath $Dir).LastWriteTime
     foreach ($c in @(Get-ChildItem -LiteralPath $Dir -Force -ErrorAction SilentlyContinue)) {

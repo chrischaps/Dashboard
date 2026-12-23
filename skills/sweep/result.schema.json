@@ -145,7 +145,7 @@
         "command": {
           "type": "array",
           "items": { "type": "string" },
-          "description": "The argv that would run, never a shell string."
+          "description": "The argv that would run, never a shell string. Empty for delete-dir: the executor deletes the folder itself, with no command (#326)."
         },
         "note": { "type": "string" }
       }
