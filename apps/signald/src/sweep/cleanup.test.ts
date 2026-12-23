@@ -268,8 +268,13 @@ describe('cleanupOnClose', () => {
     return { calls, powershell };
   }
 
-  async function runFor(ms: number, start: () => Stop | Promise<Stop>) {
+  /** Runs it until its first pass has finished a run, however slow the machine, then `ms` more. */
+  async function runOnce(store: Store, ms: number, start: () => Stop | Promise<Stop>) {
     const stop = await start();
+    await vi.waitFor(() => {
+      const runs = Object.values(store.snapshot().runs);
+      expect(runs.map((r) => r.status)).toEqual(['done']);
+    }, 10_000);
     await new Promise((r) => setTimeout(r, ms));
     await stop();
   }
@@ -301,7 +306,7 @@ describe('cleanupOnClose', () => {
       now: () => new Date('2026-11-05T21:00:00'),
       log: () => {},
     });
-    await runFor(60, () =>
+    await runOnce(store, 60, () =>
       collector.start({ ...contextFor(store, 'cleanup'), snapshot: () => state }),
     );
 
@@ -413,7 +418,7 @@ describe('cleanupOnClose', () => {
       intervalMs: 1_000,
       log: () => {},
     });
-    await runFor(30, () =>
+    await runOnce(store, 0, () =>
       collector.start({ ...contextFor(store, 'cleanup'), snapshot: () => state }),
     );
     const args = calls[0]!.args;
@@ -436,7 +441,7 @@ describe('cleanupOnClose', () => {
       intervalMs: 1_000,
       log: () => {},
     });
-    await runFor(30, () =>
+    await runOnce(store, 0, () =>
       collector.start({ ...contextFor(store, 'cleanup'), snapshot: () => state }),
     );
     expect(calls[0]!.args).toContain('-SkipClaudeData');
