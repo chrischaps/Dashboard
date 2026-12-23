@@ -9,7 +9,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   cleanupLine,
   emptySnapshot,
@@ -377,10 +377,13 @@ describe('cleanupOnClose', () => {
       log: () => {},
     });
     const stop = await collector.start({ ...contextFor(store, 'cleanup'), snapshot: () => state });
-    await new Promise((r) => setTimeout(r, 40));
+    // Its run says the first look is over. Moving the clock during it would date that look later,
+    // and the next would never come due.
+    await vi.waitFor(() => expect(Object.keys(store.snapshot().runs)).toHaveLength(1), 10_000);
     expect(calls.map((c) => c.script)).toEqual(['inventory.ps1']);
     // 31 minutes on, still kept for the same reason: looked at again, and nothing new said.
     clock += 31 * 60_000;
+    await vi.waitFor(() => expect(calls).toHaveLength(2), 10_000);
     await new Promise((r) => setTimeout(r, 40));
     await stop();
     expect(calls.map((c) => c.script)).toEqual(['inventory.ps1', 'inventory.ps1']);
