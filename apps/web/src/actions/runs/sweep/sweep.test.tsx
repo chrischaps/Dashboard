@@ -221,6 +221,19 @@ describe('the Sweep panel (#28)', () => {
     ]);
   });
 
+  // #324: `git worktree remove` deletes these, and `git status` alone never mentions them.
+  it('names the git-ignored files a clean worktree holds', () => {
+    const held = wt('TheCapitol-217', 'review', GB, {
+      ignoredCount: 2,
+      ignoredSample: ['.env', 'renders/'],
+    });
+    expect(chipsFor(held)).toContainEqual({ text: '2 git-ignored items', tone: 'warn' });
+    const result = { ...plan, items: [held] };
+    const run = { id: 'r', status: 'done', result } as unknown as Run;
+    const html = renderToStaticMarkup(<SweepPanel run={run} skill={null} result={result} />);
+    expect(html).toContain('2 git-ignored items');
+  });
+
   it('says the facts behind a verdict as chips, amber where they hold work', () => {
     const text = (i: SweepItem) => chipsFor(i).map((c) => `${c.tone}:${c.text}`);
     expect(text(plan.items[0]!)).toEqual(['ok:#469 closed', 'ok:clean', 'ok:0 unmerged']);

@@ -526,22 +526,82 @@ function Get-WorktreeIssueNumber($Wt) {
     return $null
 }
 
+# What a worktree holds that git ignores (#324). `git status` never lists these on its own, and
+# `git worktree remove` deletes them without --force, so an .env or a folder of renders used to
+# read as clean. Build output is let go: a build makes it again. These names are what 87 real
+# worktrees held on 2026-12-23. Any name not here holds the worktree at review, so a new kind of
+# cache costs disk until it's added, never a file.
+$BuildOutputFolders = @('target', 'node_modules', 'dist', '__pycache__', '.astro')
+
+function Test-BuildOutput([string]$Dir, [string]$Rel) {
+    $path = $Rel.TrimEnd('/')
+    $full = Join-Path $Dir $path
+    # A folder, never a file of that name. git prints a linked folder without the slash.
+    if (-not $Rel.EndsWith('/') -and -not (Test-Path -LiteralPath $full -PathType Container)) { return $false }
+    $leaf = ($path -split '/')[-1]
+    if ($BuildOutputFolders -ccontains $leaf) { return $true }
+    # Flint's bakes, keyed by what made them.
+    if ($path -cmatch '(^|/)\.flint/procgen-cache$') { return $true }
+    # mdBook's output, which sits beside its book.toml. `book` alone could be anything.
+    return ($leaf -ceq 'book' -and (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $full) 'book.toml') -PathType Leaf))
+}
+
+# Claude Code copies the main checkout's .claude/settings.local.json into each worktree it makes.
+# While the two are the same, byte for byte, removing the copy loses nothing. A copy that has
+# changed, or whose original is gone or unreadable, is held like any other file.
+function Test-SettingsCopy([string]$Dir, [string]$Rel, [string]$MainPath) {
+    if ($Rel -cne '.claude/settings.local.json' -or -not $MainPath) { return $false }
+    try {
+        $mine = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $Dir $Rel)))
+        return $mine -ceq [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $MainPath $Rel)))
+    } catch { return $false }
+}
+
+# An ignored folder with no file anywhere in it. One that can't be read isn't called empty.
+function Test-NoFilesIn([string]$Dir, [string]$Rel) {
+    if (-not $Rel.EndsWith('/')) { return $false }
+    try {
+        foreach ($f in [IO.Directory]::EnumerateFiles((Join-Path $Dir $Rel), '*', [IO.SearchOption]::AllDirectories)) { return $false }
+        return $true
+    } catch { return $false }
+}
+
+# The ignored paths that would be lost with the worktree, from `git status --ignored` lines.
+# git quotes a path that holds a space or a character outside ASCII, which it writes in octal.
+function Get-IgnoredWork([string]$Dir, [string[]]$Lines, [string]$MainPath) {
+    foreach ($l in $Lines) {
+        $rel = $l.Substring(3)
+        if ($rel.Length -ge 2 -and $rel[0] -eq '"') { $rel = $rel.Substring(1, $rel.Length - 2) }
+        if ((Test-BuildOutput $Dir $rel) -or (Test-SettingsCopy $Dir $rel $MainPath) -or (Test-NoFilesIn $Dir $rel)) { continue }
+        $rel
+    }
+}
+
 # Git facts about one worktree. Unmerged counts commits whose patch is not already in
 # origin's default branch (`git cherry`), plus any merge commits, which cherry skips.
-# -ForVerdict reads only what Get-WorktreeVerdict decides on (exists, head, dirty and unmerged
-# counts) and leaves out onDefault, lastCommitAt and lastIndexWriteAt, which only the plan's
+# $MainPath is the repo's main checkout, for Test-SettingsCopy.
+# -ForVerdict reads only what Get-WorktreeVerdict decides on (exists, head, dirty, ignored and
+# unmerged counts) and leaves out onDefault, lastCommitAt and lastIndexWriteAt, which only the plan's
 # evidence shows: three fewer git processes for each worktree the executor re-checks (#302).
-function Get-WorktreeGit($Wt, [string]$DefaultRef, [switch]$ForVerdict) {
+function Get-WorktreeGit($Wt, [string]$DefaultRef, [string]$MainPath, [switch]$ForVerdict) {
     $g = [ordered]@{
         exists = (Test-Path -LiteralPath $Wt.path -PathType Container)
         head = $Wt.head
         dirtyCount = $null; dirtySample = @()
+        ignoredCount = $null; ignoredSample = @()
         aheadCount = $null; unmergedCount = $null; onDefault = $null
         lastCommitAt = $null; lastIndexWriteAt = $null
     }
     if (-not $g.exists) { return $g }
-    $st = Invoke-Git $Wt.path @('status', '--porcelain', '--untracked-files=normal')
-    if ($st.Code -eq 0) { $g.dirtyCount = $st.Out.Count; $g.dirtySample = @($st.Out | Select-Object -First 6) }
+    # `matching` names what an ignore rule matches. The default folds a folder that holds nothing
+    # else into its own name, so packages/old/node_modules/ would read as packages/old/.
+    $st = Invoke-Git $Wt.path @('status', '--porcelain', '--untracked-files=normal', '--ignored=matching')
+    if ($st.Code -eq 0) {
+        $dirty = @($st.Out | Where-Object { $_ -notlike '!! *' })
+        $g.dirtyCount = $dirty.Count; $g.dirtySample = @($dirty | Select-Object -First 6)
+        $ignored = @(Get-IgnoredWork $Wt.path @($st.Out | Where-Object { $_ -like '!! *' }) $MainPath)
+        $g.ignoredCount = $ignored.Count; $g.ignoredSample = @($ignored | Select-Object -First 6)
+    }
     if ($DefaultRef) {
         $ahead = Invoke-Git $Wt.path @('rev-list', '--count', "$DefaultRef..HEAD")
         if ($ahead.Code -eq 0) {
@@ -642,6 +702,13 @@ function Get-WorktreeVerdict($E) {
     if ($E.git.unmergedCount -gt 0 -and -not $merged) {
         $why = $(if ($null -ne $E.mergedPrKnown -and -not $E.mergedPrKnown) { " Couldn't ask GitHub whether a pull request merged them." } else { ' No merged pull request has this HEAD as its head.' })
         return @('review', "$($E.git.unmergedCount) commit(s) not in $($E.defaultRef).$why")
+    }
+    # Last, as it's the one hold a clean, merged worktree can still have (#324).
+    if ($null -eq $E.git.ignoredCount) { return @('review', "Couldn't read which of its files git ignores.") }
+    if ($E.git.ignoredCount -gt 0) {
+        $names = @($E.git.ignoredSample | Select-Object -First 3)
+        $more = $(if ($E.git.ignoredCount -gt $names.Count) { " and $($E.git.ignoredCount - $names.Count) more" } else { '' })
+        return @('review', "It holds git-ignored files that would be deleted with it: $($names -join ', ')$more.")
     }
     if ($merged) {
         return @('safe', "#$($E.issueNumber) is closed and clean; its $($E.git.unmergedCount) commit(s) were merged as pull request #$($E.mergedPr.number), whose head is this HEAD. No live claim, no session.$claimNote$staleNote")

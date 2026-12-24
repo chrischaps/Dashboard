@@ -78,7 +78,7 @@ function Read-ProcessTable { Add-Read 'processTables'; return Get-ProcessTable }
 function Read-Sessions($Table) { Add-Read 'sessionLists'; return Get-ClaudeSessions $Table }
 function Read-Claims([string]$RepoPath) { Add-Read 'claims'; return Get-Claims $RepoPath }
 function Read-WorktreeList([string]$RepoPath) { Add-Read 'worktreeLists'; return @(Get-Worktrees $RepoPath) }
-function Read-WorktreeGit($Wt, [string]$DefaultRef) { Add-Read 'worktreeGit'; return Get-WorktreeGit $Wt $DefaultRef -ForVerdict }
+function Read-WorktreeGit($Wt, $Info) { Add-Read 'worktreeGit'; return Get-WorktreeGit $Wt $Info.defaultRef $Info.path -ForVerdict }
 
 Phase 'plan'
 $planObj = [IO.File]::ReadAllText($Plan, [Text.Encoding]::UTF8) | ConvertFrom-Json
@@ -235,7 +235,7 @@ function Get-LiveMergedPr([string]$K, $Info, $Git, $Issue) {
 # so the sessions in this worktree are as new as its lock and processes (#302).
 function Get-LiveWorktreeFacts([string]$K, $Wt, [switch]$Fresh) {
     $info = $repoCache[$K]
-    $git = Read-WorktreeGit $Wt $info.defaultRef
+    $git = Read-WorktreeGit $Wt $info
     $n = Get-WorktreeIssueNumber $Wt
     $claims = $claimCache[$K]
     $issue = Get-LiveIssue $K $info $n
