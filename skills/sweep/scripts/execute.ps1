@@ -299,6 +299,9 @@ function Test-CacheStillSafe($Item, [switch]$ByYes) {
         return 'Not a target-* folder directly under the root; refusing.'
     }
     if (-not (Test-Path -LiteralPath $p -PathType Container)) { return 'Already gone.' }
+    # The name and place prove nothing (#326), and a plan can be forged.
+    $not = Get-NotCargoCacheReason $p
+    if ($not) { return "$not; refusing." }
     $owners = @(Resolve-CacheOwners (Get-CacheSources $p) (Get-LiveCachePlaces))
     foreach ($o in $owners) {
         if ($o.kind -ne 'worktree') { continue }
@@ -430,6 +433,8 @@ if ($DryRun) {
         # A session stops by the live short id (phase 4), whatever a plan from before #170 holds:
         # the dry run names what would run, not the full uuid that failed (#205).
         if ($i.kind -eq 'session') { $live = Find-Live $i.evidence.sessionId; if ($live -and $live.stopId) { $cmd = @('claude', 'stop', $live.stopId) } }
+        # A folder is deleted without a command (#326), whatever a plan from before that holds.
+        if ($i.action.type -eq 'delete-dir') { Add-Result $i 'would-run' "delete $($i.path)"; continue }
         $unlock = $(if ($i.kind -eq 'worktree' -and $i.evidence.locked) { "git -C '$($i.evidence.repoPath)' worktree unlock '$($i.path)', then " } else { '' })
         Add-Result $i 'would-run' ($unlock + (($cmd | ForEach-Object { if ($_ -match '\s') { "'$_'" } else { $_ } }) -join ' '))
     }
@@ -448,24 +453,44 @@ else {
     }
     Say ("  deleting {0} build cache folder(s), {1} at a time" -f $toDelete.Count, $Throttle)
     Start-SweepPhase 'caches' $toDelete.Count
-    $empty = Join-Path ([IO.Path]::GetTempPath()) ('sweep-empty-' + [guid]::NewGuid().ToString('N'))
-    [void](New-Item -ItemType Directory -Path $empty)
     $pool = [runspacefactory]::CreateRunspacePool(1, $Throttle); $pool.Open()
+    # Deletes $long, the \\?\ form of a path, and nothing beside it (#326). No cmd, which splits
+    # a path at its & and expands its %NAME%, and so deleted a sibling. No robocopy /MIR either:
+    # it went through a junction in the folder it cleared, whatever /XJ says, and emptied what the
+    # junction pointed at. Directory.Delete takes long paths, and unlinks a junction (#206) though
+    # it then throws, so a pass can leave the folders above one: the next takes those. Between
+    # passes the read-only files left, which it won't delete, are made writable.
     $remover = {
-        param($dir, $empty)
+        param($dir, $long)
         $sw = [Diagnostics.Stopwatch]::StartNew()
-        & cmd.exe /c rd /s /q "$dir" 2>$null | Out-Null
-        if (Test-Path -LiteralPath $dir) {
-            # rd gives up on paths past MAX_PATH; robocopy /MIR against an empty folder doesn't.
-            # /XJ: never into a junction (#206); rd unlinks the ones left without following them.
-            & robocopy.exe $empty $dir /MIR /XJ /NFL /NDL /NJH /NJS /NP /R:0 /W:0 2>$null | Out-Null
-            & cmd.exe /c rd /s /q "$dir" 2>$null | Out-Null
+        $link = [IO.FileAttributes]::ReparsePoint
+        for ($pass = 1; $pass -le 3 -and [IO.Directory]::Exists($long); $pass++) {
+            try {
+                $top = New-Object IO.DirectoryInfo $long
+                if ($top.Attributes -band $link) { [IO.Directory]::Delete($long, $false); break }
+                if ($pass -gt 1) {
+                    $stack = New-Object System.Collections.Stack
+                    $stack.Push($top)
+                    while ($stack.Count) {
+                        foreach ($e in $stack.Pop().GetFileSystemInfos()) {
+                            if ($e.Attributes -band $link) { continue }
+                            if ($e.Attributes -band [IO.FileAttributes]::ReadOnly) { try { [IO.File]::SetAttributes($e.FullName, 'Normal') } catch { } }
+                            if ($e -is [IO.DirectoryInfo]) { $stack.Push($e) }
+                        }
+                    }
+                }
+                # The folders first, then the files beside them: cargo's marker is one of those, and
+                # a cache that couldn't all go has to keep it, or no later sweep would know it.
+                foreach ($c in $top.GetDirectories()) { try { [IO.Directory]::Delete($c.FullName, $true) } catch { } }
+                if (-not $top.GetDirectories().Count) { [IO.Directory]::Delete($long, $true) }
+            }
+            catch { }
         }
-        [pscustomobject]@{ Path = $dir; Gone = -not (Test-Path -LiteralPath $dir); Ms = $sw.ElapsedMilliseconds }
+        [pscustomobject]@{ Path = $dir; Gone = -not [IO.Directory]::Exists($long); Ms = $sw.ElapsedMilliseconds }
     }
     $jobs = foreach ($d in $toDelete) {
         $ps = [powershell]::Create(); $ps.RunspacePool = $pool
-        [void]$ps.AddScript($remover).AddArgument($d).AddArgument($empty)
+        [void]$ps.AddScript($remover).AddArgument($d).AddArgument((ConvertTo-LiteralPath $d))
         [pscustomobject]@{ PS = $ps; H = $ps.BeginInvoke(); Path = $d }
     }
     # A cargo cache is settled as its folder goes; a worktree's target/ is part of the worktree,
@@ -486,7 +511,7 @@ else {
     }
 
     # The target/ of each worktree that stays (#254), in parallel too. Sessions and processes
-    # are read again only once a slot is free, so that look is the last thing before rd runs,
+    # are read again only once a slot is free, so that look is the last thing before the delete,
     # not something a long queue has made stale. A deleted target/ under a live build is the one
     # thing this can do wrong.
     Phase 'worktree targets'
@@ -502,7 +527,7 @@ else {
         $why = Test-WorktreeTargetStillSafe $i -Quick -ByYes:(Test-SweepByYes $i)
         if ($why) { Add-Result $i 'skipped' $why $sw.ElapsedMilliseconds $sw.ElapsedMilliseconds; Say "  skip  $($i.label): $why" 'Yellow'; continue }
         $ps = [powershell]::Create(); $ps.RunspacePool = $pool
-        [void]$ps.AddScript($remover).AddArgument($i.path).AddArgument($empty)
+        [void]$ps.AddScript($remover).AddArgument($i.path).AddArgument((ConvertTo-LiteralPath $i.path))
         [void]$targetJobs.Add([pscustomobject]@{ PS = $ps; H = $ps.BeginInvoke(); Item = $i; CheckMs = $sw.ElapsedMilliseconds })
     }
     foreach ($j in $targetJobs) {
@@ -515,7 +540,6 @@ else {
         else { Add-Result $j.Item 'failed' 'Some files could not be deleted (in use?). The next build rebuilds what went.' ($j.CheckMs + $r.Ms) $j.CheckMs }
     }
     $pool.Close()
-    Remove-Item -LiteralPath $empty -Force
 
     # ------------------------------------------------------------ phase 3: worktrees, one at a time
 

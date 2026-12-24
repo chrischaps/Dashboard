@@ -452,6 +452,16 @@ Measured on 2026-11-05, with 128 GB free on C:, the inventory found 69 such fold
 - **Execution reuses phase 2's remover**, in its parallel pool. Each item is re-checked once a slot is free, so sessions, processes, claims and the lock are read as its delete starts, not when it was queued. Its path has to be the `target/` directly inside a linked worktree that git lists for its repo, so a plan forged to name a main checkout, or any other folder, deletes nothing. Its HEAD must not have moved since the plan.
 - **The panel and the note show these apart.** They have their own strip group and kind filter (`Worktree target/ dirs`), and a line in the report. The note lists them under *Build output cleared, worktrees kept*, not under *Removed*.
 
+### Only cargo's folders, and only the one named (#326)
+
+A `target-*` name proves nothing: a git repo called `target-practice` was listed as a cache and deleted with its unpushed commit. So a folder is a cache only with cargo's own marker (`.rustc_info.json`, or a `CACHEDIR.TAG` that says cargo made it; all 33 cargo targets on Legion had both on 2026-12-23), and never with a `.git` in it. `Get-NotCargoCacheReason` in `lib.ps1` decides, for the inventory and again for the executor.
+
+- **No shell deletes anything.** `cmd /c rd` split a path at its `&` and expanded a `%NAME%` in it, and deleted the sibling that was left. The remover is now .NET's `Directory.Delete` on the literal `\\?\` path. A `delete-dir` action therefore has an empty `command`, so the panel shows no line that would do the same when pasted.
+- **`robocopy /MIR /XJ` followed junctions.** It was the fallback when `rd` couldn't finish, as with one file in use, and it emptied whatever a junction in the folder pointed at: `/XJ` covers the source, not the folder being cleared. The fallback is gone; later passes make read-only files writable and try again.
+- **Cargo's marker goes last.** A cache with a file in use loses what it can and keeps its marker, or the next sweep wouldn't know it.
+
+`cache-folders.test.ps1` proves each of these, and vitest runs it on Windows.
+
 ### Build output on a yes (#321)
 
 A `review` verdict on build output is a rebuild's cost, not a risk of loss. Everything that could lose something or break a build is `keep`: a link, tracked or un-ignored files, a process or session, a live lock or claim. What's left at review is an open issue, a day's writes, or a claim or issue state that couldn't be read. So a `worktree-target` or `cargo-cache` at review can be ticked in the panel. It starts unticked, its box says why it's held, and the confirm step counts it ("2 of them held at review: the next build there starts cold"). signald accepts it by id (`sweepRunsByYes`), and `execute.ps1` runs it when it's named in `-Ids` or `-IdsFile`, never under `-AllSafe`. The live re-check then refuses only `keep`, since `review` is what the user said yes to. A plan forged to mark one `safe` gets no such pass: only a plan that says `review` does, so the forged-plan cases still skip. A review worktree or session holds work and still can't be ticked.
