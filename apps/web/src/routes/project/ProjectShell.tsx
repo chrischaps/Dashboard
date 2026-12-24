@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, MouseEvent } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
+import { issueKey, pullKey } from '@signal/shared';
 import { useSignal } from '../../store/signal';
 import { Pane } from '../../ui/Pane';
 import { age, ciLabel } from '../field/model';
@@ -209,10 +210,19 @@ export function ProjectShell({
         )}
       </section>
 
+      {/* Keyed, so going straight from one PR or issue to another starts a fresh pane: a note
+          typed for one, its open step or its outcome never shows on the next (#329). */}
       {head && issue !== null && pr === null && (
-        <IssueFocusSlot projectId={projectId} issue={issue} onClose={closeIssue} />
+        <IssueFocusSlot
+          key={issueKey(projectId, issue)}
+          projectId={projectId}
+          issue={issue}
+          onClose={closeIssue}
+        />
       )}
-      {head && pr !== null && <PrFocusSlot projectId={projectId} pr={pr} onClose={closePr} />}
+      {head && pr !== null && (
+        <PrFocusSlot key={pullKey(projectId, pr)} projectId={projectId} pr={pr} onClose={closePr} />
+      )}
     </div>
   );
 }
