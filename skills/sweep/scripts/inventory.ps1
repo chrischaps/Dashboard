@@ -16,7 +16,7 @@ param(
     [string]$Out,
     [switch]$Json,
     [int]$Throttle = 8,
-    # Worktrees, one path per line, whose target/ is its own item even when the worktree is
+    # Worktrees, one path per line, whose every target/ is its own item even when the worktree is
     # safe to remove (#277). Signal's cleanup on close passes the ones a project limits to
     # their build output, so it can take the target/ and leave the worktree.
     [string]$TargetsForFile,
@@ -79,7 +79,9 @@ foreach ($rp in (Get-MainRepos $Root)) {
     if ($onlyBranches) { continue }
     foreach ($wt in (Get-Worktrees $rp)) {
         if ($wt.bare) { continue }
-        [void]$worktrees.Add([pscustomobject]@{ repo = $info; wt = $wt })
+        # Every target/ in it, engine/target and its like included (#349).
+        $built = @(if (Test-Path -LiteralPath $wt.path -PathType Container) { Get-RepoTargets $wt.path })
+        [void]$worktrees.Add([pscustomobject]@{ repo = $info; wt = $wt; targets = $built })
     }
 }
 
@@ -91,7 +93,7 @@ $repoTargets = @($repos.Values | Where-Object { -not $onlyBranches } | ForEach-O
 })
 
 $liveWorktrees = @($worktrees | Where-Object { Test-Path -LiteralPath $_.wt.path -PathType Container })
-$worktreeTargets = @($liveWorktrees | ForEach-Object { Join-Path $_.wt.path 'target' } | Where-Object { Test-Path -LiteralPath $_ -PathType Container })
+$worktreeTargets = @($liveWorktrees | ForEach-Object { $_.targets } | ForEach-Object { $_.path })
 $sizeTargets = @($liveWorktrees | ForEach-Object { $_.wt.path }) + $worktreeTargets + $caches + @($repoTargets | ForEach-Object { $_.path })
 Phase 'starting folder sizes' ("sizing {0} folders with robocopy (x{1})" -f $sizeTargets.Count, $Throttle)
 $sizing = Start-DirSizes $sizeTargets $Throttle
@@ -276,12 +278,17 @@ foreach ($w in $worktrees) {
     } else {
         [ordered]@{ type = 'worktree-remove'; manual = $false; command = @('git', '-C', $w.repo.path, 'worktree', 'remove', $w.wt.path); note = "$($lockNote)git refuses if anything is uncommitted; the branch is kept, as an item of its own once nothing has it checked out." }
     })
-    # A worktree that stays has its target/ decided on its own (#254). A safe one needs no such
-    # item: its target/ goes with it. Bytes are counted once, on whichever item owns them, so
-    # the worktree's size leaves out a target/ that has an item, and every total still adds up.
+    # A worktree that stays has each target/ in it decided on its own (#254, #349). A safe one needs
+    # no such item: its target/ goes with it. Bytes are counted once, on whichever item owns them,
+    # so the worktree's size leaves out every target/ that has an item, and every total still adds up.
     $targetsOnly = $targetsFor.ContainsKey((ConvertTo-NormPath $w.wt.path))
-    $target = $(if (($vr[0] -ne 'safe' -or $targetsOnly) -and -not $gone) { Get-WorktreeTargetFacts $w.wt.path } else { $null })
-    $targetBytes = $(if ($target -and -not $target.isLink) { SizeOf $target.path } else { $null })
+    $targets = @(if (($vr[0] -ne 'safe' -or $targetsOnly) -and -not $gone) { foreach ($t in $w.targets) { Get-WorktreeTargetFacts $w.wt.path $t } }) | Where-Object { $_ }
+    $targetBytes = $null
+    foreach ($t in $targets) {
+        $b = $(if ($t.isLink) { $null } else { SizeOf $t.path })
+        $t | Add-Member -NotePropertyName bytes -NotePropertyValue $b
+        if ($null -ne $b) { $targetBytes = [int64]$targetBytes + [int64]$b }
+    }
     $ownBytes = SizeOf $w.wt.path
     if ($null -ne $ownBytes -and $null -ne $targetBytes) { $ownBytes = [math]::Max([int64]0, [int64]$ownBytes - [int64]$targetBytes) }
     [void]$items.Add([ordered]@{
@@ -302,13 +309,13 @@ foreach ($w in $worktrees) {
         }
         action = $action
     })
-    if ($target) {
-        $e | Add-Member -NotePropertyName worktreeSafe -NotePropertyValue ($vr[0] -eq 'safe')
+    $e | Add-Member -NotePropertyName worktreeSafe -NotePropertyValue ($vr[0] -eq 'safe')
+    foreach ($target in $targets) {
         $tv = Get-WorktreeTargetVerdict $e $target
         [void]$items.Add([ordered]@{
             id = "worktree-target:$(ConvertTo-NormPath $target.path)"; kind = 'worktree-target'; verdict = $tv[0]; reason = $tv[1]
-            label = "$(Split-Path -Leaf $w.wt.path)/target"; path = $target.path; repo = "$($w.repo.owner)/$($w.repo.name)"
-            issue = $issue; sizeBytes = $targetBytes; ramBytes = $null
+            label = "$(Split-Path -Leaf $w.wt.path)/$(if ($target.dir) { "$($target.dir)/" })target"; path = $target.path; repo = "$($w.repo.owner)/$($w.repo.name)"
+            issue = $issue; sizeBytes = $target.bytes; ramBytes = $null
             evidence = [ordered]@{
                 repoPath = $w.repo.path; worktreePath = $w.wt.path; worktreeVerdict = $vr[0]; worktreeReason = $vr[1]
                 branch = $w.wt.branch; head = $w.wt.head; issueNumber = $w.issueNumber
@@ -332,7 +339,7 @@ Phase 'cargo caches and repo targets'
 # read, and every main checkout.
 $cachePlaces = @($worktrees | ForEach-Object {
         [pscustomobject]@{ path = $_.wt.path; kind = 'worktree'; label = (Split-Path -Leaf $_.wt.path); facts = $factsByPath[(ConvertTo-NormPath $_.wt.path)] }
-    }) + @($repos.Values | ForEach-Object { [pscustomobject]@{ path = $_.path; kind = 'repo'; label = (Split-Path -Leaf $_.path); facts = $null } })
+    }) + @($repos.Values | ForEach-Object { [pscustomobject]@{ path = $_.path; kind = 'repo'; label = (Get-RepoLabel $_.path $Root); facts = $null } })
 foreach ($c in $caches) {
     $last = Get-LastWrite $c
     $owners = @(Resolve-CacheOwners (Get-CacheSources $c) $cachePlaces)
@@ -355,7 +362,7 @@ foreach ($c in $caches) {
 foreach ($rt in $repoTargets) {
     $t = $rt.path
     $info = $rt.repo
-    $repoName = Split-Path -Leaf $info.path
+    $repoName = Get-RepoLabel $info.path $Root
     if ($rt.dir) {
         $reason = "Information only: the main checkout's build output for $($rt.dir)/. To clean it, run ``cargo clean`` in $($rt.dir)/ yourself, not in the repo root."
         $label = "$repoName/$($rt.dir)/target"
