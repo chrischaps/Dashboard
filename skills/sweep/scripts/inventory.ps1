@@ -302,6 +302,7 @@ foreach ($w in $worktrees) {
             exists = $w.git.exists; issueNumber = $w.issueNumber; defaultRef = $w.repo.defaultRef
             dirtyCount = $w.git.dirtyCount; dirtySample = $w.git.dirtySample
             ignoredCount = $w.git.ignoredCount; ignoredSample = $w.git.ignoredSample
+            foreignCount = $w.git.foreignCount; foreignBytes = $w.git.foreignBytes; foreignSample = $w.git.foreignSample
             aheadCount = $w.git.aheadCount; unmergedCount = $w.git.unmergedCount; onDefault = $w.git.onDefault
             claimsKnown = $e.claimsKnown; claim = $e.claim; claimLive = (Test-ClaimLive $e); usedBy = $e.usedBy
             mergedPr = $mergedPr
@@ -322,6 +323,7 @@ foreach ($w in $worktrees) {
                 repoPath = $w.repo.path; worktreePath = $w.wt.path; worktreeVerdict = $vr[0]; worktreeReason = $vr[1]
                 branch = $w.wt.branch; head = $w.wt.head; issueNumber = $w.issueNumber
                 isLink = $target.isLink; ignored = $target.ignored; trackedCount = $target.trackedCount
+                foreignCount = $target.foreign.Count; foreignBytes = $target.foreign.Bytes; foreignSample = $target.foreign.Sample
                 lastWriteAt = $target.lastWriteAt
                 hoursSinceWrite = $(if ($null -ne $target.hoursSinceWrite) { [math]::Round($target.hoursSinceWrite, 1) } else { $null })
                 locked = $w.wt.locked; lockReason = $lock.reason; lockPid = $lock.pid; lockPidAlive = $lock.pidAlive
@@ -345,7 +347,7 @@ $cachePlaces = @($worktrees | ForEach-Object {
 foreach ($c in $caches) {
     $last = Get-LastWrite $c
     $owners = @(Resolve-CacheOwners (Get-CacheSources $c) $cachePlaces)
-    $e = [pscustomobject]@{ usedBy = @(Get-ProcessesUsing $table $c); hoursSinceWrite = ($now - $last).TotalHours; owners = $owners }
+    $e = [pscustomobject]@{ usedBy = @(Get-ProcessesUsing $table $c); hoursSinceWrite = ($now - $last).TotalHours; owners = $owners; foreign = (Get-ForeignFiles $c) }
     $vr = Get-CacheVerdict $e
     [void]$items.Add([ordered]@{
         id = "cache:$(ConvertTo-NormPath $c)"; kind = 'cargo-cache'; verdict = $vr[0]; reason = $vr[1]
@@ -353,6 +355,7 @@ foreach ($c in $caches) {
         sizeBytes = (SizeOf $c); ramBytes = $null
         evidence = [ordered]@{
             lastWriteAt = $last.ToString('o'); hoursSinceWrite = [math]::Round($e.hoursSinceWrite, 1); usedBy = $e.usedBy; files = (FilesOf $c)
+            foreignCount = $e.foreign.Count; foreignBytes = $e.foreign.Bytes; foreignSample = $e.foreign.Sample
             builtFor = @($owners | ForEach-Object {
                     [ordered]@{ kind = $_.kind; path = $_.path; issueNumber = $(if ($_.facts) { $_.facts.issueNumber } else { $null }); sample = $_.sample; holds = (Get-CacheOwnerHold $_) }
                 })
@@ -372,12 +375,16 @@ foreach ($rt in $repoTargets) {
         $reason = 'Information only: the main checkout''s build output. Run `cargo clean` in the repo yourself if you want it back.'
         $label = "$repoName/target"
     }
+    # `cargo clean` empties the whole folder, so it is no advice for one that holds more (#348).
+    $foreign = Get-ForeignFiles $t
+    $hold = Get-ForeignHold $foreign 'It'
+    if ($hold) { $reason = "Information only: the main checkout's build output, and more. $hold ``cargo clean`` would delete them too, so move them out first." }
     [void]$items.Add([ordered]@{
         id = "repo-target:$(ConvertTo-NormPath $t)"; kind = 'repo-target'; verdict = 'keep'
         reason = $reason
         label = $label; path = $t; repo = "$($info.owner)/$($info.name)"; issue = $null
         sizeBytes = (SizeOf $t); ramBytes = $null
-        evidence = [ordered]@{ lastWriteAt = (Get-LastWrite $t).ToString('o'); files = (FilesOf $t) }
+        evidence = [ordered]@{ lastWriteAt = (Get-LastWrite $t).ToString('o'); files = (FilesOf $t); foreignCount = $foreign.Count; foreignBytes = $foreign.Bytes; foreignSample = $foreign.Sample }
         action = [ordered]@{ type = 'cargo-clean'; manual = $true; command = @('cargo', 'clean', '--manifest-path', (Join-Path (Split-Path -Parent $t) 'Cargo.toml')); note = 'Never run by Sweep.' }
     })
 }

@@ -517,7 +517,8 @@ function Read-MergedPullRequests([string]$Owner, [string]$Name, [string[]]$Shas,
 # replace only what Sweep reads: every rule and every re-check still runs. SWEEP_TEST_CLAUDE
 # names a script that execute.ps1 runs in place of `claude` for `claude stop`, and
 # SWEEP_TEST_BEFORE_WORKTREE one it runs with each worktree's path before that worktree's last
-# re-check in phase 3, to change it mid-sweep (#302). SWEEP_TEST_GH
+# re-check in phase 3, to change it mid-sweep (#302); SWEEP_TEST_BEFORE_FOLDER does the same for
+# each build folder phase 2 deletes (#348). SWEEP_TEST_GH
 # (issue-states.test.ps1) stands in for `gh` one level lower, so a failed read goes through
 # the real parsing, retries and warnings.
 function Get-TestIssueStates([int[]]$Numbers) {
@@ -574,7 +575,8 @@ function Get-WorktreeIssueNumber($Wt) {
 # `git worktree remove` deletes them without --force, so an .env or a folder of renders used to
 # read as clean. Build output is let go: a build makes it again. These names are what 87 real
 # worktrees held on 2026-12-23. Any name not here holds the worktree at review, so a new kind of
-# cache costs disk until it's added, never a file.
+# cache costs disk until it's added, never a file. A target/ is let go here for its name only:
+# what is in it is Get-IgnoredTargetFiles' to say (#348).
 $BuildOutputFolders = @('target', 'node_modules', 'dist', '__pycache__', '.astro')
 
 function Test-BuildOutput([string]$Dir, [string]$Rel) {
@@ -610,22 +612,46 @@ function Test-NoFilesIn([string]$Dir, [string]$Rel) {
     } catch { return $false }
 }
 
+# The path in a `git status --ignored` line. git quotes one that holds a space or a character
+# outside ASCII, which it writes in octal.
+function Get-IgnoredPath([string]$Line) {
+    $rel = $Line.Substring(3)
+    if ($rel.Length -ge 2 -and $rel[0] -eq '"') { $rel = $rel.Substring(1, $rel.Length - 2) }
+    return $rel
+}
+
 # The ignored paths that would be lost with the worktree, from `git status --ignored` lines.
-# git quotes a path that holds a space or a character outside ASCII, which it writes in octal.
 function Get-IgnoredWork([string]$Dir, [string[]]$Lines, [string]$MainPath) {
     foreach ($l in $Lines) {
-        $rel = $l.Substring(3)
-        if ($rel.Length -ge 2 -and $rel[0] -eq '"') { $rel = $rel.Substring(1, $rel.Length - 2) }
+        $rel = Get-IgnoredPath $l
         if ((Test-BuildOutput $Dir $rel) -or (Test-SettingsCopy $Dir $rel $MainPath) -or (Test-NoFilesIn $Dir $rel)) { continue }
         $rel
     }
 }
 
+# What the worktree's ignored target folders hold that cargo didn't make (#348): the one at its
+# root, and any deeper, as engine/target. Paths are relative to the worktree, each folder's largest first.
+# Count is $null when one of them couldn't be read.
+function Get-IgnoredTargetFiles([string]$Dir, [string[]]$Lines) {
+    $all = [pscustomobject]@{ Count = 0; Bytes = [int64]0; Sample = @() }
+    foreach ($l in $Lines) {
+        $rel = (Get-IgnoredPath $l)
+        if (($rel.TrimEnd('/') -split '/')[-1] -cne 'target' -or -not (Test-BuildOutput $Dir $rel)) { continue }
+        $rel = $rel.TrimEnd('/')
+        $f = Get-ForeignFiles (Join-Path $Dir $rel)
+        $all.Sample = @($all.Sample) + @($f.Sample | ForEach-Object { "$rel/$_" })
+        if ($f.Failure) { $all.Count = $null; $all.Bytes = $null }
+        elseif ($null -ne $all.Count) { $all.Count += $f.Count; $all.Bytes += $f.Bytes }
+    }
+    $all.Sample = @($all.Sample | Select-Object -First 6)
+    return $all
+}
+
 # Git facts about one worktree. Unmerged counts commits whose patch is not already in
 # origin's default branch (`git cherry`), plus any merge commits, which cherry skips.
 # $MainPath is the repo's main checkout, for Test-SettingsCopy.
-# -ForVerdict reads only what Get-WorktreeVerdict decides on (exists, head, dirty, ignored and
-# unmerged counts) and leaves out onDefault, lastCommitAt and lastIndexWriteAt, which only the plan's
+# -ForVerdict reads only what Get-WorktreeVerdict decides on (exists, head, dirty, ignored,
+# foreign and unmerged counts) and leaves out onDefault, lastCommitAt and lastIndexWriteAt, which only the plan's
 # evidence shows: three fewer git processes for each worktree the executor re-checks (#302).
 function Get-WorktreeGit($Wt, [string]$DefaultRef, [string]$MainPath, [switch]$ForVerdict) {
     $g = [ordered]@{
@@ -633,6 +659,7 @@ function Get-WorktreeGit($Wt, [string]$DefaultRef, [string]$MainPath, [switch]$F
         head = $Wt.head
         dirtyCount = $null; dirtySample = @()
         ignoredCount = $null; ignoredSample = @()
+        foreignCount = $null; foreignBytes = $null; foreignSample = @()
         aheadCount = $null; unmergedCount = $null; onDefault = $null
         lastCommitAt = $null; lastIndexWriteAt = $null
     }
@@ -643,8 +670,11 @@ function Get-WorktreeGit($Wt, [string]$DefaultRef, [string]$MainPath, [switch]$F
     if ($st.Code -eq 0) {
         $dirty = @($st.Out | Where-Object { $_ -notlike '!! *' })
         $g.dirtyCount = $dirty.Count; $g.dirtySample = @($dirty | Select-Object -First 6)
-        $ignored = @(Get-IgnoredWork $Wt.path @($st.Out | Where-Object { $_ -like '!! *' }) $MainPath)
+        $lines = @($st.Out | Where-Object { $_ -like '!! *' })
+        $ignored = @(Get-IgnoredWork $Wt.path $lines $MainPath)
         $g.ignoredCount = $ignored.Count; $g.ignoredSample = @($ignored | Select-Object -First 6)
+        $foreign = Get-IgnoredTargetFiles $Wt.path $lines
+        $g.foreignCount = $foreign.Count; $g.foreignBytes = $foreign.Bytes; $g.foreignSample = @($foreign.Sample)
     }
     if ($DefaultRef) {
         $ahead = Invoke-Git $Wt.path @('rev-list', '--count', "$DefaultRef..HEAD")
@@ -747,12 +777,16 @@ function Get-WorktreeVerdict($E) {
         $why = $(if ($null -ne $E.mergedPrKnown -and -not $E.mergedPrKnown) { " Couldn't ask GitHub whether a pull request merged them." } else { ' No merged pull request has this HEAD as its head.' })
         return @('review', "$($E.git.unmergedCount) commit(s) not in $($E.defaultRef).$why")
     }
-    # Last, as it's the one hold a clean, merged worktree can still have (#324).
+    # Last, as these are the holds a clean, merged worktree can still have (#324, #348).
     if ($null -eq $E.git.ignoredCount) { return @('review', "Couldn't read which of its files git ignores.") }
     if ($E.git.ignoredCount -gt 0) {
         $names = @($E.git.ignoredSample | Select-Object -First 3)
         $more = $(if ($E.git.ignoredCount -gt $names.Count) { " and $($E.git.ignoredCount - $names.Count) more" } else { '' })
         return @('review', "It holds git-ignored files that would be deleted with it: $($names -join ', ')$more.")
+    }
+    if ($null -eq $E.git.foreignCount) { return @('review', "Couldn't read all of its build folders, so one may hold files cargo didn't make.") }
+    if ($E.git.foreignCount -gt 0) {
+        return @('review', "Its build folders hold $(Format-Foreign $E.git.foreignCount $E.git.foreignBytes $E.git.foreignSample). They would be deleted with it.")
     }
     if ($merged) {
         return @('safe', "#$($E.issueNumber) is closed and clean; its $($E.git.unmergedCount) commit(s) were merged as pull request #$($E.mergedPr.number), whose head is this HEAD. No live claim, no session.$claimNote$staleNote")
@@ -1000,19 +1034,111 @@ function ConvertTo-LiteralPath([string]$Path) {
     return '\\?\' + $p
 }
 
+# Cargo marks every target folder it makes, with a CACHEDIR.TAG that says so (other tools leave
+# that file too, in their own words) and with .rustc_info.json. $P is a ConvertTo-LiteralPath.
+function Test-CargoMarked([string]$P) {
+    if ([IO.File]::Exists("$P\.rustc_info.json")) { return $true }
+    try { return [IO.File]::ReadAllText("$P\CACHEDIR.TAG") -match 'created by cargo' } catch { return $false }
+}
+
 # Why a target-* folder isn't a cargo cache, or $null when it is one (#326). The name proves
-# nothing: a repo can be called target-practice. Cargo marks every target folder it makes, with
-# a CACHEDIR.TAG that says so (other tools leave that file too, in their own words) and with
-# .rustc_info.json. A .git, a repo's folder or a worktree's file, outweighs both. The
-# inventory lists no folder this names a reason for, and the executor refuses it.
+# nothing: a repo can be called target-practice. Cargo's marker does (Test-CargoMarked), and a
+# .git, a repo's folder or a worktree's file, outweighs it. The inventory lists no folder this
+# names a reason for, and the executor refuses it.
 function Get-NotCargoCacheReason([string]$Dir) {
     # Everything else that reads a folder here takes such a name for its sibling's.
     if ($Dir -match '[. ]$') { return 'Its name ends in a dot or a space, which Windows reads as another folder' }
     $p = ConvertTo-LiteralPath $Dir
     if ([IO.Directory]::Exists("$p\.git") -or [IO.File]::Exists("$p\.git")) { return 'It holds a .git, so it is a repo or a worktree' }
-    if ([IO.File]::Exists("$p\.rustc_info.json")) { return $null }
-    try { if ([IO.File]::ReadAllText("$p\CACHEDIR.TAG") -match 'created by cargo') { return $null } } catch { }
+    if (Test-CargoMarked $p) { return $null }
     return 'It holds no cargo marker (CACHEDIR.TAG or .rustc_info.json), so it may be work'
+}
+
+# What a build folder holds that no build made (#348). A git-ignored target/ was taken for build
+# output whole, and on 2026-12-24 ~/dev/Modular/target held 16 GB of films and stems. So Sweep
+# walks it by cargo's own layout, and what the layout doesn't explain is a person's until it is
+# named here. These lists are what 53 real cargo folders held that day; a name that isn't in them
+# holds its folder, so a new tool costs disk until it's added, never a file.
+# In a target folder: what cargo, trunk (wasm-*) and Flint's own builds and tests make there.
+$CargoRootFolders = @('doc', 'tmp', 'package', 'wasm-bindgen', 'wasm-opt', 'flint-launch', 'test-output', 'wasm-clippy')
+$CargoRootFiles = @('.rustc_info.json', '.rustdoc_fingerprint.json', '.future-incompat-report.json', 'CACHEDIR.TAG')
+# In a profile's folder (debug, release or a custom one). Nearly every file of a target/ is in the
+# first five, which are cargo's alone and never opened. flint-games is Flint's copy of each game.
+$CargoProfileFolders = @('deps', 'incremental', 'build', '.fingerprint', 'examples', 'flint-games')
+$CargoArtifact = '\.(exe|dll|pdb|d|rlib|rmeta|lib|exp|ilk|a|so|dylib|wasm)$|^\.cargo(-[a-z]+)*-lock$|^\.flint-launch-linked$'
+
+# Returns Count, Bytes, Sample (the six largest, relative to $Dir) and Failure: why it couldn't all
+# be read, or $null. Callers must treat a failure as "may hold work". A link is never followed, as
+# the executor never follows one: it goes, and what it points at stays. An empty file holds nothing
+# to lose (Flint's flint-build.lock is one).
+function Get-ForeignFiles([string]$Dir) {
+    $read = [pscustomobject]@{ Count = $null; Bytes = $null; Sample = @(); Failure = $null }
+    $base = ConvertTo-LiteralPath $Dir
+    $link = [IO.FileAttributes]::ReparsePoint
+    $found = New-Object System.Collections.ArrayList
+    $bytes = [int64]0
+    try {
+        $top = New-Object IO.DirectoryInfo $base
+        if (-not $top.Exists) { throw 'It is not there.' }
+        $stack = New-Object System.Collections.Stack
+        if (-not ($top.Attributes -band $link)) { $stack.Push(@($top, $false)) }
+        while ($stack.Count) {
+            $dirInfo, $isProfile = $stack.Pop()
+            $folders = New-Object System.Collections.ArrayList; $files = New-Object System.Collections.ArrayList
+            foreach ($e in $dirInfo.GetFileSystemInfos()) {
+                if ($e -isnot [IO.DirectoryInfo]) { if ($e.Length) { [void]$files.Add($e) } }
+                elseif (-not ($e.Attributes -band $link)) { [void]$folders.Add($e) }
+            }
+            if ($isProfile) {
+                $names = @{}; foreach ($f in $files) { $names[$f.Name] = $true }
+                # A program for Linux or a Mac has no extension, but cargo's <name>.d is beside it.
+                $files = @($files | Where-Object { $_.Name -notmatch $CargoArtifact -and -not ($_.Name -notmatch '\.' -and $names.ContainsKey("$($_.Name).d")) })
+                foreach ($f in $folders) { if ($CargoProfileFolders -cnotcontains $f.Name) { $stack.Push(@($f, $false)) } }
+            }
+            else {
+                # Any folder can be one of cargo's: the target/ itself, a triple's
+                # (wasm32-unknown-unknown/) or a whole target folder inside this one. Its marker says
+                # so, or a profile's folder in it, which cargo keeps a .fingerprint or a lock in. The
+                # name debug or release is enough only where a target folder is known to be, since a
+                # song can have a release/ too.
+                $marked = Test-CargoMarked $dirInfo.FullName
+                $known = $marked -or $dirInfo -eq $top
+                $profiles = @{}
+                foreach ($f in $folders) {
+                    if (($known -and $f.Name -cin 'debug', 'release') -or [IO.Directory]::Exists("$($f.FullName)\.fingerprint") -or [IO.File]::Exists("$($f.FullName)\.cargo-lock")) { $profiles[$f.Name] = $true }
+                }
+                $cargos = $marked -or $profiles.Count
+                if ($cargos) { $files = @($files | Where-Object { $CargoRootFiles -cnotcontains $_.Name }) }
+                foreach ($f in $folders) {
+                    # `flint build --web` names its player web-player-<key>.
+                    if ($cargos -and ($CargoRootFolders -ccontains $f.Name -or $f.Name -cmatch '^web-player-[0-9a-f]{8}$')) { continue }
+                    $stack.Push(@($f, $profiles.ContainsKey($f.Name)))
+                }
+            }
+            foreach ($f in $files) {
+                $bytes += $f.Length
+                [void]$found.Add([pscustomobject]@{ rel = $f.FullName.Substring($base.Length + 1).Replace('\', '/'); length = $f.Length })
+            }
+        }
+        $read.Count = $found.Count
+        $read.Bytes = $bytes
+    } catch { $read.Failure = Format-ReadCause $_.Exception.GetBaseException().Message }
+    $read.Sample = @($found | Sort-Object @{ e = 'length'; Descending = $true }, rel | Select-Object -First 6 | ForEach-Object { $_.rel })
+    return $read
+}
+
+# "3 file(s) cargo didn't make (17.0 GB): showcase/orrery.mkv, ...", as every reason says it.
+function Format-Foreign($Count, $Bytes, $Sample) {
+    $names = @($Sample | Select-Object -First 3)
+    $more = $(if ($Count -gt $names.Count) { " and $($Count - $names.Count) more" } else { '' })
+    return "$Count file(s) cargo didn't make ($(Format-Bytes $Bytes)): $($names -join ', ')$more"
+}
+
+# Why a build folder must stay for what is in it (Get-ForeignFiles), or $null. $What: 'Its target/' or 'It'.
+function Get-ForeignHold($Foreign, [string]$What) {
+    if ($Foreign.Failure) { return "$What couldn't all be read, so it may hold files cargo didn't make: $($Foreign.Failure)" }
+    if ($Foreign.Count) { return "$What holds $(Format-Foreign $Foreign.Count $Foreign.Bytes $Foreign.Sample)." }
+    return $null
 }
 
 function Get-LastWrite([string]$Dir) {
@@ -1168,11 +1294,14 @@ function Format-CacheOwner($Owner) {
     }
 }
 
-# $E: usedBy, hoursSinceWrite, and owners (Resolve-CacheOwners; empty when no dep-info says).
+# $E: foreign (Get-ForeignFiles), usedBy, hoursSinceWrite, and owners (Resolve-CacheOwners; empty
+# when no dep-info says). A file cargo didn't make keeps the cache whatever else is true (#348).
 # A cache written in the last day may be someone's build, unless every source it was built from
 # is in a worktree nobody can build in any more, or is gone (#300). Then how recently it was
 # written says nothing: it was the last build of finished work.
 function Get-CacheVerdict($E) {
+    $hold = Get-ForeignHold $E.foreign 'It'
+    if ($hold) { return @('keep', $hold) }
     if ($E.usedBy.Count -gt 0) { return @('keep', "In use by $($E.usedBy -join ', ').") }
     $owners = @($E.owners | Where-Object { $_ })
     if ($owners.Count -gt 0) {
@@ -1214,6 +1343,7 @@ function Get-WorktreeTargetFacts([string]$WorktreePath, $Target) {
         isLink          = $isLink
         ignored         = ((Invoke-Git $WorktreePath @('check-ignore', '-q', '--', $rel)).Code -eq 0)
         trackedCount    = $(if ($tracked.Code -eq 0) { $tracked.Out.Count } else { $null })
+        foreign         = (Get-ForeignFiles $path)
         lastWriteAt     = $(if ($last) { $last.ToString('o') } else { $null })
         hoursSinceWrite = $(if ($last) { ((Get-Date) - $last).TotalHours } else { $null })
     }
@@ -1228,6 +1358,8 @@ function Get-WorktreeTargetVerdict($E, $T) {
     if ($null -eq $T.trackedCount) { return @('keep', "Couldn't read which files in its target/ git tracks.") }
     if ($T.trackedCount -gt 0) { return @('keep', "Its target/ holds $($T.trackedCount) file(s) git tracks.") }
     if (-not $T.ignored) { return @('keep', "Git doesn't ignore its target/, so it may be work and not build output.") }
+    $hold = Get-ForeignHold $T.foreign 'Its target/'
+    if ($hold) { return @('keep', $hold) }
     if ($E.usedBy -and $E.usedBy.Count -gt 0) { return @('keep', "In use by $($E.usedBy -join ', ').") }
     if ($E.liveSessions.Count -gt 0) {
         $names = ($E.liveSessions | ForEach-Object { '"{0}" ({1})' -f $_.name, $_.status }) -join ', '

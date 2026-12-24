@@ -8,7 +8,8 @@
   size, and the executor deletes it and nothing beside it. A link, there or in a folder above it,
   is never followed, a tracked folder called target is never offered, and a plan forged to name
   either, a main checkout's engine/target or a folder that is only inside a worktree deletes
-  nothing. A worktree that is removed takes its engine/target with it.
+  nothing. A worktree that is removed takes its engine/target with it. A file cargo didn't make
+  (#348) keeps the one folder it is in, and its worktree, while the target/ beside it still goes.
 
   Clones a folder below the root (closeout-1/app) are listed with their build output and their
   worktrees. One inside a repo, inside a worktree, behind a link or two folders down isn't.
@@ -50,7 +51,7 @@ function Write-Utf8([string]$Path, [string]$Text) {
 function Read-Json([string]$Path) { [IO.File]::ReadAllText($Path, [Text.Encoding]::UTF8) | ConvertFrom-Json }
 function New-Junction([string]$Link, [string]$Target) { & cmd.exe /c mklink /J "$Link" "$Target" | Out-Null }
 # Build output of a known size.
-function New-Target([string]$Dir, [int]$Bytes) { Write-Utf8 "$Dir\debug\out.bin" ('x' * $Bytes) }
+function New-Target([string]$Dir, [int]$Bytes) { Write-Utf8 "$Dir\debug\out.exe" ('x' * $Bytes) }
 function New-Commit([string]$Dir, [string]$Name) {
     Write-Utf8 "$Dir\$Name.txt" "$Name`n"
     G $Dir add -A
@@ -65,7 +66,7 @@ try {
     $env:SWEEP_TEST_AGENTS = Join-Path $root 'agents.json'
     $env:SWEEP_TEST_ISSUES = Join-Path $root 'issues.json'
     Write-Utf8 $env:SWEEP_TEST_AGENTS '[]'
-    Write-Utf8 $env:SWEEP_TEST_ISSUES '{ "1": "CLOSED", "2": "CLOSED", "3": "CLOSED", "4": "CLOSED", "5": "CLOSED", "6": "OPEN", "7": "CLOSED", "8": "CLOSED" }'
+    Write-Utf8 $env:SWEEP_TEST_ISSUES '{ "1": "CLOSED", "2": "CLOSED", "3": "CLOSED", "4": "CLOSED", "5": "CLOSED", "6": "OPEN", "7": "CLOSED", "8": "CLOSED", "10": "CLOSED" }'
 
     # ------------------------------------------------------------ a repo with an engine in it
 
@@ -92,7 +93,7 @@ try {
     Write-Utf8 "$outside\target\precious.txt" "not the worktree's`n"
 
     $wt = @{}
-    foreach ($n in 1..7) { $wt[$n] = Join-Path $root "wt\app-$n"; G $repo worktree add --quiet -b "issue-$n" $wt[$n] main }
+    foreach ($n in 1, 2, 3, 4, 5, 6, 7, 10) { $wt[$n] = Join-Path $root "wt\app-$n"; G $repo worktree add --quiet -b "issue-$n" $wt[$n] main }
     # 1: an unmerged commit, and both kinds of target/.
     New-Commit $wt[1] 'work'
     New-Target "$($wt[1])\target" 1000
@@ -114,6 +115,11 @@ try {
     Write-Utf8 "$($wt[7])\engine\target\kept.txt" "checked in on purpose`n"
     G $wt[7] add -f 'engine/target/kept.txt'
     G $wt[7] commit --quiet -m 'a tracked file in engine/target'
+    # 10: closed and clean, but with a film in engine/target (#348). Its target/ is only cargo's.
+    New-Target "$($wt[10])\target" 1000
+    New-Target "$($wt[10])\engine\target" 3000
+    $film = "$($wt[10])\engine\target\showcase\film.mkv"
+    Write-Utf8 $film ('f' * 500)
 
     # ------------------------------------------------------------ clones a folder down
 
@@ -161,11 +167,19 @@ try {
     Check ((Item 'worktree-target' "$($wt[3])\target").verdict -eq 'safe' -and (Item 'worktree-target' "$($wt[3])\engine\target").verdict -eq 'safe') 'a safe worktree asked for by its build output lists both'
     $o = Item 'worktree-target' "$($wt[4])\engine\target"
     Check (-not $o -or $o.verdict -eq 'keep') "an engine/target that is a link is never offered: $($o.verdict) $($o.reason)"
+    Check ($o -and $o.evidence.foreignCount -eq 0) "  ...and what the link leads to isn't read as its own: $($o.evidence.foreignCount) file(s)"
     $o = Item 'worktree-target' "$($wt[5])\engine\target"
     Check (-not $o -or $o.verdict -eq 'keep') "nor one inside an engine that is a link: $($o.verdict) $($o.reason)"
     $o = Item 'worktree-target' "$($wt[6])\engine\target"
     Check ($o.verdict -eq 'review' -and $o.reason -match 'is open') "an open issue's engine/target waits for a yes: $($o.verdict), $($o.reason)"
     Check (-not (Item 'worktree-target' "$($wt[7])\engine\target") -and (Item 'worktree' $wt[7]).sizeBytes -ge 3000) "one holding a tracked file is no item, and stays in the worktree's size: $((Item 'worktree' $wt[7]).sizeBytes) bytes"
+
+    $w = Item 'worktree' $wt[10]
+    $r = Item 'worktree-target' "$($wt[10])\target"
+    $o = Item 'worktree-target' "$($wt[10])\engine\target"
+    Check ($w.verdict -eq 'review' -and $w.reason -match 'engine/target/showcase/film\.mkv') "a film in engine/target holds a finished worktree: $($w.verdict), $($w.reason)"
+    Check ($o.verdict -eq 'keep' -and $o.reason -match 'showcase/film\.mkv') "  ...and that folder: $($o.verdict), $($o.reason)"
+    Check ($r.verdict -eq 'safe') "  ...but not the target/ beside it: $($r.verdict), $($r.reason)"
 
     $o = Item 'repo-target' "$clone\engine\target"
     Check ($o -and $o.verdict -eq 'keep' -and $o.sizeBytes -eq 2500 -and $o.label -ceq 'closeout-1/app/engine/target') "a clone one folder down is listed with its engine/target, by where it is: $($o.label), $($o.sizeBytes) bytes"
@@ -215,19 +229,20 @@ try {
     # ------------------------------------------------------------ the honest one
 
     $both = @("$($wt[1])\target", "$($wt[1])\engine\target")
-    $rest = @("$($wt[3])\target", "$($wt[3])\engine\target", "$($wt[6])\engine\target", "$($wt[8])\engine\target")
+    $rest = @("$($wt[3])\target", "$($wt[3])\engine\target", "$($wt[6])\engine\target", "$($wt[8])\engine\target", "$($wt[10])\target")
     $gone = Join-Path $wt[2] 'engine\target'
     $res = Invoke-Named $planPath (@(@($both + $rest) | ForEach-Object { TargetId $_ }) + "worktree:$(ConvertTo-NormPath $wt[2])")
     foreach ($p in $both + $rest) {
         $o = $res | Where-Object { $_.id -eq (TargetId $p) } | Select-Object -First 1
         Check ($o.outcome -eq 'done' -and -not (Test-Path -LiteralPath $p)) "$($o.label) is deleted by its own path: $($o.outcome), $($o.reason)"
     }
-    foreach ($n in 1, 3, 6, 8) {
+    Check (Test-Path -LiteralPath $film) '  ...and the film in the engine/target beside one of them is still there'
+    foreach ($n in 1, 3, 6, 8, 10) {
         Check ((Test-Path -LiteralPath "$($wt[$n])\engine\Cargo.toml") -and -not (& git -C $wt[$n] status --porcelain)) "  ...and worktree $n and its engine are as they were"
     }
     $o = $res | Where-Object { $_.kind -eq 'worktree' } | Select-Object -First 1
     Check ($o.outcome -eq 'done' -and -not (Test-Path -LiteralPath $wt[2])) "a removed worktree takes its engine/target with it: $($o.outcome), $($o.reason)"
-    Check (Test-Path -LiteralPath "$clone\engine\target\debug\out.bin") "the clone's own engine/target is still there"
+    Check (Test-Path -LiteralPath "$clone\engine\target\debug\out.exe") "the clone's own engine/target is still there"
 }
 finally {
     Remove-Item Env:SWEEP_TEST_AGENTS, Env:SWEEP_TEST_ISSUES -ErrorAction SilentlyContinue

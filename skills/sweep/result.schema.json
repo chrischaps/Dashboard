@@ -207,6 +207,9 @@
                   "dirtySample",
                   "ignoredCount",
                   "ignoredSample",
+                  "foreignCount",
+                  "foreignBytes",
+                  "foreignSample",
                   "aheadCount",
                   "unmergedCount",
                   "onDefault",
@@ -238,6 +241,16 @@
                     "type": "array",
                     "items": { "type": "string" },
                     "description": "The first few of them, relative to the worktree."
+                  },
+                  "foreignCount": {
+                    "type": ["integer", "null"],
+                    "description": "Files cargo didn't make in the worktree's git-ignored target folders, at its root or deeper (#348). Null when they couldn't all be read."
+                  },
+                  "foreignBytes": { "type": ["integer", "null"] },
+                  "foreignSample": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "The largest few of them, relative to the worktree."
                   },
                   "unmergedCount": {
                     "type": ["integer", "null"],
@@ -281,7 +294,7 @@
             "properties": { "kind": { "const": "worktree" }, "verdict": { "const": "safe" } }
           },
           "then": {
-            "description": "The invariant: a safe worktree has no uncommitted, git-ignored (#324) or unmerged work (a commit git can't find in defaultRef counts as merged only as the head of a merged pull request, #300), no live claim and nothing in it, and is locked only by a session that is gone.",
+            "description": "The invariant: a safe worktree has no uncommitted, git-ignored (#324) or unmerged work and no file in a target/ that cargo didn't make (#348) (a commit git can't find in defaultRef counts as merged only as the head of a merged pull request, #300), no live claim and nothing in it, and is locked only by a session that is gone.",
             "properties": {
               "evidence": {
                 "properties": {
@@ -319,6 +332,7 @@
                         "properties": {
                           "dirtyCount": { "const": 0 },
                           "ignoredCount": { "const": 0 },
+                          "foreignCount": { "const": 0 },
                           "unmergedCount": { "const": 0 }
                         }
                       },
@@ -327,6 +341,7 @@
                         "properties": {
                           "dirtyCount": { "const": 0 },
                           "ignoredCount": { "const": 0 },
+                          "foreignCount": { "const": 0 },
                           "mergedPr": { "type": "object", "required": ["number", "headRefOid"] }
                         }
                       }
@@ -352,6 +367,9 @@
                   "isLink",
                   "ignored",
                   "trackedCount",
+                  "foreignCount",
+                  "foreignBytes",
+                  "foreignSample",
                   "lastWriteAt",
                   "hoursSinceWrite",
                   "locked",
@@ -364,6 +382,16 @@
                 "properties": {
                   "worktreeVerdict": { "enum": ["safe", "review", "keep"] },
                   "trackedCount": { "type": ["integer", "null"] },
+                  "foreignCount": {
+                    "type": ["integer", "null"],
+                    "description": "Files in it that cargo didn't make (#348). Null when it couldn't all be read."
+                  },
+                  "foreignBytes": { "type": ["integer", "null"] },
+                  "foreignSample": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "The largest few of them, relative to the target/."
+                  },
                   "hoursSinceWrite": { "type": ["number", "null"] },
                   "sessionsKnown": {
                     "type": "boolean",
@@ -380,7 +408,7 @@
             "properties": { "kind": { "const": "worktree-target" }, "verdict": { "const": "safe" } }
           },
           "then": {
-            "description": "The invariant: a safe target/ is git-ignored, holds nothing tracked, isn't a link, and nothing is using it, with no live claim and no lock but a gone session's; and it hasn't been written for a day, or its worktree is itself safe to remove (#277), or its issue is closed (#300).",
+            "description": "The invariant: a safe target/ is git-ignored, holds nothing tracked and nothing cargo didn't make (#348), isn't a link, and nothing is using it, with no live claim and no lock but a gone session's; and it hasn't been written for a day, or its worktree is itself safe to remove (#277), or its issue is closed (#300).",
             "properties": {
               "evidence": {
                 "allOf": [
@@ -420,6 +448,7 @@
                   "isLink": { "const": false },
                   "ignored": { "const": true },
                   "trackedCount": { "const": 0 },
+                  "foreignCount": { "const": 0 },
                   "claimsKnown": { "const": true },
                   "usedBy": { "maxItems": 0 },
                   "sessionsKnown": { "const": true },
@@ -463,8 +492,12 @@
           "then": {
             "properties": {
               "evidence": {
-                "required": ["lastWriteAt", "hoursSinceWrite", "usedBy"],
+                "required": ["lastWriteAt", "hoursSinceWrite", "usedBy", "foreignCount"],
                 "properties": {
+                  "foreignCount": {
+                    "type": ["integer", "null"],
+                    "description": "Files in it that cargo didn't make (#348). Null when it couldn't all be read."
+                  },
                   "builtFor": {
                     "type": "array",
                     "description": "What the cache's dep-info files say it was built from (#300): a worktree, a main checkout ('repo'), a folder still there ('elsewhere') or one that is gone. holds is why that place may still build into it, or null.",
@@ -490,7 +523,7 @@
             "properties": { "kind": { "const": "cargo-cache" }, "verdict": { "const": "safe" } }
           },
           "then": {
-            "description": "The invariant: nothing names a safe cache, and it hasn't been written for a day, or every place it was built from is finished with it (#300).",
+            "description": "The invariant: nothing names a safe cache, it holds nothing cargo didn't make (#348), and it hasn't been written for a day, or every place it was built from is finished with it (#300).",
             "properties": {
               "evidence": {
                 "properties": { "usedBy": { "maxItems": 0 } },
@@ -595,6 +628,7 @@
             "properties": {
               "evidence": {
                 "properties": {
+                  "foreignCount": { "const": 0 },
                   "checkoutsKnown": { "const": true },
                   "checkedOutIn": { "const": null },
                   "pullsKnown": { "const": true },
