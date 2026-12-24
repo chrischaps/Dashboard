@@ -112,8 +112,8 @@ export function describe(e: SignalEvent): Description {
         projectId: null,
         ref: `skill:${e.name}`,
         summary:
-          `the installed ${e.name} skill differs from this checkout’s: ${e.behind.join(', ')} · ` +
-          `cleanup on close runs that copy; update it from the Field’s Skills pane`,
+          `the installed ${e.name} skill, which cleanup on close runs, differs from this ` +
+          `checkout’s in ${e.behind.join(', ')} · the update is under Skills`,
       };
     case 'run.updated': {
       const r = e.run;
