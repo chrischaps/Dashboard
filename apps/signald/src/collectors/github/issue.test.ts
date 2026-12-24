@@ -46,6 +46,7 @@ const node = (updatedAt = '2026-10-28T11:55:22Z') => ({
   createdAt: '2026-10-28T11:55:22Z',
   updatedAt,
   author: { login: 'chrischaps' },
+  viewerDidAuthor: true,
   comments: { totalCount: 2 },
   labels: { nodes: [{ name: 'economy' }, { name: 'needs-decision' }] },
 });
@@ -127,6 +128,7 @@ describe('issueDetails', () => {
         labels: ['economy', 'needs-decision'],
         comments: 2,
         author: 'chrischaps',
+        mine: true,
         url: `https://github.com/${ID}/issues/557`,
         createdAt: '2026-10-28T11:55:22Z',
         updatedAt: '2026-10-28T11:55:22Z',

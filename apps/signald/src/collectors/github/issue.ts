@@ -22,7 +22,7 @@ query ($owner: String!, $name: String!, $n: Int!) {
   repository(owner: $owner, name: $name) {
     issue(number: $n) {
       number title state body url createdAt updatedAt
-      author { login }
+      author { login } viewerDidAuthor
       comments(last: 50) { totalCount nodes { ...Said } }
       labels(first: 30) { nodes { name } }
       subIssuesSummary { total completed }
@@ -52,6 +52,7 @@ interface IssueNode {
   createdAt: string;
   updatedAt: string;
   author: { login: string } | null;
+  viewerDidAuthor?: boolean;
   comments: { totalCount: number; nodes?: Said[] };
   labels: { nodes: { name: string }[] };
   subIssuesSummary?: { total: number; completed: number } | null;
@@ -103,6 +104,7 @@ export function toIssueDetail(projectId: string, node: IssueNode, fetchedAt: Dat
     ...subIssues(node.subIssuesSummary),
     comments: node.comments.totalCount,
     author: node.author?.login ?? null,
+    mine: node.viewerDidAuthor === true,
     url: node.url,
     createdAt: node.createdAt,
     updatedAt: node.updatedAt,
