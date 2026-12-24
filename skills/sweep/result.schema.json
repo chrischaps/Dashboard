@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/chrischaps/Dashboard/skills/sweep/result.schema.json",
   "title": "SweepPlan",
-  "description": "The read-only inventory Sweep produces: every stale session, worktree and build cache it found, with evidence and a verdict. $defs.SweepReport describes what execute.ps1 writes after a sweep.",
+  "description": "The read-only inventory Sweep produces: every stale session, worktree, branch and build cache it found, with evidence and a verdict. $defs.SweepReport describes what execute.ps1 writes after a sweep.",
   "type": "object",
   "required": [
     "schema",
@@ -132,6 +132,7 @@
             "worktree-remove",
             "worktree-prune",
             "delete-dir",
+            "branch-delete",
             "claude-stop",
             "close-in-app",
             "cargo-clean",
@@ -156,7 +157,7 @@
       "properties": {
         "id": {
           "type": "string",
-          "pattern": "^(session|worktree|worktree-target|cache|repo-target|claude-data):"
+          "pattern": "^(session|worktree|worktree-target|cache|branch|repo-target|claude-data):"
         },
         "kind": {
           "enum": [
@@ -164,6 +165,7 @@
             "worktree",
             "worktree-target",
             "cargo-cache",
+            "branch",
             "repo-target",
             "claude-data"
           ]
@@ -509,6 +511,105 @@
           }
         },
         {
+          "if": { "properties": { "kind": { "const": "branch" } } },
+          "then": {
+            "description": "One branch, in a clone or on origin (#337). path is the clone; origin's branches are listed once however many clones there are, and only in a repo the signed-in account owns.",
+            "properties": {
+              "id": { "pattern": "^branch:(local|origin):" },
+              "action": { "properties": { "type": { "const": "branch-delete" } } },
+              "evidence": {
+                "required": [
+                  "repoPath",
+                  "where",
+                  "branch",
+                  "head",
+                  "defaultBranch",
+                  "checkoutsKnown",
+                  "checkedOutIn",
+                  "pullsKnown",
+                  "openPull",
+                  "mergedPr",
+                  "exactHead",
+                  "inDefault",
+                  "commitsAfter"
+                ],
+                "properties": {
+                  "where": { "enum": ["local", "origin"] },
+                  "branch": { "type": "string" },
+                  "head": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{40}$",
+                    "description": "The commit it was at, and the only one it is ever deleted at."
+                  },
+                  "defaultBranch": {
+                    "type": ["string", "null"],
+                    "description": "As GitHub names it; null when that couldn't be read."
+                  },
+                  "checkoutsKnown": { "type": "boolean" },
+                  "checkedOutIn": {
+                    "type": ["string", "null"],
+                    "description": "The checkout that has it, or is rebasing or bisecting it. For a branch on origin, in any clone of the repo."
+                  },
+                  "pullsKnown": {
+                    "type": "boolean",
+                    "description": "Whether GitHub could be read about it. False is never safe."
+                  },
+                  "openPull": {
+                    "type": ["object", "null"],
+                    "description": "An open pull request it is the head or base of.",
+                    "required": ["number", "role"],
+                    "properties": {
+                      "number": { "type": "integer" },
+                      "role": { "enum": ["head", "base"] }
+                    }
+                  },
+                  "mergedPr": {
+                    "type": ["object", "null"],
+                    "description": "The merged pull request whose head is this very commit, or else the latest one made from a branch of this name.",
+                    "required": ["number", "headRefOid", "baseRefName"],
+                    "properties": {
+                      "number": { "type": "integer" },
+                      "headRefOid": { "type": "string" },
+                      "baseRefName": { "type": ["string", "null"] },
+                      "mergedAt": { "type": ["string", "null"] }
+                    }
+                  },
+                  "exactHead": { "type": "boolean" },
+                  "inDefault": {
+                    "type": ["boolean", "null"],
+                    "description": "Whether the tip is in the default branch's history; read only when it isn't a merged head."
+                  },
+                  "commitsAfter": {
+                    "type": ["integer", "null"],
+                    "description": "Commits since the head that was merged; null when it is that head, or that head isn't in this clone."
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "branch" }, "verdict": { "const": "safe" } } },
+          "then": {
+            "description": "The invariant: a safe branch has a merged pull request, and its tip is that one's head or in the default branch already; nothing has it checked out, and no open pull request uses it.",
+            "properties": {
+              "evidence": {
+                "properties": {
+                  "checkoutsKnown": { "const": true },
+                  "checkedOutIn": { "const": null },
+                  "pullsKnown": { "const": true },
+                  "openPull": { "const": null },
+                  "mergedPr": { "type": "object" }
+                },
+                "anyOf": [
+                  { "properties": { "exactHead": { "const": true } } },
+                  { "properties": { "inDefault": { "const": true } } }
+                ]
+              }
+            }
+          }
+        },
+        {
           "if": { "properties": { "kind": { "enum": ["repo-target", "claude-data"] } } },
           "then": {
             "properties": {
@@ -581,6 +682,12 @@
               "checkMs": {
                 "type": ["integer", "null"],
                 "description": "Of ms, how long the live re-check right before the delete or remove took (#302); null where there was none."
+              },
+              "branch": { "type": "string", "description": "A branch's name (#337)." },
+              "commit": { "type": "string", "description": "The commit it was at." },
+              "restore": {
+                "type": "string",
+                "description": "The git command that puts the branch back, run in the clone at path."
               }
             }
           }
@@ -602,7 +709,7 @@
               "ms": { "type": "integer", "minimum": 0 },
               "reads": {
                 "type": "object",
-                "description": "claims, issueReads, mergedPrReads, worktreeLists, worktreeGit, processTables, sessionLists: how many times each was read in the phase.",
+                "description": "claims, issueReads, mergedPrReads, openPrReads, checkouts, worktreeLists, worktreeGit, processTables, sessionLists: how many times each was read in the phase.",
                 "additionalProperties": { "type": "integer" }
               }
             }
@@ -619,7 +726,15 @@
         "schema": { "const": "signal.sweep.progress/1" },
         "at": { "type": "string", "description": "When it was written, UTC." },
         "phase": {
-          "enum": ["checking", "caches", "targets", "worktrees", "sessions", "reporting"]
+          "enum": [
+            "checking",
+            "caches",
+            "targets",
+            "worktrees",
+            "branches",
+            "sessions",
+            "reporting"
+          ]
         },
         "done": {
           "type": "integer",

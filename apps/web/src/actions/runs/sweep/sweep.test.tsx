@@ -11,6 +11,7 @@ import { executionsOf, stepLine, summaryOf } from './execute';
 import { SweepPanel, SweepView } from './SweepPanel';
 import {
   asPlan,
+  branchGroups,
   chipsFor,
   defaultTicks,
   driveBar,
@@ -181,7 +182,7 @@ describe('the Sweep panel (#28)', () => {
       plan,
       new Set([...ticks, 'worktree:/dev/TheCapitol-216', 'session:#516 input']),
     );
-    expect(sel).toEqual({ count: 3, bytes: 28 * GB, ramBytes: 360 * MB, review: 0 });
+    expect(sel).toMatchObject({ count: 3, bytes: 28 * GB, ramBytes: 360 * MB, review: 0 });
   });
 
   it('splits the drive into used, ticked, review and free, and moves "after" with the ticks', () => {
@@ -452,7 +453,14 @@ describe('review build output, on a yes (#321)', () => {
     expect(ticks.has(ids.target)).toBe(false);
     expect(ticks.has(ids.cache)).toBe(false);
     const sel = selectionOf(withReview, new Set([...ticks, ids.target, ids.cache]));
-    expect(sel).toEqual({ count: 5, bytes: 28 * GB + 12 * GB, ramBytes: 360 * MB, review: 2 });
+    expect(sel).toEqual({
+      count: 5,
+      bytes: 28 * GB + 12 * GB,
+      ramBytes: 360 * MB,
+      review: 2,
+      branches: 0,
+      onOrigin: 0,
+    });
   });
 
   it('never lets a review worktree or session in, nor a kept target/', () => {
@@ -485,6 +493,110 @@ describe('review build output, on a yes (#321)', () => {
     expect(box(ids.target)).not.toContain('disabled');
     expect(box(ids.work)).toContain('disabled');
     expect(box(ids.work)).toContain('Holds work');
+  });
+});
+
+describe('merged branches (#337)', () => {
+  const br = (
+    repo: string,
+    where: 'local' | 'origin',
+    name: string,
+    verdict: SweepItem['verdict'],
+    ev: Record<string, unknown> = {},
+  ): SweepItem => ({
+    id: `branch:${where}:${repo}:${name}`,
+    kind: 'branch',
+    verdict,
+    reason: 'Merged into main as pull request #7, whose head is this very commit.',
+    label: where === 'origin' ? `origin/${name}` : name,
+    path: `/dev/${repo}`,
+    repo: `chrischaps/${repo}`,
+    sizeBytes: null,
+    ramBytes: null,
+    evidence: {
+      where,
+      branch: name,
+      head: 'a'.repeat(40),
+      defaultBranch: 'main',
+      checkedOutIn: null,
+      pullsKnown: true,
+      openPull: null,
+      mergedPr: { number: 7, headRefOid: 'a'.repeat(40), baseRefName: 'main' },
+      exactHead: true,
+      inDefault: null,
+      commitsAfter: null,
+      ...ev,
+    },
+    action: { type: 'branch-delete', manual: false, command: ['git'], note: 'x' },
+  });
+  const late = br('Flint', 'local', 'late', 'review', { exactHead: false, commitsAfter: 2 });
+  const withBranches: SweepPlan = {
+    ...plan,
+    items: [
+      ...plan.items,
+      br('Easel', 'origin', 'one', 'safe'),
+      br('Flint', 'local', 'one', 'safe'),
+      br('Flint', 'origin', 'one', 'safe'),
+      br('Flint', 'origin', 'two', 'safe'),
+      late,
+      br('Soba', 'local', 'main', 'keep'),
+    ],
+  };
+  const run = { id: 'r', status: 'done', result: withBranches } as unknown as Run;
+  const render = () =>
+    renderToStaticMarkup(<SweepPanel run={run} skill={null} result={withBranches} />);
+
+  it('are grouped by repo, the most first, without the repos that have nothing to do', () => {
+    expect(
+      branchGroups(withBranches).map((g) => [g.repo, g.local.length, g.origin.length, g.review]),
+    ).toEqual([
+      ['chrischaps/Flint', 1, 2, 1],
+      ['chrischaps/Easel', 0, 1, 0],
+    ]);
+  });
+
+  it('start unticked, safe as they are, and are counted by where they go from', () => {
+    const ticks = defaultTicks(withBranches);
+    expect([...ticks].filter((id) => id.startsWith('branch:'))).toEqual([]);
+    expect(ticks).toEqual(defaultTicks(plan));
+    const all = withBranches.items.filter((i) => i.kind === 'branch').map((i) => i.id);
+    // Neither the review one nor the kept one can be ticked in.
+    expect(selectionOf(withBranches, new Set(all))).toMatchObject({
+      count: 4,
+      branches: 4,
+      onOrigin: 3,
+      review: 0,
+      bytes: 0,
+    });
+  });
+
+  it('have a card of their own, and leave the rows until asked for', () => {
+    const html = render();
+    expect(html).toContain('Merged branches · 4');
+    expect(html).toContain('aria-label="2 merged branches on GitHub, chrischaps/Flint"');
+    expect(html).toContain('1 more need a look');
+    expect(html).not.toContain('id="sweep-branch:');
+    expect(html).toContain('>branches</button>');
+    expect(renderToStaticMarkup(<SweepPanel run={run} skill={null} result={plan} />)).not.toContain(
+      'Merged branches',
+    );
+  });
+
+  it('say why in chips: the pull request, and what came after it', () => {
+    const text = (i: SweepItem) => chipsFor(i).map((c) => `${c.text}:${c.tone}`);
+    expect(text(br('Flint', 'origin', 'one', 'safe'))).toEqual([
+      'on GitHub:plain',
+      '#7 merged:ok',
+      'at its merged head:ok',
+    ]);
+    expect(text(late)).toEqual(['this machine:plain', '#7 merged:ok', '2 commits after it:warn']);
+    const pr = { number: 5, headRefOid: 'b', baseRefName: 'feature/x' };
+    expect(text(br('Flint', 'local', 'f', 'review', { mergedPr: pr }))).toContain(
+      '#5 merged into feature/x:warn',
+    );
+    expect(
+      text(br('Flint', 'local', 'u', 'review', { mergedPr: null, pullsKnown: false })),
+    ).toContain('GitHub unread:warn');
   });
 });
 

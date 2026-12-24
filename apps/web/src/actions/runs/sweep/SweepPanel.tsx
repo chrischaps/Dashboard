@@ -19,6 +19,7 @@ import { formatBytes } from '../../../routes/project/sessions/model';
 import {
   KIND_LABEL,
   asPlan,
+  branchGroups,
   chipsFor,
   countsOf,
   defaultTicks,
@@ -44,6 +45,10 @@ import './sweep.css';
  * review worktree or session can't be ticked at all (it holds work); kept items are greyed with
  * their reason. Ticking moves the "after" on the drive bar and lights the
  * item's strip.
+ *
+ * Merged branches (#337) have a group of their own, a line per repo, since they cost attention
+ * and not space, and there can be hundreds. They start unticked, and a repo's are ticked at once,
+ * those on this machine and those on GitHub apart. The rows show them only when asked for.
  *
  * Sweep (#29) sends the ticked ids and the plan's hash to signald, which runs only that plan,
  * re-checking every item against live state first. Its report replaces the footer: what was
@@ -111,6 +116,14 @@ export function SweepView({
       if (!next.delete(id)) next.add(id);
       return next;
     });
+  const setAll = (ids: string[], on: boolean) =>
+    setTicked((old) => {
+      const next = new Set(old);
+      for (const id of ids)
+        if (on) next.add(id);
+        else next.delete(id);
+      return next;
+    });
 
   return (
     <section className="sweep" aria-label="Sweep plan">
@@ -142,6 +155,7 @@ export function SweepView({
         <Disk plan={plan} ticked={ticked} hot={hot} setHot={setHot} />
         <Memory plan={plan} ticked={ticked} hot={hot} setHot={setHot} />
       </div>
+      <Branches plan={plan} ticked={ticked} setAll={setAll} />
       <Plan plan={plan} ticked={ticked} toggle={toggle} hot={hot} setHot={setHot} />
       <Go
         plan={plan}
@@ -249,6 +263,8 @@ function Go({
               <span className="label">
                 {sel.review > 0 &&
                   `${sel.review} of them held at review: the next build there starts cold · `}
+                {sel.branches > 0 &&
+                  `${sel.branches} of them ${sel.branches === 1 ? 'a merged branch' : 'merged branches'}, ${sel.onOrigin} on GitHub: the report keeps each one’s commit · `}
                 each is checked again first; anything that changed since the plan is skipped
               </span>
             )}
@@ -421,11 +437,18 @@ function Swept({ executed, dryRun }: { executed: SweepExecuted; dryRun: boolean 
           each worktree, its branch and its files stay
         </p>
       )}
+      {sum.branches.count > 0 && (
+        <p className="label sweep-noted">
+          {dryRun ? 'would delete' : 'deleted'} {sum.branches.count} merged{' '}
+          {sum.branches.count === 1 ? 'branch' : 'branches'}, {sum.branches.onOrigin} on GitHub
+          {!dryRun && ' · each line’s tooltip is the command that puts it back'}
+        </p>
+      )}
       <ul className="sweep-outcomes">
         {shown.map((r) => (
           <li key={r.id} data-outcome={r.outcome}>
             <b>{r.outcome}</b>
-            <span className="sweep-name" title={r.path}>
+            <span className="sweep-name" title={r.restore ?? r.path}>
               {r.label ?? r.id}
             </span>
             <span className="sweep-size">{r.sizeBytes ? formatBytes(r.sizeBytes) : '—'}</span>
@@ -609,6 +632,110 @@ function Memory({ plan, ticked, hot, setHot }: Linked) {
   );
 }
 
+/**
+ * The merged branches (#337), a line per repo: how many are on this machine and how many on
+ * GitHub, each a box that ticks them all, and a bar of both against the repo with the most.
+ */
+function Branches({
+  plan,
+  ticked,
+  setAll,
+}: {
+  plan: SweepPlan;
+  ticked: ReadonlySet<string>;
+  setAll: (ids: string[], on: boolean) => void;
+}) {
+  const groups = useMemo(() => branchGroups(plan), [plan]);
+  if (groups.length === 0) return null;
+  const local = groups.flatMap((g) => g.local);
+  const origin = groups.flatMap((g) => g.origin);
+  const review = groups.reduce((n, g) => n + g.review, 0);
+  const most = Math.max(1, ...groups.map((g) => g.local.length + g.origin.length));
+  return (
+    <div className="sweep-card sweep-branches">
+      <p className="sweep-card-title">Merged branches · {local.length + origin.length}</p>
+      <p className="sweep-note">
+        Each is a commit GitHub says a pull request merged. None is ticked until you tick it, and
+        one that moves before its turn stays.
+        {review > 0 && ` ${review} more need a look: they are in the plan below, under branches.`}
+      </p>
+      <ul className="sweep-repos">
+        {groups.length > 1 && (
+          <li className="sweep-repo" data-all>
+            <span className="sweep-name">every repo</span>
+            <TickAll ids={local} ticked={ticked} setAll={setAll} where="on this machine" of="all" />
+            <TickAll ids={origin} ticked={ticked} setAll={setAll} where="on GitHub" of="all" />
+            <span />
+          </li>
+        )}
+        {groups.map((g) => (
+          <li key={g.repo} className="sweep-repo">
+            <span className="sweep-name" title={g.repo}>
+              {g.repo.split('/').pop()}
+              {g.review > 0 && <small> {g.review} to look at</small>}
+            </span>
+            <TickAll
+              ids={g.local}
+              ticked={ticked}
+              setAll={setAll}
+              where="on this machine"
+              of={g.repo}
+            />
+            <TickAll ids={g.origin} ticked={ticked} setAll={setAll} where="on GitHub" of={g.repo} />
+            <span className="sweep-repo-bar" aria-hidden="true">
+              {(['local', 'origin'] as const).map((where) => {
+                const on = g[where].filter((id) => ticked.has(id)).length;
+                const off = g[where].length - on;
+                return [
+                  on > 0 && (
+                    <i key={`${where}-on`} data-where={where} data-on style={{ flexGrow: on }} />
+                  ),
+                  off > 0 && (
+                    <i key={`${where}-off`} data-where={where} style={{ flexGrow: off }} />
+                  ),
+                ];
+              })}
+              <i data-where="rest" style={{ flexGrow: most - g.local.length - g.origin.length }} />
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** A box for a whole set of ids: ticked when all are, half when some are. */
+function TickAll({
+  ids,
+  ticked,
+  setAll,
+  where,
+  of,
+}: {
+  ids: string[];
+  ticked: ReadonlySet<string>;
+  setAll: (ids: string[], on: boolean) => void;
+  where: string;
+  of: string;
+}) {
+  if (ids.length === 0) return <span className="sweep-tick-all" data-none />;
+  const on = ids.filter((id) => ticked.has(id)).length;
+  return (
+    <label className="sweep-tick-all">
+      <input
+        type="checkbox"
+        checked={on === ids.length}
+        ref={(el) => {
+          if (el) el.indeterminate = on > 0 && on < ids.length;
+        }}
+        onChange={() => setAll(ids, on < ids.length)}
+        aria-label={`${ids.length} merged ${ids.length === 1 ? 'branch' : 'branches'} ${where}, ${of}`}
+      />
+      <b>{ids.length}</b> {where}
+    </label>
+  );
+}
+
 const STATE_WORD = { working: 'working', closed: 'idle, issue closed', idle: 'idle' } as const;
 
 type KindFilter = Kind | 'all';
@@ -621,8 +748,11 @@ function Plan({ plan, ticked, toggle, hot, setHot }: Linked & { toggle: (id: str
   const rows = useMemo(() => rowsOf(plan), [plan]);
   const counts = countsOf(plan);
   const kinds = [...new Set(rows.map((r) => r.kind))];
+  // Branches have their own group above; hundreds of rows here would bury the rest (#337).
   const shown = rows.filter(
-    (r) => (kind === 'all' || r.kind === kind) && (showKept || r.verdict !== 'keep'),
+    (r) =>
+      (kind === 'all' ? r.kind !== 'branch' : r.kind === kind) &&
+      (showKept || r.verdict !== 'keep'),
   );
 
   return (

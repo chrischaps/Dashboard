@@ -13,7 +13,8 @@ import type { Run } from './actions.ts';
 /**
  * What a project lets signald clean when one of its issues closes (`cleanOnClose` in the
  * config). `worktrees`, the default: the whole worktree when Sweep calls it safe, otherwise
- * just its `target/` when that is safe. `targets`: only ever the `target/`, so the worktree
+ * just its `target/` when that is safe; and once the worktree is gone, its branch, here and on
+ * origin, when Sweep calls that safe (#337). `targets`: only ever the `target/`, so the worktree
  * stays. `off`: nothing; Sweep is still there to run by hand.
  */
 export type CleanOnClose = 'worktrees' | 'targets' | 'off';
@@ -27,15 +28,18 @@ export const DEFAULT_CLEAN_ON_CLOSE: CleanOnClose = 'worktrees';
  */
 export const DEFAULT_RETIRE_AFTER_MINUTES = 30;
 
-/** One closed issue's worktree, and what the cleanup made of it. */
+/** One closed issue's worktree, or its branch, and what the cleanup made of it. */
 export interface CleanupPick {
+  /** The worktree's folder; for a branch, where its worktree was. */
   path: string;
   label: string;
   projectId: string;
   issueN: number;
   mode: Exclude<CleanOnClose, 'off'>;
-  /** What went to the executor: the whole worktree, its build output, or nothing. */
-  took: 'worktree' | 'target' | null;
+  /** The branch this pick is about, once its worktree is gone (#337); absent for a worktree. */
+  branch?: string;
+  /** What went to the executor: the whole worktree, its build output, its branch, or nothing. */
+  took: 'worktree' | 'target' | 'branch' | null;
   /** Sweep's verdict on what it took, or on what held it back. */
   verdict: SweepVerdict | null;
   /** Sweep's reason, as the plan gave it: why it's safe, or why it stays. */
@@ -75,7 +79,11 @@ export function reclaimedSince(
   for (const run of runs) {
     if (run.status !== 'done' || !run.endedAt || !isCleanupResult(run.result)) continue;
     if (new Date(run.endedAt) < since) continue;
-    const done = run.result.executed?.report.results.filter((x) => x.outcome === 'done') ?? [];
+    // A branch frees no space, and what the drive gained meanwhile isn't its doing (#337).
+    const done =
+      run.result.executed?.report.results.filter(
+        (x) => x.outcome === 'done' && x.kind !== 'branch',
+      ) ?? [];
     if (done.length === 0) continue;
     count += 1;
     bytes += cleanupFreed(run.result);
@@ -92,9 +100,15 @@ export function cleanupLine(result: unknown): string | null {
   const late = results.filter((x) => x.outcome !== 'done');
   const kept = result.cleanup.picks.filter((p) => !p.took);
   const parts: string[] = [];
-  if (result.executed)
+  const branches = done.filter((x) => x.kind === 'branch');
+  const folders = done.filter((x) => x.kind !== 'branch');
+  if (branches.length)
     parts.push(
-      `reclaimed ${gb(cleanupFreed(result))} from ${done.map((x) => x.label).join(', ') || 'nothing'}`,
+      `deleted ${branches.map((x) => `${x.label}${x.commit ? ` at ${x.commit.slice(0, 8)}` : ''}`).join(', ')}, merged`,
+    );
+  if (result.executed && (folders.length || !branches.length))
+    parts.push(
+      `reclaimed ${gb(cleanupFreed(result))} from ${folders.map((x) => x.label).join(', ') || 'nothing'}`,
     );
   for (const x of late) parts.push(`${x.outcome} ${x.label}: ${x.reason}`);
   for (const p of kept) parts.push(`kept ${p.label}: ${p.reason}`);
