@@ -139,7 +139,7 @@ try {
     G $wt[3] commit --quiet -m 'unmerged work'
     foreach ($n in 3, 4) {
         New-Item -ItemType Directory -Path (Join-Path $wt[$n] 'target\debug') | Out-Null
-        Write-Utf8 (Join-Path $wt[$n] 'target\debug\app.bin') 'x'
+        Write-Utf8 (Join-Path $wt[$n] 'target\debug\app.exe') 'x'
     }
     Remove-Item -LiteralPath $wt[5] -Recurse -Force
     # A cache built today for 3, safe only because nobody is in 3; and a week-old one, which no

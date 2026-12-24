@@ -460,7 +460,7 @@ A worktree is decided as a whole, so one unmerged commit used to keep all of its
 
 | `target/` verdict | When |
 |---|---|
-| `keep` | It's a link, holds tracked files, or isn't git-ignored. A process or Claude session is in the worktree. The worktree is locked, or its issue has a live claim |
+| `keep` | It's a link, holds tracked files or files cargo didn't make (#348), or isn't git-ignored. A process or Claude session is in the worktree. The worktree is locked, or its issue has a live claim |
 | `review` | It was written in the last 24 h, the rule cargo caches follow, since a rebuild costs whoever is working there. Its issue is open, so someone may come back to it. Or the issue's state or the claims can't be read |
 | `safe` | Otherwise. The worktree stays only for what it holds (uncommitted files, unmerged commits, no issue tie), all of it outside the folder |
 
@@ -482,9 +482,18 @@ A `target-*` name proves nothing: a git repo called `target-practice` was listed
 
 `cache-folders.test.ps1` proves each of these, and vitest runs it on Windows.
 
+### What cargo didn't make (#348)
+
+Being git-ignored and called `target/` proved a folder's name, not what was in it. `~/dev/Modular/target` held 16 GB of Soba's films and stems on 2026-12-24. Sweep never takes a main checkout's, but a closed worktree with the same folder would have lost them through cleanup on close. So `Get-ForeignFiles` in `lib.ps1` looks through every `target/` and cache, and one file it can't explain keeps the folder, and holds its worktree at review.
+
+- **It knows cargo's layout, not a person's files.** A list of film and sound types would miss the next kind of work. A name the layout doesn't explain is held, so a mistake costs disk and shows in the reason.
+- **A name counts only where cargo is.** `release`, `build`, `tmp` and `doc` are ordinary words. They pass only in a folder that cargo marked or that holds one of its profiles.
+- **It never opens `deps`, `incremental`, `build` or `.fingerprint`**, where nearly every file is. All 52 cargo folders on Legion took 0.7 s together. Four were held, all rightly: Soba's films, The Capitol's reports and two copied programs, and a FlintKart web build.
+- **It asks again as each delete starts**, for a worktree, a worktree's `target/` and a cache. Caches used to be queued all at once, so the last could wait minutes after its check; each now waits for a free slot first.
+
 ### Build output on a yes (#321)
 
-A `review` verdict on build output is a rebuild's cost, not a risk of loss. Everything that could lose something or break a build is `keep`: a link, tracked or un-ignored files, a process or session, a live lock or claim. What's left at review is an open issue, a day's writes, or claims, sessions or an issue state that couldn't be read. So a `worktree-target` or `cargo-cache` at review can be ticked in the panel. It starts unticked, its box says why it's held, and the confirm step counts it ("2 of them held at review: the next build there starts cold"). signald accepts it by id (`sweepRunsByYes`), and `execute.ps1` runs it when it's named in `-Ids` or `-IdsFile`, never under `-AllSafe`. The live re-check then refuses only `keep`, since `review` is what the user said yes to, and a `target/` whose sessions it can't read (#325). A plan forged to mark one `safe` gets no such pass: only a plan that says `review` does, so the forged-plan cases still skip. A review worktree or session holds work and still can't be ticked.
+A `review` verdict on build output is a rebuild's cost, not a risk of loss. Everything that could lose something or break a build is `keep`: a link, tracked or un-ignored files, files cargo didn't make, a process or session, a live lock or claim. What's left at review is an open issue, a day's writes, or claims, sessions or an issue state that couldn't be read. So a `worktree-target` or `cargo-cache` at review can be ticked in the panel. It starts unticked, its box says why it's held, and the confirm step counts it ("2 of them held at review: the next build there starts cold"). signald accepts it by id (`sweepRunsByYes`), and `execute.ps1` runs it when it's named in `-Ids` or `-IdsFile`, never under `-AllSafe`. The live re-check then refuses only `keep`, since `review` is what the user said yes to, and a `target/` whose sessions it can't read (#325). A plan forged to mark one `safe` gets no such pass: only a plan that says `review` does, so the forged-plan cases still skip. A review worktree or session holds work and still can't be ticked.
 
 ### Merged branches (#337)
 

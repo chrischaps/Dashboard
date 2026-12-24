@@ -149,7 +149,7 @@ try {
     $os = New-Cache $root "target-$($env:OS)"
     $pct = New-Cache $root 'target-%OS%' 'rustc'
     $busy = New-Cache $root 'target-busy'
-    Write-Utf8 "$busy\debug\in-use.bin" 'x'
+    Write-Utf8 "$busy\debug\in-use.exe" 'x'
     $outsideBusy = Join-Path $root 'outside-busy'
     Write-Utf8 "$outsideBusy\precious.txt" "not the cache's`n"
     # Beside the file in use, and at the top, where robocopy /MIR went through it.
@@ -158,7 +158,7 @@ try {
     $outside = Join-Path $root 'outside'
     Write-Utf8 "$outside\precious.txt" "not the cache's`n"
     foreach ($link in 'debug\deps\linked', 'debug\linked', 'linked') { [void](New-Item -ItemType Junction -Path "$ab\$link" -Target $outside) }
-    $long = "$ab\debug\" + (@('a-folder-name-forty-characters-long-xxxx') * 8 -join '\') + '\deep.o'
+    $long = "$ab\debug\deps\" + (@('a-folder-name-forty-characters-long-xxxx') * 8 -join '\') + '\deep.o'
     Write-Utf8 $long 'x'
     Write-Utf8 "$ab\debug\build\pack.idx" 'x'
     [IO.File]::SetAttributes((L "$ab\debug\build\pack.idx"), 'ReadOnly')
@@ -197,7 +197,7 @@ try {
     $dry = @(Invoke-Named $forgedPath @($ab, $repo) -DryRun)
     Check ((Of $dry $ab).outcome -eq 'would-run' -and (Of $dry $ab).reason -eq "delete $ab" -and (Exists $ab)) "a dry run names the folder and deletes nothing: $((Of $dry $ab).reason)"
 
-    $held = [IO.File]::Open("$busy\debug\in-use.bin", 'Open', 'Read', 'None')
+    $held = [IO.File]::Open("$busy\debug\in-use.exe", 'Open', 'Read', 'None')
     $res = @(Invoke-Named $forgedPath (@($ab, $pct, $busy) + @($notCargo | ForEach-Object { $_.path })))
     foreach ($c in $notCargo) {
         $o = Of $res $c.path
@@ -224,7 +224,7 @@ try {
     # ------------------------------------------------------------ one that can't all go
 
     $o = Of $res $busy
-    Check ((Exists "$busy\debug\in-use.bin") -and $o.outcome -eq 'failed') "a cache with a file in use is reported failed: $($o.outcome), $($o.reason)"
+    Check ((Exists "$busy\debug\in-use.exe") -and $o.outcome -eq 'failed') "a cache with a file in use is reported failed: $($o.outcome), $($o.reason)"
     Check ((-not (Exists "$busy\debug\deps")) -and (Exists "$busy\CACHEDIR.TAG")) "  ...what could go went, and cargo's marker stays while the rest does"
     Check (Exists "$outsideBusy\precious.txt") '  ...and the folder its junctions pointed at is untouched'
     $held.Dispose(); $held = $null
