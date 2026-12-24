@@ -279,6 +279,78 @@
   color: var(--ice);
 }
 
+/* Merged branches (#337), a line per repo: tick this machine's, GitHub's, or both. */
+.sweep-repos {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sweep-repo {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 170px 130px minmax(0, 2fr);
+  gap: 4px 14px;
+  align-items: center;
+  min-height: 30px;
+  font-size: 12.5px;
+  border-top: 1px solid var(--edge-faint);
+}
+.sweep-repo[data-all] .sweep-name {
+  color: var(--text-soft);
+}
+
+.sweep-tick-all {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  min-height: 24px;
+  color: var(--text-soft);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.sweep-tick-all[data-none] {
+  cursor: default;
+}
+.sweep-tick-all input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--live);
+}
+.sweep-tick-all b {
+  font-weight: 500;
+  color: var(--bright);
+  font-variant-numeric: tabular-nums;
+}
+
+/* As the strips are: outlined while it only could go, solid once ticked. */
+.sweep-repo-bar {
+  display: flex;
+  height: 8px;
+}
+.sweep-repo-bar i {
+  min-width: 0;
+  flex-basis: 0;
+  box-sizing: border-box;
+  transition: flex-grow var(--t-settle) var(--ease);
+}
+.sweep-repo-bar [data-where='local'] {
+  background: rgb(92 225 255 / 0.16);
+  box-shadow: inset 0 0 0 1px rgb(92 225 255 / 0.4);
+}
+.sweep-repo-bar [data-where='origin'] {
+  background: rgb(182 255 92 / 0.16);
+  box-shadow: inset 0 0 0 1px rgb(182 255 92 / 0.35);
+}
+.sweep-repo-bar [data-where='local'][data-on] {
+  background: var(--ice);
+}
+.sweep-repo-bar [data-where='origin'][data-on] {
+  background: var(--safe);
+}
+
 /* The plan. */
 .sweep-plan-head {
   display: flex;
@@ -490,6 +562,14 @@
 
 /* A phone: the name gets the row; its size, then its evidence, go under it. */
 @media (max-width: 760px) {
+  .sweep-repo {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    padding: 6px 0;
+  }
+  .sweep-repo .sweep-name,
+  .sweep-repo-bar {
+    grid-column: 1 / -1;
+  }
   .sweep-row {
     grid-template-columns: 24px minmax(0, 1fr) auto;
     grid-template-areas:

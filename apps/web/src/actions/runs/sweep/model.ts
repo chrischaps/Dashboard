@@ -30,9 +30,17 @@ export const asPlan = asSweepPlan;
 export const tickable = (i: SweepItem): boolean =>
   (sweepRuns(i) && SWEEP_EXECUTES.includes(i.kind)) || sweepRunsByYes(i);
 
-/** Every safe item Sweep can run is ticked to begin with; review build output waits for a yes. */
+/**
+ * Every safe item Sweep can run is ticked to begin with; review build output waits for a yes.
+ * So do branches, safe as they are (#337): they free no space, there can be hundreds, and those
+ * on origin are shared with the other machines. Their group ticks a repo's at once.
+ */
 export function defaultTicks(plan: SweepPlan): Set<string> {
-  return new Set(plan.items.filter((i) => tickable(i) && i.verdict === 'safe').map((i) => i.id));
+  return new Set(
+    plan.items
+      .filter((i) => tickable(i) && i.verdict === 'safe' && i.kind !== 'branch')
+      .map((i) => i.id),
+  );
 }
 
 export interface Selection {
@@ -41,14 +49,21 @@ export interface Selection {
   ramBytes: number;
   /** Of `count`, the build output held at review that the user ticked (#321). */
   review: number;
+  /** Of `count`, the branches, and of those the ones on origin (#337). */
+  branches: number;
+  onOrigin: number;
 }
 
 export function selectionOf(plan: SweepPlan, ticked: ReadonlySet<string>): Selection {
-  const out = { count: 0, bytes: 0, ramBytes: 0, review: 0 };
+  const out = { count: 0, bytes: 0, ramBytes: 0, review: 0, branches: 0, onOrigin: 0 };
   for (const i of plan.items) {
     if (!ticked.has(i.id) || !tickable(i)) continue;
     out.count++;
     if (i.verdict === 'review') out.review++;
+    if (i.kind === 'branch') {
+      out.branches++;
+      if (i.evidence.where === 'origin') out.onOrigin++;
+    }
     out.bytes += i.sizeBytes ?? 0;
     out.ramBytes += i.ramBytes ?? 0;
   }
@@ -92,6 +107,7 @@ export const KIND_LABEL: Record<Kind, string> = {
   'worktree-target': 'Worktree target/ dirs',
   'cargo-cache': 'Cargo caches',
   session: 'Sessions',
+  branch: 'Branches',
   'repo-target': 'Repo target/ dirs',
   'claude-data': 'Claude data, deleted paths',
 };
@@ -135,6 +151,35 @@ export function stripsByKind(plan: SweepPlan): KindStrips[] {
       };
     })
     .sort((a, b) => b.bytes - a.bytes);
+}
+
+/** One repo's branches (#337): the merged ones, by where they are, and what stays. */
+export interface BranchGroup {
+  repo: string;
+  /** Ids of the safe ones, in this machine's clones and on origin. */
+  local: string[];
+  origin: string[];
+  review: number;
+  keep: number;
+}
+
+/** The repos with a merged branch to delete or one that needs a look, the most first. */
+export function branchGroups(plan: SweepPlan): BranchGroup[] {
+  const groups = new Map<string, BranchGroup>();
+  for (const i of plan.items) {
+    if (i.kind !== 'branch') continue;
+    const repo = i.repo ?? i.path;
+    const g = groups.get(repo) ?? { repo, local: [], origin: [], review: 0, keep: 0 };
+    if (i.verdict === 'review') g.review++;
+    else if (!tickable(i)) g.keep++;
+    else if (i.evidence.where === 'origin') g.origin.push(i.id);
+    else g.local.push(i.id);
+    groups.set(repo, g);
+  }
+  const safe = (g: BranchGroup) => g.local.length + g.origin.length;
+  return [...groups.values()]
+    .filter((g) => safe(g) + g.review > 0)
+    .sort((a, b) => safe(b) - safe(a) || a.repo.localeCompare(b.repo));
 }
 
 /** A session's bar: working, idle on a closed issue (what Sweep can free), or idle otherwise. */
@@ -261,6 +306,24 @@ export function chipsFor(item: SweepItem): EvidenceChip[] {
     const dirty = num(e.cwdDirtyCount);
     if (dirty) out.push({ text: many(dirty, 'uncommitted file'), tone: 'warn' });
     if (!issue) out.push({ text: 'no #N', tone: 'plain' });
+  } else if (item.kind === 'branch') {
+    out.push({ text: e.where === 'origin' ? 'on GitHub' : 'this machine', tone: 'plain' });
+    const pr = e.mergedPr as { number: number; baseRefName?: string | null } | null | undefined;
+    const open = e.openPull as { number: number; role: string } | null | undefined;
+    const after = num(e.commitsAfter);
+    if (typeof e.checkedOutIn === 'string') out.push({ text: 'checked out', tone: 'plain' });
+    if (open) out.push({ text: `${open.role} of open #${open.number}`, tone: 'plain' });
+    if (e.pullsKnown === false) out.push({ text: 'GitHub unread', tone: 'warn' });
+    if (pr) {
+      const elsewhere = pr.baseRefName !== e.defaultBranch;
+      out.push({
+        text: `#${pr.number} merged${elsewhere ? ` into ${pr.baseRefName ?? '?'}` : ''}`,
+        tone: elsewhere ? 'warn' : 'ok',
+      });
+      if (e.exactHead === true) out.push({ text: 'at its merged head', tone: 'ok' });
+      else if (e.inDefault === true) out.push({ text: `in ${e.defaultBranch}`, tone: 'ok' });
+      else if (after) out.push({ text: `${many(after, 'commit')} after it`, tone: 'warn' });
+    }
   } else if (item.kind === 'repo-target') {
     out.push({ text: 'main checkout build', tone: 'plain' });
   } else if (item.kind === 'claude-data') {

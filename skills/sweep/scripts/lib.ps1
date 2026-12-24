@@ -418,8 +418,10 @@ function Get-IssueStates([string]$Owner, [string]$Name, [int[]]$Numbers) {
 # Returns:
 #   Merged   sha -> { number, baseRefName, mergedAt } for each sha that is a merged PR's head
 #   Failure  why a read failed; $null when every sha was read
+# One commit can be the head of two of them, into a feature branch and into the default one: with
+# $DefaultBranch given, the one into that branch is the one returned (#337).
 # SWEEP_TEST_MERGED names a file mapping shas to a PR number (`{ "<sha>": 7 }`).
-function Read-MergedPullRequests([string]$Owner, [string]$Name, [string[]]$Shas) {
+function Read-MergedPullRequests([string]$Owner, [string]$Name, [string[]]$Shas, [string]$DefaultBranch) {
     $read = [pscustomobject]@{ Merged = @{}; Failure = $null }
     $all = @($Shas | Where-Object { $_ -match '^[0-9a-f]{40}$' } | Select-Object -Unique)
     if ($all.Count -eq 0) { return $read }
@@ -443,10 +445,15 @@ function Read-MergedPullRequests([string]$Owner, [string]$Name, [string[]]$Shas)
         }
         $q = 'query($o: String!, $n: String!, ' + ($vars -join ', ') + ') { repository(owner: $o, name: $n) { ' + ($fields -join ' ') + ' } }'
         $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-        $lines = @(); $thrown = $null
-        try { $lines = @(& $gh api graphql -f "query=$q" -f "o=$Owner" -f "n=$Name" @ghArgs 2>&1) } catch { $thrown = $_.Exception.Message }
+        # Twice more when nothing came back at all (#337): one dropped call would hold 40 commits.
+        foreach ($wait in 0, 1, 3) {
+            if ($wait) { Start-Sleep -Seconds $wait }
+            $lines = @(); $thrown = $null
+            try { $lines = @(& $gh api graphql -f "query=$q" -f "o=$Owner" -f "n=$Name" @ghArgs 2>&1) } catch { $thrown = $_.Exception.Message }
+            $outs = @($lines | Where-Object { $_ -isnot [Management.Automation.ErrorRecord] } | ForEach-Object { "$_" }) -join "`n"
+            if ($outs) { break }
+        }
         $ErrorActionPreference = $prev
-        $outs = @($lines | Where-Object { $_ -isnot [Management.Automation.ErrorRecord] } | ForEach-Object { "$_" }) -join "`n"
         $errs = @($lines | Where-Object { $_ -is [Management.Automation.ErrorRecord] } | ForEach-Object { "$_" }) -join ' '
         $data = $null
         try { if ($outs) { $data = ConvertFrom-Json $outs } } catch { $data = $null }
@@ -460,7 +467,8 @@ function Read-MergedPullRequests([string]$Owner, [string]$Name, [string[]]$Shas)
         for ($i = 0; $i -lt $chunk.Count; $i++) {
             $node = $repo."c$i"
             if (-not $node -or -not $node.associatedPullRequests) { continue }
-            $pr = @($node.associatedPullRequests.nodes | Where-Object { $_.merged -and $_.headRefOid -eq $chunk[$i] }) | Select-Object -First 1
+            $prs = @($node.associatedPullRequests.nodes | Where-Object { $_.merged -and $_.headRefOid -eq $chunk[$i] })
+            $pr = @(@($prs | Where-Object { $DefaultBranch -and $_.baseRefName -ceq $DefaultBranch }) + $prs) | Select-Object -First 1
             if ($pr) { $read.Merged[$chunk[$i]] = [ordered]@{ number = [int]$pr.number; baseRefName = $pr.baseRefName; mergedAt = $pr.mergedAt } }
         }
     }
@@ -714,6 +722,235 @@ function Get-WorktreeVerdict($E) {
         return @('safe', "#$($E.issueNumber) is closed and clean; its $($E.git.unmergedCount) commit(s) were merged as pull request #$($E.mergedPr.number), whose head is this HEAD. No live claim, no session.$claimNote$staleNote")
     }
     return @('safe', "#$($E.issueNumber) is closed; clean, nothing unmerged, no live claim, no session.$claimNote$staleNote")
+}
+
+# ---------------------------------------------------------------- branches (#337)
+
+# A branch is finished when GitHub says a pull request merged this very commit into the default
+# branch, the same proof a squash-merged worktree goes by (#300). Everything below gathers what
+# that needs, and what holds a branch whatever its pull request says: a checkout, an open pull
+# request, a claim. Ref names are case-sensitive and PowerShell's @{} isn't, so names that prove
+# something live in one of these, and names that only protect can stay in a @{}, which holds more.
+function New-NameMap { return (New-Object System.Collections.Hashtable ([StringComparer]::Ordinal)) }
+
+# One GraphQL call. $Vars are its string variables, since a query can't hold double quotes (see
+# Invoke-IssueQuery). Data is $null whenever Failure says why it can't be believed. Reached says
+# whether GitHub answered at all: a call that got nothing back is tried twice more, as the issue
+# states are, and an answer, whatever it says, isn't.
+function Invoke-GhQuery([string]$Query, $Vars) {
+    foreach ($wait in 0, 1, 3) {
+        if ($wait) { Start-Sleep -Seconds $wait }
+        $a = Invoke-GhQueryOnce $Query $Vars
+        if ($a.Reached) { break }
+    }
+    return $a
+}
+function Invoke-GhQueryOnce([string]$Query, $Vars) {
+    $gh = $(if ($env:SWEEP_TEST_GH) { $env:SWEEP_TEST_GH } else { 'gh' })
+    $ghArgs = @(foreach ($k in $Vars.Keys) { '-f'; "$k=$($Vars[$k])" })
+    $lines = @(); $code = 0; $thrown = $null
+    $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    try {
+        $global:LASTEXITCODE = 0
+        $lines = @(& $gh api graphql -f "query=$Query" @ghArgs 2>&1)
+        $code = $LASTEXITCODE
+    } catch { $thrown = $_.Exception.Message }
+    $ErrorActionPreference = $prev
+    $outs = @($lines | Where-Object { $_ -isnot [Management.Automation.ErrorRecord] } | ForEach-Object { "$_" }) -join "`n"
+    $errs = @($lines | Where-Object { $_ -is [Management.Automation.ErrorRecord] } | ForEach-Object { "$_" }) -join ' '
+    $data = $null
+    try { if ($outs) { $data = ConvertFrom-Json $outs } } catch { $data = $null }
+    $said = @($(if ($data) { @($data.errors | Where-Object { $_ } | ForEach-Object { [string]$_.message }) }))
+    $failure = $(
+        if ($thrown) { $thrown }
+        elseif ($said.Count) { $said -join '; ' }
+        elseif ($code -ne 0) { if ($errs) { $errs } else { "gh exited $code and said nothing." } }
+        elseif (-not $data -or -not $data.data -or -not $data.data.repository) { 'gh answered with no repository.' }
+        else { $null }
+    )
+    if ($failure) { return [pscustomobject]@{ Data = $null; Failure = (Format-ReadCause $failure); Reached = [bool]$data } }
+    return [pscustomobject]@{ Data = $data.data; Failure = $null; Reached = $true }
+}
+
+# What a repo's pull requests say about all of its branches at once. Returns:
+#   DefaultBranch  as GitHub has it, which a clone's origin/HEAD can lag behind
+#   Mine           whether the signed-in account owns the repo. Sweep deletes nobody else's branches
+#   Open           branch name -> { number, role } for the head and base of every open pull request
+#   Failure        why it couldn't be read; nothing in the repo is safe then
+#   Reached        whether GitHub answered at all
+function Read-RepoPulls([string]$Owner, [string]$Name) {
+    $read = [pscustomobject]@{ DefaultBranch = $null; Mine = $false; Open = @{}; Failure = $null; Reached = $true }
+    if (-not $Owner) { $read.Failure = "its origin isn't on GitHub, so it has no pull requests to read."; return $read }
+    $after = $null
+    do {
+        $vars = [ordered]@{ o = $Owner; n = $Name }
+        if ($after) { $vars.c = $after }
+        $a = Invoke-GhQuery ('query($o: String!, $n: String!, $c: String) { viewer { login } repository(owner: $o, name: $n) { owner { login } defaultBranchRef { name } ' +
+            'openPulls: pullRequests(states: OPEN, first: 100, after: $c) { nodes { number headRefName baseRefName } pageInfo { hasNextPage endCursor } } } }') $vars
+        if ($a.Failure) { $read.Failure = $a.Failure; $read.Reached = $a.Reached; return $read }
+        $repo = $a.Data.repository
+        if (-not $repo.defaultBranchRef -or -not $repo.openPulls) { $read.Failure = "gh's answer had no default branch or no pull requests."; return $read }
+        $read.DefaultBranch = [string]$repo.defaultBranchRef.name
+        $read.Mine = [bool]($a.Data.viewer.login -and $a.Data.viewer.login -eq $repo.owner.login)
+        foreach ($p in @($repo.openPulls.nodes | Where-Object { $_ })) {
+            $read.Open[[string]$p.headRefName] = [ordered]@{ number = [int]$p.number; role = 'head' }
+            if (-not $read.Open.ContainsKey([string]$p.baseRefName)) { $read.Open[[string]$p.baseRefName] = [ordered]@{ number = [int]$p.number; role = 'base' } }
+        }
+        $after = $(if ($repo.openPulls.pageInfo.hasNextPage) { [string]$repo.openPulls.pageInfo.endCursor } else { $null })
+    } while ($after)
+    return $read
+}
+
+# The latest merged pull request made from a branch of each name, for a tip that is no merged
+# head: it says whether the branch was merged at all, and into what. One into the default branch
+# comes first. It proves nothing by itself, as the branch may have moved since, unless its head is
+# the tip. A fork's branch of the same name is another branch.
+function Read-MergedByName([string]$Owner, [string]$Name, [string[]]$Branches, [string]$DefaultBranch) {
+    $read = [pscustomobject]@{ Merged = (New-NameMap); Failure = $null }
+    $all = @($Branches | Where-Object { $_ })
+    for ($at = 0; $at -lt $all.Count; $at += 40) {
+        $chunk = @($all[$at..([math]::Min($at + 39, $all.Count - 1))])
+        $vars = [ordered]@{ o = $Owner; n = $Name }
+        $decl = @(); $fields = @()
+        for ($i = 0; $i -lt $chunk.Count; $i++) {
+            $decl += "`$b${i}: String!"
+            $fields += "b${i}: pullRequests(headRefName: `$b${i}, states: MERGED, first: 20, orderBy: { field: CREATED_AT, direction: DESC }) { nodes { number headRefOid baseRefName mergedAt isCrossRepository } }"
+            $vars["b$i"] = $chunk[$i]
+        }
+        $a = Invoke-GhQuery ('query($o: String!, $n: String!, ' + ($decl -join ', ') + ') { repository(owner: $o, name: $n) { ' + ($fields -join ' ') + ' } }') $vars
+        if ($a.Failure) { $read.Failure = $a.Failure; continue }
+        for ($i = 0; $i -lt $chunk.Count; $i++) {
+            $prs = @($a.Data.repository."b$i".nodes | Where-Object { $_ -and -not $_.isCrossRepository })
+            $pr = @(@($prs | Where-Object { $_.baseRefName -ceq $DefaultBranch }) + $prs) | Select-Object -First 1
+            if ($pr) { $read.Merged[$chunk[$i]] = [ordered]@{ number = [int]$pr.number; headRefOid = $pr.headRefOid; baseRefName = $pr.baseRefName; mergedAt = $pr.mergedAt } }
+        }
+    }
+    return $read
+}
+
+# Branch name -> commit, for this clone's branches and for origin's. $null when it can't be read.
+# A symbolic ref is only another name for a branch, so it isn't one here.
+function Get-LocalBranches([string]$RepoPath) {
+    $r = Invoke-Git $RepoPath @('for-each-ref', '--format=%(objectname) %(refname) %(symref)', 'refs/heads')
+    if ($r.Code -ne 0) { return $null }
+    $map = New-NameMap
+    foreach ($l in $r.Out) { if ($l -match '^([0-9a-f]{40}) refs/heads/(\S+) *$') { $map[$Matches[2]] = $Matches[1] } }
+    return $map
+}
+function Get-OriginBranches([string]$RepoPath) {
+    $r = Invoke-Git $RepoPath @('ls-remote', '--heads', 'origin')
+    if ($r.Code -ne 0) { return $null }
+    $map = New-NameMap
+    foreach ($l in $r.Out) { if ($l -match '^([0-9a-f]{40})\s+refs/heads/(\S+)$') { $map[$Matches[2]] = $Matches[1] } }
+    return $map
+}
+
+# Branches a checkout holds: name -> the folder. `git branch -D` refuses one of these, and
+# `update-ref`, which takes the commit it expects, doesn't look. That is every worktree's branch,
+# the main checkout's too, and the ones a rebase or bisect will come back to, when HEAD is
+# detached and `git worktree list` no longer names them. $null when git can't say.
+function Get-HeldBranches([string]$RepoPath) {
+    $r = Invoke-Git $RepoPath @('worktree', 'list', '--porcelain')
+    $c = Invoke-Git $RepoPath @('rev-parse', '--path-format=absolute', '--git-common-dir')
+    if ($r.Code -ne 0 -or $c.Code -ne 0 -or -not $c.Out.Count) { return $null }
+    $held = @{}
+    $path = $null
+    foreach ($l in $r.Out) {
+        if ($l -match '^worktree (.+)$') { $path = $Matches[1] }
+        elseif ($l -match '^branch refs/heads/(.+)$') { $held[$Matches[1]] = $path }
+    }
+    $common = $c.Out[0]
+    try {
+        $dirs = @($common) + @(Get-ChildItem -LiteralPath (Join-Path $common 'worktrees') -Directory -Force -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+        foreach ($d in $dirs) {
+            foreach ($f in 'rebase-merge\head-name', 'rebase-apply\head-name', 'rebase-merge\update-refs', 'BISECT_START') {
+                $file = Join-Path $d $f
+                if (-not [IO.File]::Exists($file)) { continue }
+                foreach ($l in [IO.File]::ReadAllLines($file)) {
+                    $n = $l.Trim() -replace '^refs/heads/', ''
+                    if ($n -and -not $held.ContainsKey($n)) { $held[$n] = "$d ($(($f -split '\\')[0]) in progress)" }
+                }
+            }
+        }
+    } catch { return $null }
+    return $held
+}
+
+# origin's branches are shared by every clone of it, so one checked out in any of them is held.
+function Get-HeldInClones([string[]]$RepoPaths) {
+    $all = @{}
+    foreach ($p in $RepoPaths) {
+        $held = Get-HeldBranches $p
+        if ($null -eq $held) { return $null }
+        foreach ($k in $held.Keys) { if (-not $all.ContainsKey($k)) { $all[$k] = $held[$k] } }
+    }
+    return $all
+}
+
+function Get-BranchId([string]$Where, $Info, [string]$Branch) {
+    if ($Where -eq 'origin') { return "branch:origin:$("$($Info.owner)/$($Info.name)".ToLowerInvariant()):$Branch" }
+    return "branch:local:$(ConvertTo-NormPath $Info.path):$Branch"
+}
+
+# Names that keep a branch without asking GitHub about its commit.
+function Test-BranchReserved([string]$Branch, $Info, $Pulls) {
+    return $Branch -like 'claim/*' -or $Branch -eq $Pulls.DefaultBranch -or ($Info.defaultRef -and $Branch -eq ($Info.defaultRef -replace '^origin/', ''))
+}
+
+# What Get-BranchVerdict reads about one branch. $Held is Get-HeldBranches (this clone's, or every
+# clone's for origin), $Pulls Read-RepoPulls, $BySha Read-MergedPullRequests, and $ByName
+# Read-MergedByName, asked only about tips $BySha doesn't know.
+function Get-BranchFacts([string]$Where, $Info, [string]$Branch, [string]$Head, $Held, $Pulls, $BySha, $ByName) {
+    $e = [pscustomobject]@{
+        where = $Where; branch = $Branch; head = $Head; defaultBranch = $Pulls.DefaultBranch
+        reserved = (Test-BranchReserved $Branch $Info $Pulls)
+        checkoutsKnown = ($null -ne $Held); checkedOutIn = $(if ($Held -and $Held.ContainsKey($Branch)) { $Held[$Branch] } else { $null })
+        pullsKnown = (-not $Pulls.Failure); openPull = $(if ($Pulls.Open.ContainsKey($Branch)) { $Pulls.Open[$Branch] } else { $null })
+        mergedPr = $null; exactHead = $false; inDefault = $null; commitsAfter = $null
+    }
+    if (-not $e.pullsKnown -or $e.reserved) { return $e }
+    if ($BySha -and $BySha.Merged.ContainsKey($Head)) {
+        $m = $BySha.Merged[$Head]
+        $e.exactHead = $true
+        $e.mergedPr = [ordered]@{ number = $m.number; headRefOid = $Head; baseRefName = $m.baseRefName; mergedAt = $m.mergedAt }
+        return $e
+    }
+    if (-not $BySha -or $BySha.Failure) { $e.pullsKnown = $false; return $e }
+    if ($ByName -and $ByName.Merged.ContainsKey($Branch)) {
+        $e.mergedPr = $ByName.Merged[$Branch]
+        # The same proof by the other road: GitHub doesn't list every pull request under its head
+        # commit (five of Dashboard's 139 on 2026-12-24), and then only the name finds it.
+        if ($e.mergedPr.headRefOid -ceq $Head) { $e.exactHead = $true; return $e }
+        $in = Invoke-Git $Info.path @('merge-base', '--is-ancestor', $Head, "refs/remotes/origin/$($Pulls.DefaultBranch)")
+        $e.inDefault = $(if ($in.Code -eq 0) { $true } elseif ($in.Code -eq 1) { $false } else { $null })
+        $n = Invoke-Git $Info.path @('rev-list', '--count', "$($e.mergedPr.headRefOid)..$Head")
+        if ($n.Code -eq 0 -and $n.Out.Count) { $e.commitsAfter = [int]$n.Out[0] }
+    }
+    elseif (-not $ByName -or $ByName.Failure) { $e.pullsKnown = $false }
+    return $e
+}
+
+# The rules. What holds a branch comes before what its pull request says. Only a merged pull
+# request into the default branch makes one safe, and only while the tip is exactly what it
+# merged, or is in the default branch already. That second half needs a pull request made from
+# this branch: a branch just cut from main has main's tip, which some other pull request merged.
+function Get-BranchVerdict($E) {
+    if ($E.branch -like 'claim/*') { return @('keep', 'A claim branch: only `scripts/issue.sh` ends a claim.') }
+    if ($E.reserved) { return @('keep', 'The default branch.') }
+    if ($E.checkedOutIn) { return @('keep', "Checked out in $($E.checkedOutIn).") }
+    if ($E.openPull) { return @('keep', "The $($E.openPull.role) of open pull request #$($E.openPull.number).") }
+    # PowerShell 5.1 can't hand git a double quote, and reads git's UTF-8 in another code page.
+    if ($E.branch -cnotmatch '^[!#-~]+$') { return @('keep', "Its name holds characters Sweep can't pass to git safely.") }
+    if (-not $E.checkoutsKnown) { return @('review', "Couldn't read which branches are checked out.") }
+    if (-not $E.pullsKnown) { return @('review', "Couldn't read its pull requests from GitHub.") }
+    if (-not $E.mergedPr) { return @('keep', 'No merged pull request has it as its head.') }
+    $n = $E.mergedPr.number
+    if ($E.mergedPr.baseRefName -cne $E.defaultBranch) { return @('review', "Pull request #$n merged it into $($E.mergedPr.baseRefName), not $($E.defaultBranch).") }
+    if ($E.exactHead) { return @('safe', "Merged into $($E.defaultBranch) as pull request #$n, whose head is this very commit.") }
+    if ($E.inDefault) { return @('safe', "Merged into $($E.defaultBranch) as pull request #$n, and its tip is in $($E.defaultBranch)'s history.") }
+    if ($null -eq $E.commitsAfter) { return @('review', "It isn't the head that pull request #$n merged, and that head isn't in this clone to count the commits after it.") }
+    if ($E.commitsAfter -eq 0) { return @('review', "An earlier commit than the head that pull request #$n merged, with none after it.") }
+    return @('review', "$($E.commitsAfter) commit(s) after the head that pull request #$n merged.")
 }
 
 # ---------------------------------------------------------------- caches

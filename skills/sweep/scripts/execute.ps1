@@ -16,6 +16,12 @@
   look at sessions and processes as it starts; the worktree itself is never touched. Desktop sessions are never touched; they're listed for the
   user to close. It never runs `claude purge`.
 
+  A branch (#337) goes only at the commit the plan showed: `git update-ref -d` takes that commit
+  locally, and on origin `git push --force-with-lease` does, so one that moves between the check
+  and the delete stays. Right before each, the checkouts are read again, and the repo's open pull
+  requests when they are -RepoTtlSeconds old. The report keeps each branch's name and commit, and
+  the command that puts it back.
+
   With -Progress it rewrites a small JSON at that path as it goes (#303): the phase, how many
   items are settled of how many, the free space gained so far, and the item in hand. Signal
   reads it every second or two, so a long sweep shows what it is doing and a hung one shows
@@ -43,7 +49,10 @@ param(
     [string[]]$Ids,
     # One id per line: ids are paths, which may hold the commas -Ids splits on (Signal uses this).
     [string]$IdsFile,
+    # Every safe item but the branches: those are named in -Ids, or all taken with -AllBranches
+    # (#337), as there can be hundreds and origin's are shared with other machines.
     [switch]$AllSafe,
+    [switch]$AllBranches,
     [string]$Report,
     # Rewritten as the sweep goes (#303): result.schema.json, $defs.SweepProgress.
     [string]$Progress,
@@ -82,7 +91,7 @@ function Read-WorktreeGit($Wt, $Info) { Add-Read 'worktreeGit'; return Get-Workt
 
 Phase 'plan'
 $planObj = [IO.File]::ReadAllText($Plan, [Text.Encoding]::UTF8) | ConvertFrom-Json
-if (-not $AllSafe -and -not $Ids -and -not $IdsFile) { throw 'Pass -AllSafe, -Ids or -IdsFile.' }
+if (-not $AllSafe -and -not $AllBranches -and -not $Ids -and -not $IdsFile) { throw 'Pass -AllSafe, -AllBranches, -Ids or -IdsFile.' }
 $all = @($planObj.items | ForEach-Object { $_ })
 function Say([string]$m, [string]$c = 'Gray') { Write-Host $m -ForegroundColor $c }
 
@@ -95,19 +104,26 @@ if ($env:SWEEP_TEST_AGENTS -or $env:SWEEP_TEST_ISSUES) { Say '  (test seams on: 
 # `-File` passes `-Ids a,b` as one string, so split on commas too.
 $Ids = @($Ids | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 if ($IdsFile) { $Ids += @([IO.File]::ReadAllLines($IdsFile, [Text.Encoding]::UTF8) | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
-$wanted = @($(if ($AllSafe) { $all | Where-Object { $_.verdict -eq 'safe' } } else { $all | Where-Object { $Ids -contains $_.id } }))
-if (-not $AllSafe) {
+# A branch's id holds its name, and Fix and fix are two branches (#337).
+$wanted = @($(if ($AllSafe -or $AllBranches) { $all | Where-Object { $_.verdict -eq 'safe' -and $(if ($_.kind -eq 'branch') { $AllBranches } else { $AllSafe }) } } else { $all | Where-Object { $(if ($_.kind -eq 'branch') { $Ids -ccontains $_.id } else { $Ids -contains $_.id }) } }))
+if (-not $AllSafe -and -not $AllBranches) {
     foreach ($id in $Ids) { if (-not ($all | Where-Object { $_.id -eq $id })) { Say "  ! not in the plan: $id" 'Red' } }
 }
 
 $results = New-Object System.Collections.ArrayList
 # $CheckMs: of $Ms, how long the live re-check right before it took (#302), where there was one.
 function Add-Result($Item, [string]$Outcome, [string]$Reason, [int64]$Ms = 0, $CheckMs = $null) {
-    [void]$results.Add([ordered]@{
+    $row = [ordered]@{
         id = $Item.id; kind = $Item.kind; label = $Item.label; path = $Item.path
         outcome = $Outcome; reason = $Reason; sizeBytes = $Item.sizeBytes; ramBytes = $Item.ramBytes; ms = $Ms
         checkMs = $(if ($null -ne $CheckMs) { [int64]$CheckMs } else { $null })
-    })
+    }
+    # What it takes to put a branch back (#337).
+    if ($Item.kind -eq 'branch') {
+        $row.branch = $Item.evidence.branch; $row.commit = $Item.evidence.head
+        $row.restore = $(if ($Item.evidence.where -eq 'origin') { "git push origin $($Item.evidence.head):refs/heads/$($Item.evidence.branch)" } else { "git branch $($Item.evidence.branch) $($Item.evidence.head)" })
+    }
+    [void]$results.Add($row)
 }
 
 # ---------------------------------------------------------------- progress (#303)
@@ -407,9 +423,114 @@ function Test-SessionStillSafe($Item, $Read) {
     return $null
 }
 
+# Branches (#337). What belongs to a whole repo is read once for all of its branches, and again
+# once it is $RepoTtlSeconds old: its pull requests, and its branches on origin. Which merged pull
+# request has a commit as its head is asked once per commit, since that can't change. What a
+# checkout holds is read every time, in every clone of the repo for a branch on origin.
+$branchReads = @{}; $shaPulls = @{}; $namePulls = New-NameMap; $cloneCache = $null
+function Get-ClonesOf($Info) {
+    if ($null -eq $script:cloneCache) { $script:cloneCache = @(Get-MainRepos $planObj.root | ForEach-Object { Get-RepoInfo $_ }) }
+    return @(@($Info.path) + @($script:cloneCache | Where-Object { $_.owner -eq $Info.owner -and $_.name -eq $Info.name } | ForEach-Object { $_.path }) | Select-Object -Unique)
+}
+function Get-BranchReads([string]$K, $Info) {
+    $r = $branchReads[$K]
+    if ($r -and ($clock.ElapsedMilliseconds - $r.at) -lt ($RepoTtlSeconds * 1000)) { return $r }
+    Add-Read 'openPrReads'
+    $pulls = Read-RepoPulls $Info.owner $Info.name
+    $branchReads[$K] = [pscustomobject]@{ at = $clock.ElapsedMilliseconds; pulls = $pulls; origin = $(if ($pulls.Mine) { Get-OriginBranches $Info.path } else { $null }) }
+    return $branchReads[$K]
+}
+function Read-ShaPulls($Info, [string[]]$Shas, [string]$DefaultBranch) {
+    $new = @($Shas | Where-Object { $_ -and -not $shaPulls.ContainsKey("$($Info.owner)/$($Info.name)@$_") })
+    if (-not $new.Count) { return }
+    Add-Read 'mergedPrReads'
+    $read = Read-MergedPullRequests $Info.owner $Info.name $new $DefaultBranch
+    foreach ($s in $new) {
+        # One that couldn't be read is asked again next time.
+        if ($read.Merged.ContainsKey($s) -or -not $read.Failure) { $shaPulls["$($Info.owner)/$($Info.name)@$s"] = $read }
+    }
+}
+
+# Every wanted branch's commit in one question a repo, before each is checked in turn.
+function Read-WantedBranches($Items) {
+    foreach ($g in @($Items | Where-Object { $_.kind -eq 'branch' -and $_.evidence.repoPath } | Group-Object { ConvertTo-NormPath $_.evidence.repoPath })) {
+        $k = Get-Fresh $g.Group[0].evidence.repoPath
+        $info = $repoCache[$k]
+        if (-not $info.owner) { continue }
+        $pulls = (Get-BranchReads $k $info).pulls
+        if (-not $pulls.Failure) { Read-ShaPulls $info @($g.Group | ForEach-Object { [string]$_.evidence.head }) $pulls.DefaultBranch }
+    }
+}
+
+# Returns $null when the branch may still go, or why not. Only its name, its place and the commit
+# the plan showed come from the plan, and a forged one gains nothing: the id has to say the same,
+# the commit has to be the live tip, and the verdict is worked out again from live state.
+function Test-BranchStillSafe($Item) {
+    $ev = $Item.evidence
+    if (-not $ev.repoPath -or $ev.where -cnotin 'local', 'origin' -or -not $ev.branch -or $ev.head -cnotmatch '^[0-9a-f]{40}$') { return 'The plan names no branch and commit for it; refusing.' }
+    $k = Get-Fresh $ev.repoPath
+    $info = $repoCache[$k]
+    if (-not $info.owner) { return "Its repo isn't on GitHub, so no pull request can prove it merged." }
+    if ((Get-BranchId $ev.where $info $ev.branch) -cne $Item.id) { return "Its id names another branch than its evidence does; refusing." }
+    $reads = Get-BranchReads $k $info
+    $pulls = $reads.pulls
+    if ($pulls.Failure) { return "Now review: couldn't read its pull requests from GitHub: $($pulls.Failure)" }
+    $clones = @($info.path)
+    if ($ev.where -eq 'origin') {
+        if (-not $pulls.Mine) { return "$($info.owner)/$($info.name) isn't this account's repo; refusing." }
+        # `git push origin` goes to the push URL, which can be set to another repo than the one read.
+        $push = Invoke-Git $info.path @('remote', 'get-url', '--push', '--all', 'origin')
+        if ($push.Code -ne 0 -or -not $push.Out.Count) { return "Couldn't read where origin pushes to." }
+        foreach ($u in $push.Out) {
+            if ($u -notmatch 'github\.com[:/]([^/]+)/(.+?)(\.git)?/?$' -or $Matches[1] -ne $info.owner -or $Matches[2] -ne $info.name) { return "origin pushes to $u, not to $($info.owner)/$($info.name); refusing." }
+        }
+        $clones = @(Get-ClonesOf $info)
+        $tips = $reads.origin
+    }
+    else { $tips = Get-LocalBranches $info.path }
+    if ($null -eq $tips) { return "Couldn't list the branches there." }
+    if (-not $tips.ContainsKey($ev.branch)) { return 'Already gone.' }
+    $tip = $tips[$ev.branch]
+    if ($tip -cne $ev.head) { return "It moved since the plan ($($ev.head.Substring(0,8)) -> $($tip.Substring(0,8)))." }
+    Add-Read 'checkouts'
+    $held = Get-HeldInClones $clones
+    Read-ShaPulls $info @($tip) $pulls.DefaultBranch
+    $bySha = $shaPulls["$($info.owner)/$($info.name)@$tip"]
+    $byName = $null
+    if ($bySha -and -not $bySha.Merged.ContainsKey($tip)) {
+        $nk = "$k@$($ev.branch)"
+        if (-not $namePulls.ContainsKey($nk)) { Add-Read 'mergedPrReads'; $namePulls[$nk] = Read-MergedByName $info.owner $info.name @($ev.branch) $pulls.DefaultBranch }
+        $byName = $namePulls[$nk]
+    }
+    $vr = Get-BranchVerdict (Get-BranchFacts $ev.where $info $ev.branch $tip $held $pulls $bySha $byName)
+    if ($vr[0] -ne 'safe') { return "Now $($vr[0]): $($vr[1])" }
+    return $null
+}
+
+# Deletes one branch at one commit. git itself compares the commit as it deletes, on origin too.
+# Returns the exit code and what git said.
+function Remove-Branch($Ev) {
+    $ref = "refs/heads/$($Ev.branch)"
+    $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    # Nobody is there to answer a sign-in prompt.
+    $asks = @{ GIT_TERMINAL_PROMPT = $env:GIT_TERMINAL_PROMPT; GCM_INTERACTIVE = $env:GCM_INTERACTIVE }
+    $env:GIT_TERMINAL_PROMPT = '0'; $env:GCM_INTERACTIVE = 'never'
+    try {
+        if ($Ev.where -eq 'origin') { $out = & git -C $Ev.repoPath push "--force-with-lease=${ref}:$($Ev.head)" origin ":$ref" 2>&1 }
+        else { $out = & git -C $Ev.repoPath update-ref --no-deref -d $ref $Ev.head 2>&1 }
+        $code = $LASTEXITCODE
+    }
+    finally {
+        foreach ($k in $asks.Keys) { [Environment]::SetEnvironmentVariable($k, $asks[$k]) }
+        $ErrorActionPreference = $prev
+    }
+    return [pscustomobject]@{ Code = $code; Said = (Format-ReadCause ((@($out | ForEach-Object { "$_" })) -join ' ')) }
+}
+
 Say ("SWEEP {0} - re-checking {1} item(s) against live state" -f $(if ($DryRun) { '(dry run)' } else { '' }), $wanted.Count) 'Cyan'
 $approved = New-Object System.Collections.ArrayList
 $stepN = 0
+Read-WantedBranches @($wanted | Where-Object { $_.verdict -eq 'safe' })
 foreach ($i in $wanted) {
     Step-SweepProgress ($stepN++) $i.label
     # A review target/ or cache runs only by name, never under -AllSafe (#321).
@@ -421,6 +542,7 @@ foreach ($i in $wanted) {
         'worktree-target' { Test-WorktreeTargetStillSafe $i -ByYes:$byYes }
         'cargo-cache' { Test-CacheStillSafe $i -ByYes:$byYes }
         'session'     { Test-SessionStillSafe $i $sessionRead }
+        'branch'      { Test-BranchStillSafe $i }
         default       { "Sweep doesn't execute $($i.kind) items." }
     })
     if ($why) { Add-Result $i 'skipped' $why; Say "  skip  $($i.label): $why" 'Yellow' }
@@ -590,6 +712,36 @@ else {
         else { $msg += Get-Leftovers $i.path; Add-Result $i 'failed' "git worktree remove: $msg" $sw.ElapsedMilliseconds $checkMs; Say "  $tag FAILED  $($i.label): $msg" 'Red' }
     }
     foreach ($rp in $touched.Values) { [void](Invoke-Git $rp @('worktree', 'prune')) }
+
+    # ------------------------------------------------------------ branches, one at a time (#337)
+
+    Phase 'branches'
+    $branches = @($approved | Where-Object { $_.kind -eq 'branch' })
+    Start-SweepPhase 'branches' $branches.Count
+    # Read again however fresh phase 1's was: the deletions above can take minutes.
+    $branchReads.Clear()
+    $stepN = 0
+    foreach ($i in $branches) {
+        Step-SweepProgress ($stepN++) $i.label
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        $ev = $i.evidence
+        $why = Test-BranchStillSafe $i
+        $checkMs = $sw.ElapsedMilliseconds
+        if ($why) { Add-Result $i 'skipped' $why $sw.ElapsedMilliseconds $checkMs; Say "  skip  $($i.label): $why" 'Yellow'; continue }
+        # The test seam (branches.test.ps1): a script run between the check and the delete.
+        if ($env:SWEEP_TEST_BEFORE_BRANCH_DELETE) { & $env:SWEEP_TEST_BEFORE_BRANCH_DELETE $ev.where $ev.branch }
+        $d = Remove-Branch $ev
+        if ($d.Code -eq 0) {
+            Add-Result $i 'done' "Deleted $(if ($ev.where -eq 'origin') { 'on origin' } else { 'locally' }) at $($ev.head.Substring(0, 12)). $($i.reason)" $sw.ElapsedMilliseconds $checkMs
+            Say "  deleted $($i.label) at $($ev.head.Substring(0, 12))" 'Green'
+            continue
+        }
+        # Refused because it moved or went meanwhile: that is the lease doing its work, not a failure.
+        $tips = $(if ($ev.where -eq 'origin') { Get-OriginBranches $ev.repoPath } else { Get-LocalBranches $ev.repoPath })
+        $moved = $(if ($null -eq $tips) { $null } elseif (-not $tips.ContainsKey($ev.branch)) { 'Already gone.' } elseif ($tips[$ev.branch] -cne $ev.head) { "It moved as it was about to go ($($ev.head.Substring(0,8)) -> $($tips[$ev.branch].Substring(0,8))), so it stays." } else { $null })
+        if ($moved) { Add-Result $i 'skipped' $moved $sw.ElapsedMilliseconds $checkMs; Say "  skip  $($i.label): $moved" 'Yellow' }
+        else { Add-Result $i 'failed' "git: $($d.Said)" $sw.ElapsedMilliseconds $checkMs; Say "  FAILED  $($i.label): $($d.Said)" 'Red' }
+    }
 
     # ------------------------------------------------------------ phase 4: background sessions
 

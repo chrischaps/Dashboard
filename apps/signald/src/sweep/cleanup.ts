@@ -53,6 +53,18 @@ export interface Candidate {
   mode: Exclude<CleanOnClose, 'off'>;
 }
 
+/** The branch an issue's worktree was on, remembered so it can go once the worktree has (#337). */
+export interface IssueBranch {
+  projectId: string;
+  branch: string;
+  issueN: number;
+  /** Where its worktree was. */
+  path: string;
+}
+
+/** What was last looked at, and what Sweep said of it, by `seenKey`. */
+type Seen = Map<string, { at: number; said: string; finished: boolean }>;
+
 const RETRY_MS = 30 * 60_000;
 
 /**
@@ -67,9 +79,15 @@ const RETRY_MS = 30 * 60_000;
  *   commit merged, no claim, session, process or lock), else its `target/` when that is safe.
  * - `targets`: only the `target/`, which the inventory is asked to list on its own.
  *
+ * Then the branch (#337). While a worktree has it checked out Sweep keeps it, so signald remembers
+ * which branch each issue's worktree was on, and once the worktree is gone, whoever removed it,
+ * asks Sweep about that branch alone, here and on origin. Only `worktrees` mode takes branches. A
+ * restart forgets the ones still waiting; a sweep from the panel finds those.
+ *
  * Whatever Sweep holds back is named, with Sweep's reason, in the run's result and the Stream,
  * and looked at again after `retryMs`: a session the retirer stops, say, frees its worktree. A
- * run that removed anything leaves a note in the Vault, as a sweep from the panel does.
+ * run that removed anything leaves a note in the Vault, as a sweep from the panel does. One that
+ * took only branches leaves none: its run and the Stream keep each branch's name and commit.
  */
 export function cleanupOnClose(options: CleanupOptions): Collector {
   const now = options.now ?? (() => new Date());
@@ -78,8 +96,8 @@ export function cleanupOnClose(options: CleanupOptions): Collector {
   return {
     name: 'cleanup',
     start(ctx) {
-      /** When each worktree was last looked at, and what Sweep said, by path key. */
-      const seen = new Map<string, { at: number; said: string; finished: boolean }>();
+      const seen: Seen = new Map();
+      const known = new Map<string, IssueBranch>();
       let busy = false;
 
       const tick = async () => {
@@ -87,19 +105,29 @@ export function cleanupOnClose(options: CleanupOptions): Collector {
         busy = true;
         try {
           const state = ctx.snapshot();
-          const due = candidates(state, options.mode).filter((c) => {
-            const s = seen.get(key(c.worktree.path));
+          rememberBranches(state, known);
+          const isDue = (k: string) => {
+            const s = seen.get(k);
             return !s || (!s.finished && now().getTime() - s.at >= retryMs);
-          });
-          if (due.length === 0) return;
+          };
+          const due = candidates(state, options.mode).filter((c) => isDue(key(c.worktree.path)));
+          const branches = branchCandidates(state, options.mode, known).filter((b) =>
+            isDue(branchKey(b)),
+          );
+          if (due.length === 0 && branches.length === 0) return;
           const script = sweepScripts(state);
           if (!script) {
             log('no sweep skill is installed, so nothing is cleaned on close');
-            for (const c of due)
-              seen.set(key(c.worktree.path), { at: now().getTime(), said: '', finished: false });
+            const looked = { at: now().getTime(), said: '', finished: false };
+            for (const c of due) seen.set(key(c.worktree.path), looked);
+            for (const b of branches) seen.set(branchKey(b), looked);
             return;
           }
-          await clean(due, script, seen);
+          try {
+            if (due.length) await clean(due, script);
+          } finally {
+            if (branches.length) await cleanBranches(branches, script);
+          }
         } catch (err) {
           log(`failed: ${(err as Error).message}`);
         } finally {
@@ -107,20 +135,41 @@ export function cleanupOnClose(options: CleanupOptions): Collector {
         }
       };
 
-      const clean = async (
-        asked: Candidate[],
-        scripts: { inventory: string; execute: string },
-        seen: Map<string, { at: number; said: string; finished: boolean }>,
-      ) => {
+      /** Runs the inventory and reads the plan it wrote. Throws with what it said when it can't. */
+      const takeInventory = async (args: string[], planPath: string): Promise<SweepPlan> => {
+        const inv = await options.powershell(args);
+        let plan: SweepPlan;
+        try {
+          plan = await readSweepPlan(planPath);
+        } catch {
+          const said = (inv.stderr || inv.stdout).trim();
+          const stale = /TargetsForFile|SkipClaudeData|SkipBranches|OnlyBranchesFile/.test(said)
+            ? ' The installed sweep skill is older than signald: sync ~/.claude/skills/sweep from skills/sweep.'
+            : '';
+          throw new Error(
+            `inventory.ps1 wrote no plan (exit ${inv.exitCode}).${stale} ${said.slice(-500)}`,
+          );
+        }
+        if (sweepPlanHash(plan.items) !== plan.planHash)
+          throw new Error("the inventory's plan doesn't hash to the hash it carries");
+        return plan;
+      };
+
+      const filesFor = async (stamp: string) => {
         await mkdir(options.dir, { recursive: true });
-        const stamp = `cleanup-${now().getTime()}`;
-        const files = {
-          plan: join(options.dir, `${stamp}.plan.json`),
-          targetsFor: join(options.dir, `${stamp}.targets.txt`),
-          ids: join(options.dir, `${stamp}.ids.txt`),
-          report: join(options.dir, `${stamp}.report.json`),
-          progress: join(options.dir, `${stamp}.progress.json`),
+        const at = (name: string) => join(options.dir, `${stamp}.${name}`);
+        return {
+          plan: at('plan.json'),
+          ids: at('ids.txt'),
+          report: at('report.json'),
+          progress: at('progress.json'),
+          targetsFor: at('targets.txt'),
+          branches: at('branches.txt'),
         };
+      };
+
+      const clean = async (asked: Candidate[], scripts: Scripts) => {
+        const files = await filesFor(`cleanup-${now().getTime()}`);
         const targetsOnly = asked.filter((c) => c.mode === 'targets').map((c) => c.worktree.path);
         await writeFile(files.targetsFor, targetsOnly.join('\n'), 'utf8');
         const inventoryArgs = [
@@ -134,6 +183,8 @@ export function cleanupOnClose(options: CleanupOptions): Collector {
           // Cleanup takes only worktrees and their target/, so it skips the `claude purge`
           // dry runs, which took 9-17 minutes of every inventory (#304).
           '-SkipClaudeData',
+          // Nor the branches: those are asked about on their own, once their worktree is gone.
+          '-SkipBranches',
         ];
         log(`#${asked.map((c) => c.issueN).join(', #')} closed: taking an inventory`);
         // Looked at now, whatever happens next: an inventory that fails waits `retryMs` too,
@@ -142,21 +193,7 @@ export function cleanupOnClose(options: CleanupOptions): Collector {
           const k = key(c.worktree.path);
           seen.set(k, { at: now().getTime(), said: seen.get(k)?.said ?? '', finished: false });
         }
-        const inv = await options.powershell(inventoryArgs);
-        let plan: SweepPlan;
-        try {
-          plan = await readSweepPlan(files.plan);
-        } catch {
-          const said = (inv.stderr || inv.stdout).trim();
-          const stale = /TargetsForFile|SkipClaudeData/.test(said)
-            ? ' The installed sweep skill is older than signald: sync ~/.claude/skills/sweep from skills/sweep.'
-            : '';
-          throw new Error(
-            `inventory.ps1 wrote no plan (exit ${inv.exitCode}).${stale} ${said.slice(-500)}`,
-          );
-        }
-        if (sweepPlanHash(plan.items) !== plan.planHash)
-          throw new Error("the inventory's plan doesn't hash to the hash it carries");
+        const plan = await takeInventory(inventoryArgs, files.plan);
 
         // The inventory takes minutes, and a project turned off or limited meanwhile is off or
         // limited now (#324). It's looked at afresh on the next tick, under what it says then.
@@ -167,14 +204,66 @@ export function cleanupOnClose(options: CleanupOptions): Collector {
         });
         if (due.length === 0) return;
 
-        const picks = pick(plan, due);
+        await carryOut(plan, pick(plan, due), inventoryArgs, files, scripts);
+      };
+
+      /**
+       * The branches of closed issues whose worktree is gone (#337): an inventory of those
+       * branches alone, which takes seconds, and the safe ones to the executor.
+       */
+      const cleanBranches = async (asked: IssueBranch[], scripts: Scripts) => {
+        const projects = ctx.snapshot().projects;
+        const files = await filesFor(`cleanup-branches-${now().getTime()}`);
+        await writeFile(
+          files.branches,
+          asked.map((b) => `${projects[b.projectId]!.path}\t${b.branch}`).join('\n'),
+          'utf8',
+        );
+        const args = [
+          ...PS,
+          '-File',
+          scripts.inventory,
+          '-Out',
+          files.plan,
+          '-OnlyBranchesFile',
+          files.branches,
+        ];
+        for (const b of asked) {
+          const k = branchKey(b);
+          seen.set(k, { at: now().getTime(), said: seen.get(k)?.said ?? '', finished: false });
+        }
+        const plan = await takeInventory(args, files.plan);
+        const picks: CleanupPick[] = [];
+        for (const b of asked) {
+          if (options.mode(b.projectId) !== 'worktrees') {
+            seen.delete(branchKey(b));
+            continue;
+          }
+          const p = pickBranch(plan, b);
+          if (p) picks.push(p);
+          // Nothing left of it here or on origin, unless something couldn't be read.
+          else if (plan.warnings.length === 0) known.delete(branchKey(b));
+        }
+        await carryOut(plan, picks, args, files, scripts);
+      };
+
+      /** Hands what was picked to the executor, by id, and records the run and its report. */
+      const carryOut = async (
+        plan: SweepPlan,
+        picks: CleanupPick[],
+        inventoryArgs: string[],
+        files: Awaited<ReturnType<typeof filesFor>>,
+        scripts: Scripts,
+      ) => {
         const at = now().getTime();
         const changed: CleanupPick[] = [];
         for (const p of picks) {
-          const k = key(p.path);
+          const k = seenKey(p);
           const said = `${p.took ?? 'kept'}|${p.reason}`;
           if (seen.get(k)?.said !== said) changed.push(p);
-          seen.set(k, { at, said, finished: p.took !== null });
+          // A branch may have gone from one place and stayed in the other, so it's asked about
+          // again until the inventory finds nothing left of it.
+          seen.set(k, { at, said, finished: p.took !== null && !p.branch });
         }
         const ids = idsFor(plan, picks);
         // Held back for the same reason as last time: nothing new to say.
@@ -243,7 +332,7 @@ export function cleanupOnClose(options: CleanupOptions): Collector {
           for (const r of report.results)
             if (r.outcome !== 'done') {
               const p = picks.find((x) => itemIds(plan, x).includes(r.id));
-              if (p) seen.set(key(p.path), { at, said: `skipped|${r.reason}`, finished: false });
+              if (p) seen.set(seenKey(p), { at, said: `skipped|${r.reason}`, finished: false });
             }
           options.runs.finish(
             run.id,
@@ -251,12 +340,14 @@ export function cleanupOnClose(options: CleanupOptions): Collector {
             await concludeCleanup({ vaultDir: options.vaultDir, now }, run.id, plan, picks, report),
           );
           log(
-            `freed ${Math.round(Math.max(0, report.freedBytes) / 1024 ** 2)} MB: ` +
+            (onlyBranches(picks)
+              ? 'branches: '
+              : `freed ${Math.round(Math.max(0, report.freedBytes) / 1024 ** 2)} MB: `) +
               report.results.map((r) => `${r.label ?? r.id} ${r.outcome}`).join(', '),
           );
         } catch (e) {
           for (const p of picks)
-            if (p.took) seen.set(key(p.path), { at, said: 'failed', finished: false });
+            if (p.took) seen.set(seenKey(p), { at, said: 'failed', finished: false });
           options.runs.finish(run.id, 'failed', {
             error: e instanceof Error ? e.message : String(e),
             cleanup: { trigger: 'issue-closed', picks },
@@ -274,7 +365,7 @@ export function cleanupOnClose(options: CleanupOptions): Collector {
 
 /**
  * A cleanup's result from its executor's report: what stayed of the closed issues' worktrees,
- * and a note in the Vault when anything went. Also how a restart finishes a cleanup whose report
+ * and a note in the Vault when anything but a branch went. Also how a restart finishes a cleanup whose report
  * outlived signald (#327).
  */
 export async function concludeCleanup(
@@ -286,9 +377,12 @@ export async function concludeCleanup(
 ): Promise<CleanupResult> {
   const mine = new Set(picks.map((p) => key(p.path)));
   const kept = sweepKept({
-    items: plan.items.filter((i) => mine.has(key(worktreeOf(i) ?? ''))),
+    // A plan of branches holds only the ones asked about (#337).
+    items: plan.items.filter((i) => i.kind === 'branch' || mine.has(key(worktreeOf(i) ?? ''))),
   });
   const executed: SweepExecuted = { planRunId: runId, report, kept, note: null };
+  // No note for branches alone: the run keeps each name, commit and restore command.
+  if (onlyBranches(picks)) return { cleanup: { trigger: 'issue-closed', picks }, executed };
   const dir = deps.vaultDir();
   if (!dir) executed.noteError = 'there is no Vault folder to write the note to';
   else if (report.results.some((r) => r.outcome === 'done')) {
@@ -341,8 +435,13 @@ export function cleanModes(options: {
 
 const PS = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass'];
 
+interface Scripts {
+  inventory: string;
+  execute: string;
+}
+
 /** The installed sweep skill's two scripts, or null when it isn't there or predates #277. */
-function sweepScripts(state: Snapshot): { inventory: string; execute: string } | null {
+function sweepScripts(state: Snapshot): Scripts | null {
   const skill = Object.values(state.skills).find((s) => s.name === 'sweep');
   if (!skill) return null;
   const dir = join(dirname(skill.path), 'scripts');
@@ -375,6 +474,90 @@ export function candidates(
     out.push({ worktree: w, issueN: w.issueN, mode: m });
   }
   return out.sort((a, b) => a.worktree.path.localeCompare(b.worktree.path));
+}
+
+const branchKey = (b: Pick<IssueBranch, 'projectId' | 'branch'>) =>
+  `branch|${b.projectId}|${b.branch}`;
+
+/** What a pick is remembered by: its worktree's path, or its branch. */
+const seenKey = (p: CleanupPick) =>
+  p.branch ? branchKey({ projectId: p.projectId, branch: p.branch }) : key(p.path);
+
+/** Whether a pass was about branches and no worktree (#337). */
+const onlyBranches = (picks: CleanupPick[]) => picks.length > 0 && picks.every((p) => p.branch);
+
+/** Notes the branch of every worktree tied to an issue, for when the worktree is gone (#337). */
+export function rememberBranches(state: Snapshot, known: Map<string, IssueBranch>): void {
+  for (const w of Object.values(state.worktrees)) {
+    if (w.issueN == null || w.onDefault || !w.branch) continue;
+    const b = { projectId: w.projectId, branch: w.branch, issueN: w.issueN, path: w.path };
+    known.set(branchKey(b), b);
+  }
+}
+
+/**
+ * The remembered branches to ask Sweep about: their worktree is gone, their issue is closed, no
+ * open PR is from or into them, and their project lets a cleanup take whole worktrees.
+ */
+export function branchCandidates(
+  state: Snapshot,
+  mode: (projectId: string) => CleanOnClose,
+  known: ReadonlyMap<string, IssueBranch>,
+): IssueBranch[] {
+  const held = new Set<string>();
+  for (const w of Object.values(state.worktrees))
+    if (w.branch) held.add(branchKey({ projectId: w.projectId, branch: w.branch }));
+  for (const p of Object.values(state.pulls)) {
+    if (p.state !== 'open') continue;
+    held.add(branchKey({ projectId: p.projectId, branch: p.headRef }));
+    held.add(branchKey({ projectId: p.projectId, branch: p.baseRef }));
+  }
+  return [...known]
+    .filter(
+      ([k, b]) =>
+        !held.has(k) &&
+        state.projects[b.projectId] !== undefined &&
+        state.issues[issueKey(b.projectId, b.issueN)]?.state === 'closed' &&
+        // Last, as it reads the config files.
+        mode(b.projectId) === 'worktrees',
+    )
+    .map(([, b]) => b)
+    .sort((a, b) => a.path.localeCompare(b.path));
+}
+
+/** A branch's items in a plan of the branches asked about: this clone's, and origin's. */
+const branchItems = (
+  plan: Pick<SweepPlan, 'items'>,
+  b: Pick<IssueBranch, 'projectId' | 'branch'>,
+): SweepItem[] =>
+  plan.items.filter(
+    (i) =>
+      i.kind === 'branch' &&
+      i.evidence.branch === b.branch &&
+      i.repo?.toLowerCase() === b.projectId.toLowerCase(),
+  );
+
+/**
+ * What to take of a branch: whichever of its two places Sweep calls safe. Null when the plan has
+ * neither, so there is nothing left to take.
+ */
+export function pickBranch(plan: Pick<SweepPlan, 'items'>, b: IssueBranch): CleanupPick | null {
+  const items = branchItems(plan, b);
+  if (items.length === 0) return null;
+  const safe = items.filter((i) => i.verdict === 'safe' && !i.action.manual);
+  const why = safe[0] ?? items.find((i) => i.verdict === 'review') ?? items[0]!;
+  return {
+    path: b.path,
+    label: b.branch,
+    projectId: b.projectId,
+    issueN: b.issueN,
+    mode: 'worktrees',
+    branch: b.branch,
+    took: safe.length ? 'branch' : null,
+    verdict: why.verdict,
+    reason: why.reason,
+    sizeBytes: null,
+  };
 }
 
 /** The worktree an item belongs to: its own path, or a target/'s worktree. */
@@ -441,6 +624,10 @@ export function pick(plan: Pick<SweepPlan, 'items'>, due: Candidate[]): CleanupP
 /** The plan items a pick hands to the executor. */
 function itemIds(plan: Pick<SweepPlan, 'items'>, p: CleanupPick): string[] {
   const at = key(p.path);
+  if (p.took === 'branch')
+    return branchItems(plan, { projectId: p.projectId, branch: p.branch ?? '' })
+      .filter((i) => i.verdict === 'safe' && !i.action.manual)
+      .map((i) => i.id);
   if (p.took === 'worktree')
     return plan.items.filter((i) => i.kind === 'worktree' && key(i.path) === at).map((i) => i.id);
   if (p.took === 'target')

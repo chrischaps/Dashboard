@@ -41,7 +41,9 @@ export function sweepNote(input: {
   const done = of('done');
   // A worktree that lost only its target/ wasn't removed, and the note doesn't say it was (#254).
   const targets = done.filter((r) => r.kind === 'worktree-target');
-  const removed = done.filter((r) => r.kind !== 'worktree-target');
+  // Branches go in a table of their own, with what puts each back (#337).
+  const branches = done.filter((r) => r.kind === 'branch');
+  const removed = done.filter((r) => r.kind !== 'worktree-target' && r.kind !== 'branch');
   const skipped = of('skipped');
   const failed = [...of('failed'), ...of('refused')];
   const workCount = workKept(kept);
@@ -77,7 +79,7 @@ export function sweepNote(input: {
   );
   if (ram > 0) add(`- **${size(ram)} RAM** from the background sessions it stopped.`);
   add(
-    `- ${removed.length} removed, ${targets.length} worktree target/ cleared, ${skipped.length} skipped because live state changed, ${failed.length} failed.`,
+    `- ${removed.length} removed, ${targets.length} worktree target/ cleared, ${branches.length > 0 ? `${branches.length} merged branches deleted, ` : ''}${skipped.length} skipped because live state changed, ${failed.length} failed.`,
     '',
     'Every item was checked again against live state just before it ran: worktrees by',
     '`git worktree remove` (never `--force`) and `git worktree prune`, background sessions by',
@@ -101,6 +103,20 @@ export function sweepNote(input: {
       '|---|---|',
     );
     for (const r of targets) add(`| ${cell(r.label ?? r.id)} | ${itemSize(r)} |`);
+  }
+  if (branches.length > 0) {
+    add(
+      '',
+      `## Merged branches deleted: ${branches.length}`,
+      '',
+      'Each went only at the commit a merged pull request had as its head, or that the default branch already holds.',
+      'The command puts one back while its commit is still here; after that, `git fetch origin pull/<n>/head` gets it from GitHub.',
+      '',
+      '| Branch | To put it back |',
+      '|---|---|',
+    );
+    for (const r of branches)
+      add(`| ${cell(r.label ?? r.id)} | \`${cell(r.restore ?? r.commit ?? '?')}\` |`);
   }
   if (skipped.length > 0) {
     add('', '## Skipped: live state changed since the plan', '');

@@ -4,7 +4,7 @@
 
 .DESCRIPTION
   Nothing here changes state. It runs `claude agents --json`, git (status, rev-list,
-  cherry, worktree list, ls-remote), `gh api graphql`, `claude purge --dry-run` and
+  cherry, worktree list, for-each-ref, ls-remote), `gh api graphql`, `claude purge --dry-run` and
   `robocopy /L`, and writes one JSON object that matches result.schema.json.
 
 .EXAMPLE
@@ -22,7 +22,13 @@ param(
     [string]$TargetsForFile,
     # Leave out Claude data for missing paths and its `claude purge` dry runs (#304). Signal's
     # cleanup on close takes only worktrees and their target/, so it has no use for them.
-    [switch]$SkipClaudeData
+    [switch]$SkipClaudeData,
+    # Leave out branches, and the questions to GitHub they take (#337).
+    [switch]$SkipBranches,
+    # List these branches, local and on origin, and nothing else: a file of `<repo path><tab><branch>`
+    # lines (#337). Signal's cleanup on close asks for a closed issue's own branch this way once
+    # its worktree is gone. It sizes no folder, so it takes seconds.
+    [string]$OnlyBranchesFile
 )
 
 . (Join-Path $PSScriptRoot 'lib.ps1')
@@ -53,12 +59,24 @@ if ($sessionRead.Failure) {
     [void]$warnings.Add("Couldn't read Claude sessions, so none are listed, and nothing one may be using can be called safe: $($sessionRead.Failure)")
 }
 
+$onlyBranches = $null
+if ($OnlyBranchesFile) {
+    $onlyBranches = New-NameMap
+    foreach ($l in [IO.File]::ReadAllLines($OnlyBranchesFile, [Text.Encoding]::UTF8)) {
+        $at = $l.IndexOf("`t")
+        if ($at -gt 0) { $onlyBranches["$(ConvertTo-NormPath $l.Substring(0, $at))`t$($l.Substring($at + 1))"] = $true }
+    }
+    $sessions = @()
+    $SkipClaudeData = $true
+}
+
 Phase 'repos and worktrees'
 $repos = @{}
 $worktrees = New-Object System.Collections.ArrayList
 foreach ($rp in (Get-MainRepos $Root)) {
     $info = Get-RepoInfo $rp
     $repos[(ConvertTo-NormPath $rp)] = $info
+    if ($onlyBranches) { continue }
     foreach ($wt in (Get-Worktrees $rp)) {
         if ($wt.bare) { continue }
         [void]$worktrees.Add([pscustomobject]@{ repo = $info; wt = $wt })
@@ -66,8 +84,8 @@ foreach ($rp in (Get-MainRepos $Root)) {
 }
 
 # Only what cargo marked as its own: a repo or a folder of notes can have the name too (#326).
-$caches = @(Get-ChildItem -LiteralPath $Root -Directory -Filter 'target-*' | ForEach-Object { $_.FullName } | Where-Object { -not (Get-NotCargoCacheReason $_) })
-$repoTargets = @($repos.Values | ForEach-Object {
+$caches = @(Get-ChildItem -LiteralPath $Root -Directory -Filter 'target-*' | Where-Object { -not $onlyBranches } | ForEach-Object { $_.FullName } | Where-Object { -not (Get-NotCargoCacheReason $_) })
+$repoTargets = @($repos.Values | Where-Object { -not $onlyBranches } | ForEach-Object {
     $info = $_
     Get-RepoTargets $info.path | ForEach-Object { $_ | Add-Member -NotePropertyName repo -NotePropertyValue $info -PassThru }
 })
@@ -256,7 +274,7 @@ foreach ($w in $worktrees) {
     $action = $(if ($gone) {
         [ordered]@{ type = 'worktree-prune'; manual = $false; command = @('git', '-C', $w.repo.path, 'worktree', 'prune'); note = "$($lockNote)Drops the record of a worktree whose folder is gone." }
     } else {
-        [ordered]@{ type = 'worktree-remove'; manual = $false; command = @('git', '-C', $w.repo.path, 'worktree', 'remove', $w.wt.path); note = "$($lockNote)git refuses if anything is uncommitted; the branch is kept." }
+        [ordered]@{ type = 'worktree-remove'; manual = $false; command = @('git', '-C', $w.repo.path, 'worktree', 'remove', $w.wt.path); note = "$($lockNote)git refuses if anything is uncommitted; the branch is kept, as an item of its own once nothing has it checked out." }
     })
     # A worktree that stays has its target/ decided on its own (#254). A safe one needs no such
     # item: its target/ goes with it. Bytes are counted once, on whichever item owns them, so
@@ -355,6 +373,95 @@ foreach ($rt in $repoTargets) {
     })
 }
 
+# Branches (#337), this clone's and, where the signed-in account owns the repo, origin's. Two
+# clones of one repo share its branches on origin, so those are listed once, and one checked out
+# in either clone is held. A repo that isn't on GitHub has no pull request to prove anything by.
+if (-not $SkipBranches) {
+    Phase 'branches'
+    $clones = @{}
+    foreach ($rk in $repos.Keys) {
+        if (-not $repos[$rk].owner) { continue }
+        $slug = "$($repos[$rk].owner)/$($repos[$rk].name)"
+        if (-not $clones.ContainsKey($slug)) { $clones[$slug] = New-Object System.Collections.ArrayList }
+        [void]$clones[$slug].Add($repos[$rk])
+    }
+    # A call to a GitHub that isn't there can take a minute to fail. Two repos in a row without an
+    # answer, and the rest aren't asked: forty of those would be most of an hour (#337).
+    $silent = 0; $silence = $null
+    foreach ($slug in @($clones.Keys | Sort-Object)) {
+        $infos = @($clones[$slug] | Sort-Object path)
+        # What is asked for, when only some branches are: by name, in any clone of this repo.
+        $asked = $null
+        if ($onlyBranches) {
+            $asked = New-NameMap
+            foreach ($info in $infos) {
+                $prefix = "$(ConvertTo-NormPath $info.path)`t"
+                foreach ($k in $onlyBranches.Keys) { if ($k.StartsWith($prefix, [StringComparison]::Ordinal)) { $asked[$k.Substring($prefix.Length)] = $true } }
+            }
+            if (-not $asked.Count) { continue }
+        }
+        $first = $infos[0]
+        if ($silent -ge 2) { $pulls = [pscustomobject]@{ DefaultBranch = $null; Mine = $false; Open = @{}; Failure = "not asked, as GitHub didn't answer for the last two repos: $silence"; Reached = $false } }
+        else {
+            $pulls = Read-RepoPulls $first.owner $first.name
+            if ($pulls.Reached) { $silent = 0 } else { $silent++; $silence = $pulls.Failure }
+        }
+        if ($pulls.Failure) { [void]$warnings.Add("Couldn't read pull requests for ${slug}, so no branch there can be called safe, and the ones on origin aren't listed: $($pulls.Failure)") }
+
+        $found = New-Object System.Collections.ArrayList
+        foreach ($info in $infos) {
+            $tips = Get-LocalBranches $info.path
+            if ($null -eq $tips) { [void]$warnings.Add("Couldn't list the branches of $($info.path)."); continue }
+            $held = Get-HeldBranches $info.path
+            foreach ($b in @($tips.Keys | Sort-Object -CaseSensitive)) { [void]$found.Add([pscustomobject]@{ where = 'local'; info = $info; branch = $b; head = $tips[$b]; held = $held }) }
+        }
+        if ($pulls.Mine) {
+            $tips = Get-OriginBranches $first.path
+            if ($null -eq $tips) { [void]$warnings.Add("Couldn't list the branches of ${slug} on origin.") }
+            else {
+                $held = Get-HeldInClones @($infos | ForEach-Object { $_.path })
+                foreach ($b in @($tips.Keys | Sort-Object -CaseSensitive)) { [void]$found.Add([pscustomobject]@{ where = 'origin'; info = $first; branch = $b; head = $tips[$b]; held = $held }) }
+            }
+        }
+        # Origin's is every clone's; a local one belongs to the clone it was asked for in.
+        if ($asked) { $found = @($found | Where-Object { $(if ($_.where -eq 'origin') { $asked.ContainsKey($_.branch) } else { $onlyBranches.ContainsKey("$(ConvertTo-NormPath $_.info.path)`t$($_.branch)") }) }) }
+
+        # GitHub is asked only about branches nothing else decides, and by name only about those
+        # whose tip isn't a merged head.
+        $bySha = $null; $byName = $null
+        if (-not $pulls.Failure) {
+            $open = @($found | Where-Object { -not (Test-BranchReserved $_.branch $_.info $pulls) -and -not $pulls.Open.ContainsKey($_.branch) -and -not ($_.held -and $_.held.ContainsKey($_.branch)) })
+            $bySha = Read-MergedPullRequests $first.owner $first.name @($open | ForEach-Object { $_.head }) $pulls.DefaultBranch
+            $names = New-NameMap
+            foreach ($f in $open) { if (-not $bySha.Merged.ContainsKey($f.head)) { $names[$f.branch] = $true } }
+            $byName = $(if ($bySha.Failure) { $null } else { Read-MergedByName $first.owner $first.name @($names.Keys) $pulls.DefaultBranch })
+            $cause = $(if ($bySha.Failure) { $bySha.Failure } else { $byName.Failure })
+            if ($cause) { [void]$warnings.Add("Couldn't read merged pull requests for ${slug}, so a branch there that isn't known to be merged stays in review: $cause") }
+        }
+        foreach ($f in $found) {
+            $e = Get-BranchFacts $f.where $f.info $f.branch $f.head $f.held $pulls $bySha $byName
+            $vr = Get-BranchVerdict $e
+            $onOrigin = ($f.where -eq 'origin')
+            $ref = "refs/heads/$($f.branch)"
+            [void]$items.Add([ordered]@{
+                id = (Get-BranchId $f.where $f.info $f.branch); kind = 'branch'; verdict = $vr[0]; reason = $vr[1]
+                label = $(if ($onOrigin) { "origin/$($f.branch)" } else { $f.branch }); path = $f.info.path; repo = $slug
+                issue = $null; sizeBytes = $null; ramBytes = $null
+                evidence = [ordered]@{
+                    repoPath = $f.info.path; where = $f.where; branch = $f.branch; head = $f.head; defaultBranch = $e.defaultBranch
+                    checkoutsKnown = $e.checkoutsKnown; checkedOutIn = $e.checkedOutIn; pullsKnown = $e.pullsKnown; openPull = $e.openPull
+                    mergedPr = $e.mergedPr; exactHead = $e.exactHead; inDefault = $e.inDefault; commitsAfter = $e.commitsAfter
+                }
+                action = $(if ($onOrigin) {
+                    [ordered]@{ type = 'branch-delete'; manual = $false; command = @('git', '-C', $f.info.path, 'push', "--force-with-lease=${ref}:$($f.head)", 'origin', ":$ref"); note = 'Deletes the branch on GitHub, only while it is still at this commit.' }
+                } else {
+                    [ordered]@{ type = 'branch-delete'; manual = $false; command = @('git', '-C', $f.info.path, 'update-ref', '--no-deref', '-d', $ref, $f.head); note = 'Deletes the branch in this clone, only while it is still at this commit.' }
+                })
+            })
+        }
+    }
+}
+
 # `claude purge <path>` resolves a path to the project that contains it, so a deleted
 # worktree's path purges its *main repo's* data. Only a plan that names the missing
 # path itself is ever offered, and only for review.
@@ -394,7 +501,7 @@ foreach ($v in 'safe', 'review', 'keep') {
     $byVerdict[$v] = [ordered]@{ count = $sel.Count; bytes = (SumOf $sel 'sizeBytes'); ramBytes = (SumOf $sel 'ramBytes') }
 }
 $byKind = [ordered]@{}
-foreach ($k in 'session', 'worktree', 'worktree-target', 'cargo-cache', 'repo-target', 'claude-data') {
+foreach ($k in 'session', 'worktree', 'worktree-target', 'cargo-cache', 'branch', 'repo-target', 'claude-data') {
     $sel = @($items | Where-Object { $_.kind -eq $k })
     $byKind[$k] = [ordered]@{ count = $sel.Count; bytes = (SumOf $sel 'sizeBytes'); ramBytes = (SumOf $sel 'ramBytes')
         safeCount = @($sel | Where-Object { $_.verdict -eq 'safe' }).Count; safeBytes = (SumOf @($sel | Where-Object { $_.verdict -eq 'safe' }) 'sizeBytes') }
@@ -438,7 +545,7 @@ Write-Host ("  review  {0,3} items  {1,10}   <- work in them, you decide" -f $by
 Write-Host ("  keep    {0,3} items  {1,10}" -f $byVerdict.keep.count, (& $gb $byVerdict.keep.bytes)) -ForegroundColor DarkGray
 $idle = @($items | Where-Object { $_.kind -eq 'session' -and $_.verdict -eq 'safe' })
 Write-Host ("  idle sessions on closed issues: {0}, holding {1} of RAM" -f $idle.Count, (& $gb (SumOf $idle 'ramBytes')))
-foreach ($k in 'worktree', 'worktree-target', 'cargo-cache', 'session', 'repo-target', 'claude-data') {
+foreach ($k in 'worktree', 'worktree-target', 'cargo-cache', 'session', 'branch', 'repo-target', 'claude-data') {
     $sel = @($items | Where-Object { $_.kind -eq $k } | Sort-Object @{ e = { @{ safe = 0; review = 1; keep = 2 }[$_.verdict] } }, @{ e = { -1 * [double]$(if ($_.sizeBytes) { $_.sizeBytes } elseif ($_.ramBytes) { $_.ramBytes } else { 0 }) } })
     if ($sel.Count -eq 0) { continue }
     Write-Host ''

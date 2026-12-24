@@ -806,6 +806,115 @@ describe.skipIf(process.platform !== 'win32')("Sweep's read of the sessions", ()
   }, 300_000);
 });
 
+// Only a branch a pull request merged is ever deleted, and only at the commit it merged; and one
+// worktree's work is proved merged or named (skills/sweep/scripts/branches.test.ps1, #337).
+describe.skipIf(process.platform !== 'win32')("Sweep's branches", () => {
+  it('go only on proof, here and on origin, and stay when they move', async () => {
+    const test = join(SCRIPTS, 'branches.test.ps1');
+    expect(existsSync(test)).toBe(true);
+    const out = await spawn('powershell.exe', [
+      '-NoProfile',
+      '-NonInteractive',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-File',
+      test,
+    ]);
+    if (out.exitCode !== 0) console.log(out.stdout, out.stderr);
+    expect(out.stdout).toMatch(/\d+ passed\s*$/);
+    expect(out.exitCode).toBe(0);
+  }, 300_000);
+});
+
+/** A branch item as inventory.ps1 writes one (#337). */
+const branchItem = (
+  where: 'local' | 'origin',
+  name: string,
+  verdict: SweepItem['verdict'],
+  reason: string,
+  evidence: Record<string, unknown> = {},
+): SweepItem =>
+  item({
+    id: `branch:${where}:${where === 'origin' ? 'chris/app' : 'c:/dev/app'}:${name}`,
+    kind: 'branch',
+    verdict,
+    reason,
+    label: where === 'origin' ? `origin/${name}` : name,
+    path: 'C:/dev/app',
+    repo: 'chris/app',
+    sizeBytes: null,
+    evidence: { where, branch: name, head: 'a'.repeat(40), commitsAfter: null, ...evidence },
+    action: { type: 'branch-delete', manual: false, command: ['git'], note: '' },
+  });
+
+describe('merged branches (#337)', () => {
+  it('run when safe and never at review, which can hold commits', () => {
+    const safe = branchItem('origin', 'done', 'safe', 'Merged into main as pull request #7.');
+    const late = branchItem('local', 'late', 'review', '2 commit(s) after the head', {
+      commitsAfter: 2,
+    });
+    expect(sweepRuns(safe) && SWEEP_EXECUTES.includes(safe.kind)).toBe(true);
+    expect(sweepRuns(late) || sweepRunsByYes(late)).toBe(false);
+  });
+
+  it('are kept under what they are, and only commits after the merge count as work', () => {
+    const kept = sweepKept({
+      items: [
+        branchItem('local', 'main', 'keep', 'The default branch.'),
+        // A folder's name can hold a word another reason goes by.
+        branchItem('local', 'x', 'keep', 'Checked out in C:/dev/locked-uncommitted.'),
+        branchItem('local', 'y', 'keep', 'No merged pull request has it as its head.'),
+        branchItem('origin', 'z', 'keep', 'The base of open pull request #9.'),
+        branchItem(
+          'local',
+          'late',
+          'review',
+          '2 commit(s) after the head that pull request #4 merged.',
+          { commitsAfter: 2 },
+        ),
+        branchItem('local', 'f', 'review', 'Pull request #5 merged it into feature/x, not main.'),
+        branchItem('local', 'u', 'review', "Couldn't read its pull requests from GitHub."),
+      ],
+    });
+    expect(kept.map((k) => [k.why, k.holdsWork]).sort()).toEqual(
+      [
+        ['a branch checked out somewhere', false],
+        ['a branch no pull request merged', false],
+        ["an open pull request's branch", false],
+        ['commits after the merge', true],
+        ["couldn't be checked", false],
+        ['merged into another branch', false],
+        ['the default branch', false],
+      ].sort(),
+    );
+    expect(workKept(kept)).toBe(1);
+  });
+
+  it('go in a table of their own in the note, with the command that puts each back', () => {
+    const plan = planOf([branchItem('origin', 'done', 'safe', 'Merged.')]);
+    const restore = `git push origin ${'a'.repeat(40)}:refs/heads/done`;
+    const report = {
+      ...REPORT(plan.planHash),
+      results: [
+        {
+          id: 'branch:origin:chris/app:done',
+          kind: 'branch',
+          label: 'origin/done',
+          outcome: 'done' as const,
+          reason: 'Deleted.',
+          branch: 'done',
+          commit: 'a'.repeat(40),
+          restore,
+        },
+      ],
+    };
+    const note = sweepNote({ plan, report, kept: [], date: new Date('2026-12-24T12:00:00') });
+    expect(note.markdown).toContain('## Merged branches deleted: 1');
+    expect(note.markdown).toContain(`| origin/done | \`${restore}\` |`);
+    expect(note.markdown).not.toContain('## Removed');
+  });
+});
+
 describe('review build output, on a yes (#321)', () => {
   it('is build output at review, never work, a kept item or one done by hand', () => {
     expect(sweepRunsByYes(FRESH_TARGET)).toBe(true);

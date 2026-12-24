@@ -116,13 +116,14 @@ switch ($mode) {
     $env:SWEEP_TEST_GH_ANSWERS = $script_
     $env:SWEEP_TEST_GH_CALLS = $calls
 
-    # One inventory, on the given answers. Returns the plan, and the calls gh took.
+    # One inventory, on the given answers. Returns the plan, and the calls gh took, which are the
+    # issue states' alone: branches.test.ps1 has the branches (#337).
     function Plan([string[]]$Answers) {
         Write-Utf8 $script_ ($Answers -join "`n")
         Remove-Item -LiteralPath $calls -ErrorAction SilentlyContinue
         $path = Join-Path $root ('plan-' + [guid]::NewGuid().ToString('N').Substring(0, 6) + '.json')
         $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'inventory.ps1') -Root $root -Out $path *> $null
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'inventory.ps1') -Root $root -Out $path -SkipBranches *> $null
         $ErrorActionPreference = $prev
         $p = [IO.File]::ReadAllText($path, [Text.Encoding]::UTF8) | ConvertFrom-Json
         return [pscustomobject]@{

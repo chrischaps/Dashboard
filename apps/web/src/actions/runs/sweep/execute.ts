@@ -56,6 +56,7 @@ const STEP_NOUN: Record<SweepPhase, string> = {
   caches: 'folder',
   targets: 'target/',
   worktrees: 'worktree',
+  branches: 'branch',
   sessions: 'session',
   reporting: '',
 };
@@ -91,12 +92,17 @@ export interface ReportSummary {
   wouldFreeBytes: number;
   /** The worktrees that stayed and lost only their target/ (#254), or would on a dry run. */
   targets: { count: number; bytes: number };
+  /** The merged branches deleted, or that would be, and how many of them on origin (#337). */
+  branches: { count: number; onOrigin: number };
 }
 
 export function summaryOf(report: SweepReport): ReportSummary {
   const n = (o: string) => report.results.filter((r) => r.outcome === o).length;
   const targets = report.results.filter(
     (r) => r.kind === 'worktree-target' && (r.outcome === 'done' || r.outcome === 'would-run'),
+  );
+  const branches = report.results.filter(
+    (r) => r.kind === 'branch' && (r.outcome === 'done' || r.outcome === 'would-run'),
   );
   return {
     done: n('done'),
@@ -112,6 +118,10 @@ export function summaryOf(report: SweepReport): ReportSummary {
     targets: {
       count: targets.length,
       bytes: targets.reduce((s, r) => s + (r.sizeBytes ?? 0), 0),
+    },
+    branches: {
+      count: branches.length,
+      onOrigin: branches.filter((r) => r.id.startsWith('branch:origin:')).length,
     },
   };
 }

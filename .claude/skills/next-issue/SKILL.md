@@ -97,7 +97,16 @@ scripts/issue.sh land <n>
 
 `land` runs the repo's verify command from `scripts/issue.conf`. In push mode it catches up with the base branch, pushes fast-forward only and releases the claim; exit 3 is a conflict to resolve before landing again. In pr mode it pushes the branch and opens a PR; the claim stays until the PR merges and closes the issue, and then the release-claim workflow (`.github/workflows/release-claim.yml`) clears it within a minute, with the next session start's `reap` as a backstop. No one runs `release` after a merge.
 
-Post a closing comment on the issue saying what was built and how it was verified. Then remove your worktree from the main checkout (`git worktree remove ../<repo>-<n>`).
+Post a closing comment on the issue saying what was built and how it was verified. Once your work has merged, prove it before you remove the worktree. Git can't see a squash merge, so merged commits still look like they would be lost. On Windows, with the `sweep` skill installed:
+
+```bash
+git fetch origin
+powershell -NoProfile -ExecutionPolicy Bypass -File ~/.claude/skills/sweep/scripts/check-worktree.ps1 -Path <worktree>
+```
+
+- **Exit 0:** everything in it is merged, and the output names the pull request for each commit. Remove it from the main checkout (`git worktree remove ../<repo>-<n>`). If a tool stops to ask Chris first, put this output in the question.
+- **Exit 1:** it names what isn't merged: a commit, an uncommitted file, or a git-ignored file. Leave the worktree, and bring Chris that.
+- **Exit 2, or no such script:** you don't know. Leave the worktree and say so.
 
 ## 6. Present and leave a trail
 

@@ -18,6 +18,8 @@ export type SweepKind =
   /** The target/ of a worktree that stays: its build output, decided apart from it (#254). */
   | 'worktree-target'
   | 'cargo-cache'
+  /** A branch, in one clone or on origin; safe once a merged pull request proves it (#337). */
+  | 'branch'
   | 'repo-target'
   | 'claude-data';
 
@@ -98,6 +100,7 @@ export const SWEEP_EXECUTES: readonly SweepKind[] = [
   'worktree-target',
   'cargo-cache',
   'session',
+  'branch',
 ];
 
 /** Body of `POST /api/sweep/execute`. */
@@ -132,6 +135,10 @@ export interface SweepResult {
   ms?: number;
   /** Of `ms`, the live re-check right before the delete or remove (#302); null where none. */
   checkMs?: number | null;
+  /** A branch's name and commit, and the git command that puts it back (#337). */
+  branch?: string;
+  commit?: string;
+  restore?: string;
 }
 
 /** What `execute.ps1` writes (result.schema.json, `$defs.SweepReport`). */
@@ -164,8 +171,9 @@ export interface SweepReport {
 export interface SweepKept {
   verdict: 'review' | 'keep';
   /**
-   * A review worktree or session: someone's uncommitted or unmerged work. Other review items
-   * (a cache written today, Claude data for a deleted path) need a look but hold no work.
+   * A review worktree or session: someone's uncommitted or unmerged work. So is a branch with
+   * commits after the head its pull request merged (#337). Other review items (a cache written
+   * today, Claude data for a deleted path) need a look but hold no work.
    */
   holdsWork: boolean;
   /** `uncommitted files`, `a live claim`… */
@@ -200,6 +208,14 @@ export function isSweepExecuted(result: unknown): result is SweepExecuted {
 // Reasons name issues, sessions and counts; these say what kind of reason each one is, so 82
 // kept items read as a handful of lines. Anything else keeps its own reason, digits folded.
 const WHY: [RegExp, string][] = [
+  // Branches (#337), first: a branch's name or folder can hold any of the words below.
+  [/^Checked out in /, 'a branch checked out somewhere'],
+  [/^The (head|base) of open pull request/, "an open pull request's branch"],
+  [/^No merged pull request/, 'a branch no pull request merged'],
+  [/^The default branch/, 'the default branch'],
+  [/^A claim branch/, 'a claim branch'],
+  [/after the head that pull request/, 'commits after the merge'],
+  [/^Pull request #\d+ merged it into/, 'merged into another branch'],
   [/uncommitted/i, 'uncommitted files'],
   [/not in origin|commit\(s\) not in|unmerged/i, 'commits not merged'],
   [/live claim/i, 'a live claim'],
@@ -231,7 +247,11 @@ export function sweepKept(
   for (const i of plan.items) {
     if (i.verdict === 'safe' || asked.has(i.id)) continue;
     const why = keptWhy(i.reason);
-    const holdsWork = i.verdict === 'review' && (i.kind === 'worktree' || i.kind === 'session');
+    const holdsWork =
+      i.verdict === 'review' &&
+      (i.kind === 'worktree' ||
+        i.kind === 'session' ||
+        (i.kind === 'branch' && Number(i.evidence.commitsAfter ?? 0) > 0));
     const key = `${i.verdict}|${holdsWork}|${why}`;
     const g = groups.get(key) ?? {
       verdict: i.verdict,
@@ -264,13 +284,15 @@ export const workKept = (kept: readonly SweepKept[]): number =>
 // written to the event table, so a hundred-item sweep doesn't push the Stream's window out.
 
 /** The executor's phases, in the order it runs them. */
-export type SweepPhase = 'checking' | 'caches' | 'targets' | 'worktrees' | 'sessions' | 'reporting';
+export type SweepPhase =
+  'checking' | 'caches' | 'targets' | 'worktrees' | 'branches' | 'sessions' | 'reporting';
 
 export const SWEEP_PHASE_LABEL: Record<SweepPhase, string> = {
   checking: 're-checking against live state',
   caches: 'deleting build caches',
   targets: 'clearing kept worktrees’ target/',
   worktrees: 'removing worktrees',
+  branches: 'deleting merged branches',
   sessions: 'stopping background sessions',
   reporting: 'measuring the drive',
 };

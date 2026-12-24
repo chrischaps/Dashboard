@@ -28,7 +28,17 @@ import { runsOf } from '../actions/runs.js';
 import { validateConfigLayer } from '../registry/config.js';
 import { Store } from '../store/store.js';
 import { describe as describeEvent } from '../store/describe.js';
-import { candidates, cleanModes, cleanupOnClose, idsFor, pick } from './cleanup.js';
+import {
+  branchCandidates,
+  candidates,
+  cleanModes,
+  cleanupOnClose,
+  idsFor,
+  pick,
+  pickBranch,
+  rememberBranches,
+  type IssueBranch,
+} from './cleanup.js';
 import { sweepPlanHash } from './hash.js';
 
 const P = 'chrischaps/flint';
@@ -98,6 +108,29 @@ function item(
   };
 }
 
+/** A branch item as inventory.ps1 writes one (#337). */
+function branchItem(
+  where: 'local' | 'origin',
+  name: string,
+  verdict: SweepItem['verdict'],
+  reason: string,
+  repo = P,
+): SweepItem {
+  return {
+    id: `branch:${where}:${where === 'origin' ? repo : 'c:/users/chris/dev/flint'}:${name}`,
+    kind: 'branch',
+    verdict,
+    reason,
+    label: where === 'origin' ? `origin/${name}` : name,
+    path: 'C:/Users/chris/dev/Flint',
+    repo,
+    issue: null,
+    sizeBytes: null,
+    evidence: { where, branch: name, head: 'c'.repeat(40) },
+    action: { type: 'branch-delete', manual: false, command: ['git'], note: '' },
+  };
+}
+
 const flint = (): CleanOnClose => 'worktrees';
 
 describe('candidates', () => {
@@ -122,6 +155,83 @@ describe('candidates', () => {
       worktree(218, { path: `${WT}/other`, onDefault: true }),
     ]);
     expect(candidates(s, flint)).toEqual([]);
+  });
+});
+
+describe("a closed issue's branch (#337)", () => {
+  const LAUNCHED = 'worktree-signal-218-ab12';
+  const project = { id: P, name: 'Flint', path: 'C:/Users/chris/dev/Flint' };
+  const known = (s: Snapshot) => {
+    const map = new Map<string, IssueBranch>();
+    rememberBranches(s, map);
+    return map;
+  };
+  const setting = (state: 'open' | 'closed' = 'closed') => {
+    const s = fixture({ 218: state }, [worktree(218, { branch: LAUNCHED })]);
+    s.projects[P] = project as never;
+    return s;
+  };
+
+  it('waits for its worktree to go, whoever removes it', () => {
+    const s = setting();
+    const map = known(s);
+    expect(branchCandidates(s, flint, map)).toEqual([]);
+    s.worktrees = {};
+    expect(branchCandidates(s, flint, map)).toEqual([
+      { projectId: P, branch: LAUNCHED, issueN: 218, path: `${WT}/signal-218-ab12` },
+    ]);
+    // Checked out again, somewhere else: held again.
+    s.worktrees.x = worktree(218, { path: `${WT}/again`, branch: LAUNCHED });
+    expect(branchCandidates(s, flint, map)).toEqual([]);
+  });
+
+  it('is left while its issue is open, while an open PR is from it or into it, or by the config', () => {
+    const open = setting('open');
+    const openMap = known(open);
+    open.worktrees = {};
+    expect(branchCandidates(open, flint, openMap)).toEqual([]);
+
+    const s = setting();
+    const map = known(s);
+    s.worktrees = {};
+    for (const mode of ['targets', 'off'] as const)
+      expect(branchCandidates(s, () => mode, map)).toEqual([]);
+    const pr = { projectId: P, n: 300, state: 'open' };
+    s.pulls[`${P}#300`] = { ...pr, headRef: LAUNCHED, baseRef: 'main' } as never;
+    expect(branchCandidates(s, flint, map)).toEqual([]);
+    s.pulls[`${P}#300`] = { ...pr, headRef: 'other', baseRef: LAUNCHED } as never;
+    expect(branchCandidates(s, flint, map)).toEqual([]);
+    s.pulls[`${P}#300`] = { ...pr, state: 'merged', headRef: LAUNCHED, baseRef: 'main' } as never;
+    expect(branchCandidates(s, flint, map)).toHaveLength(1);
+  });
+
+  it('never notes the default branch, or a worktree tied to no issue', () => {
+    const s = fixture({ 218: 'closed' }, [
+      worktree(218, { branch: 'main', onDefault: true }),
+      worktree(219, { branch: 'spike', issueN: null }),
+    ]);
+    expect(known(s).size).toBe(0);
+  });
+
+  it("takes only its own branch, only where it's safe", () => {
+    const b: IssueBranch = { projectId: P, branch: LAUNCHED, issueN: 218, path: 'x' };
+    const plan = {
+      items: [
+        branchItem('local', LAUNCHED, 'safe', 'Merged into main as pull request #7.'),
+        branchItem('origin', LAUNCHED, 'review', '1 commit(s) after the head'),
+        branchItem('local', 'issue-9', 'safe', 'Merged into main as pull request #8.'),
+        branchItem('origin', LAUNCHED, 'safe', 'Merged.', 'chrischaps/other'),
+      ],
+    };
+    const p = pickBranch(plan, b)!;
+    expect(p).toMatchObject({ took: 'branch', verdict: 'safe', branch: LAUNCHED, issueN: 218 });
+    expect(idsFor(plan, [p])).toEqual([plan.items[0]!.id]);
+
+    const held = { items: [plan.items[1]!] };
+    const kept = pickBranch(held, b)!;
+    expect(kept).toMatchObject({ took: null, verdict: 'review' });
+    expect(idsFor(held, [kept])).toEqual([]);
+    expect(pickBranch({ items: [] }, b)).toBeNull();
   });
 });
 
@@ -322,6 +432,52 @@ describe('cleanupOnClose', () => {
     store.close();
   });
 
+  it('a branch cleanup finished after a restart leaves no note either (#327, #337)', async () => {
+    const store = Store.open({ path: ':memory:' });
+    const LAUNCHED = 'worktree-signal-218-ab12';
+    const state = fixture({ 218: 'closed' }, [worktree(218, { branch: LAUNCHED })]);
+    state.projects[P] = { id: P, name: 'Flint', path: 'C:/Users/chris/dev/Flint' } as never;
+    const items = [
+      branchItem('local', LAUNCHED, 'safe', 'Merged into main as pull request #7.'),
+      branchItem('origin', LAUNCHED, 'review', '1 commit(s) after the head'),
+    ];
+    const { calls, powershell } = setup(items, state);
+    const vault = join(dir, 'vault');
+    mkdirSync(vault);
+    let mode = 'off' as CleanOnClose;
+    const collector = cleanupOnClose({
+      mode: () => mode,
+      powershell: async (args) => {
+        const out = await powershell(args);
+        return calls.length === 2 ? new Promise(() => {}) : out;
+      },
+      runs: runsOf(store),
+      dir: join(dir, 'sweep'),
+      vaultDir: () => vault,
+      intervalMs: 5,
+      log: () => {},
+    });
+    // The first look notes the branch; then the worktree goes, removed by someone else.
+    const stop = await collector.start({ ...contextFor(store, 'cleanup'), snapshot: () => state });
+    state.worktrees = {};
+    mode = 'worktrees';
+    await vi.waitFor(() => expect(calls).toHaveLength(2), 10_000);
+    await stop();
+
+    const [run] = await endInterruptedActions({
+      store,
+      runs: runsOf(store),
+      vaultDir: () => vault,
+      now: () => new Date('2026-11-05T21:00:00'),
+    });
+    expect(run!.status).toBe('done');
+    const result = run!.result as CleanupResult;
+    expect(result.cleanup.picks).toMatchObject([{ branch: LAUNCHED, took: 'branch' }]);
+    expect(result.executed?.kept.map((k) => k.labels)).toEqual([[`origin/${LAUNCHED}`]]);
+    expect(readdirSync(vault)).toEqual([]);
+    store.close();
+  });
+
   it('sweeps a closed issue once, by id, and leaves a note in the Vault', async () => {
     const store = Store.open({ path: ':memory:' });
     const state = fixture({ 218: 'closed', 219: 'open' });
@@ -389,6 +545,87 @@ describe('cleanupOnClose', () => {
     expect(line).toBe(
       'action global:sweep · cleanup on close · reclaimed 26.0 GB from signal-218-ab12/target · done',
     );
+    store.close();
+  });
+
+  it('takes the branch once the worktree is gone, here and on origin, without a note (#337)', async () => {
+    const store = Store.open({ path: ':memory:' });
+    const LAUNCHED = 'worktree-signal-218-ab12';
+    const state = fixture({ 218: 'closed' }, [worktree(218, { branch: LAUNCHED })]);
+    state.projects[P] = { id: P, name: 'Flint', path: 'C:/Users/chris/dev/Flint' } as never;
+    const tree = item('worktree', 218, 'safe', '#218 is closed; clean.', GB);
+    const items = [tree];
+    const { calls, powershell } = setup(items, state);
+    const vault = join(dir, 'vault');
+    mkdirSync(vault);
+    let clock = new Date('2026-11-05T21:00:00').getTime();
+    const collector = cleanupOnClose({
+      mode: flint,
+      powershell: async (args) => {
+        const out = await powershell(args);
+        // The worktree goes, and the snapshot hears of it, as the worktrees collector would tell it.
+        if (args.some((a) => a.endsWith('execute.ps1')) && items[0] === tree) {
+          delete state.worktrees[`${WT}/signal-218-ab12`];
+          items.splice(
+            0,
+            1,
+            branchItem('local', LAUNCHED, 'safe', 'Merged into main as pull request #7.'),
+            branchItem('origin', LAUNCHED, 'safe', 'Merged into main as pull request #7.'),
+          );
+        }
+        return out;
+      },
+      runs: runsOf(store),
+      dir: join(dir, 'sweep'),
+      vaultDir: () => vault,
+      intervalMs: 5,
+      retryMs: 30 * 60_000,
+      now: () => new Date(clock),
+      log: () => {},
+    });
+    const stop = await collector.start({ ...contextFor(store, 'cleanup'), snapshot: () => state });
+    const ended = () => Object.values(store.snapshot().runs).filter((r) => r.status === 'done');
+    await vi.waitFor(() => expect(ended()).toHaveLength(2), 10_000);
+
+    expect(calls.map((c) => c.script)).toEqual([
+      'inventory.ps1',
+      'execute.ps1',
+      'inventory.ps1',
+      'execute.ps1',
+    ]);
+    const arg = (n: number, name: string) => {
+      const a = calls[n]!.args;
+      return readFileSync(a[a.indexOf(name) + 1]!, 'utf8');
+    };
+    expect(calls[0]!.args).toContain('-SkipBranches');
+    expect(arg(2, '-OnlyBranchesFile')).toBe(`C:/Users/chris/dev/Flint\t${LAUNCHED}`);
+    expect(arg(3, '-IdsFile').split('\n')).toEqual(items.map((i) => i.id));
+
+    const run = ended().find((r) => r.args.includes(calls[3]!.args.at(-1)!))!;
+    const result = run.result as CleanupResult;
+    expect(isCleanupResult(result)).toBe(true);
+    expect(run).toMatchObject({ projectId: P, issueN: 218 });
+    expect(result.executed).toMatchObject({ note: null });
+    expect(result.executed?.noteError).toBeUndefined();
+    expect(readdirSync(vault)).toHaveLength(1);
+    expect(cleanupLine(result)).toBe(
+      `cleanup on close · deleted ${LAUNCHED}, origin/${LAUNCHED}, merged`,
+    );
+    // The day's reclaim is the worktree's alone: a branch frees nothing.
+    expect(reclaimedSince(ended(), new Date('2026-11-05T00:00:00'))).toMatchObject({
+      worktrees: 1,
+      runs: 1,
+    });
+
+    // Asked about once more, half an hour on; with nothing left of it, never again.
+    items.splice(0);
+    clock += 31 * 60_000;
+    await vi.waitFor(() => expect(calls).toHaveLength(5), 10_000);
+    clock += 31 * 60_000;
+    await new Promise((r) => setTimeout(r, 60));
+    await stop();
+    expect(calls).toHaveLength(5);
+    expect(ended()).toHaveLength(2);
     store.close();
   });
 
