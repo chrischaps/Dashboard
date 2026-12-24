@@ -525,7 +525,7 @@ describe('the routes', () => {
 
   it.each([
     ['this machine', 'http://127.0.0.1:4317/api/sweep/execute'],
-    ['a plain address on the tailnet', 'https://100.67.228.23/x'],
+    ['a plain address on the tailnet', 'https://100.64.0.1/x'],
     ['a look-alike', 'https://fcm.googleapis.com.evil.example/x'],
     ['another port', 'https://fcm.googleapis.com:8443/x'],
     ['not https', 'http://fcm.googleapis.com/x'],
@@ -591,7 +591,7 @@ describe('isPushEndpoint', () => {
     'https://user@fcm.googleapis.com/x',
     'https://fcm.googleapis.com.evil.example/x',
     'https://127.0.0.1:4317/api',
-    'https://100.67.228.23/x',
+    'https://100.64.0.1/x',
     'not a url',
   ])('refuses %s', (url) => expect(isPushEndpoint(url)).toBe(false));
 });
