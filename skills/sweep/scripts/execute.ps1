@@ -11,8 +11,8 @@
   fresh check finds nothing that keeps it (a process, a session, a live lock or claim). Worktrees go through
   `git worktree remove` (never --force, never rm -rf) and `git worktree prune`, after the
   git-ignored folder links inside (pnpm's junctions) are unlinked, since git follows them.
-  Cargo caches, and the git-ignored target/ inside a worktree being removed, are
-  deleted in parallel. So is the target/ of a worktree that stays (#254), each after one more
+  Cargo caches, and each git-ignored target/ inside a worktree being removed, are
+  deleted in parallel. So is each target/ of a worktree that stays (#254, #349), each after one more
   look at sessions and processes as it starts; the worktree itself is never touched. Any of these
   folders that holds a file cargo didn't make (#348) stays, looked for again right before each delete. Desktop sessions are never touched; they're listed for the
   user to close. It never runs `claude purge`.
@@ -300,7 +300,7 @@ function Get-LiveCachePlaces {
         $places = New-Object System.Collections.ArrayList
         foreach ($rp in (Get-MainRepos $planObj.root)) {
             $k = Get-Fresh $rp
-            [void]$places.Add([pscustomobject]@{ path = $rp; kind = 'repo'; label = (Split-Path -Leaf $rp); facts = $null; key = $k; wt = $null })
+            [void]$places.Add([pscustomobject]@{ path = $rp; kind = 'repo'; label = (Get-RepoLabel $rp $planObj.root); facts = $null; key = $k; wt = $null })
             foreach ($wt in $wtCache[$k]) {
                 if ($wt.bare) { continue }
                 [void]$places.Add([pscustomobject]@{ path = $wt.path; kind = 'worktree'; label = (Split-Path -Leaf $wt.path); facts = $null; key = $k; wt = $wt })
@@ -332,8 +332,9 @@ function Test-CacheStillSafe($Item, [switch]$ByYes) {
     return $null
 }
 
-# The target/ of a worktree that stays (#254). Whatever the plan's path and evidence say, it
-# must be the target/ directly inside a linked worktree that git lists for this repo, so a
+# A target/ of a worktree that stays (#254). Whatever the plan's path and evidence say, it must
+# be one that the inventory's own search finds, live, in a linked worktree that git lists for this
+# repo: the target/ at its root, or a git-ignored one beside a tracked Cargo.toml (#349). So a
 # forged plan can't aim the deletion at a main checkout or anywhere else.
 function Test-WorktreeTargetStillSafe($Item, [switch]$Quick, [switch]$ByYes) {
     $ev = $Item.evidence
@@ -343,10 +344,13 @@ function Test-WorktreeTargetStillSafe($Item, [switch]$Quick, [switch]$ByYes) {
         Update-RepoReads $k $ev.repoPath
         $wtCache[$k] = @(Read-WorktreeList $ev.repoPath)
     }
-    $parent = ConvertTo-NormPath (Split-Path -Parent $Item.path)
-    $wt = $wtCache[$k] | Where-Object { (ConvertTo-NormPath $_.path) -eq $parent } | Select-Object -First 1
-    if (-not $wt) { return 'Not the target/ of a linked worktree of its repo; refusing.' }
-    $t = Get-WorktreeTargetFacts $wt.path
+    # The worktree that holds it: the deepest, should one be inside another.
+    $wt = $wtCache[$k] | Where-Object { Test-PathWithin $Item.path $_.path } | Sort-Object { (ConvertTo-NormPath $_.path).Length } -Descending | Select-Object -First 1
+    if (-not $wt) { return 'Not a target/ of a linked worktree of its repo; refusing.' }
+    if (-not (Test-Path -LiteralPath $Item.path)) { return 'Already gone.' }
+    $found = @(Get-RepoTargets $wt.path | Where-Object { (ConvertTo-NormPath $_.path) -eq (ConvertTo-NormPath $Item.path) }) | Select-Object -First 1
+    if (-not $found) { return "Not a target/ that git ignores beside a Cargo.toml it tracks in $(Split-Path -Leaf $wt.path); refusing." }
+    $t = Get-WorktreeTargetFacts $wt.path $found
     if (-not $t) { return 'Already gone.' }
     # The same facts the worktree's own verdict reads (#277): whether it is still safe to remove
     # decides whether a target/ written in the last day may go.
@@ -574,11 +578,15 @@ else {
 
     Phase 'caches'
     $toDelete = New-Object System.Collections.ArrayList
+    $targetLabels = @{}
     foreach ($i in $approved) {
         if ($i.kind -eq 'cargo-cache') { [void]$toDelete.Add($i.path) }
         elseif ($i.kind -eq 'worktree' -and $i.action.type -eq 'worktree-remove') {
-            $t = Join-Path $i.path 'target'
-            if ((Test-Path -LiteralPath $t -PathType Container) -and (Invoke-Git $i.path @('check-ignore', '-q', 'target')).Code -eq 0) { [void]$toDelete.Add($t) }
+            # A link is left for phase 3, which unlinks it.
+            foreach ($t in @(Get-RepoTargets $i.path)) {
+                $f = Get-WorktreeTargetFacts $i.path $t
+                if ($f -and $f.ignored -and -not $f.isLink) { [void]$toDelete.Add($t.path); $targetLabels[(ConvertTo-NormPath $t.path)] = "$(Split-Path -Leaf $i.path)/$(if ($t.dir) { "$($t.dir)/" })target" }
+            }
         }
     }
     Say ("  deleting {0} build cache folder(s), {1} at a time" -f $toDelete.Count, $Throttle)
@@ -631,7 +639,7 @@ else {
         while (@($jobs | Where-Object { -not $_.H.IsCompleted }).Count -ge $Throttle) { Start-Sleep -Milliseconds 200; Save-SweepProgress -IfDue }
         # Counted as each one starts; the wait below settles them.
         $ci = $caches[(ConvertTo-NormPath $d)]
-        $label = $(if ($ci) { $ci.label } else { "$(Split-Path -Leaf (Split-Path -Parent $d))/target" })
+        $label = $(if ($ci) { $ci.label } else { $targetLabels[(ConvertTo-NormPath $d)] })
         Step-SweepProgress ($stepN++) $label
         if ($env:SWEEP_TEST_BEFORE_FOLDER) { & $env:SWEEP_TEST_BEFORE_FOLDER $d }
         $hold = Get-ForeignHold (Get-ForeignFiles $d) 'It'

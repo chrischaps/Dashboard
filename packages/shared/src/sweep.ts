@@ -15,7 +15,10 @@ export type SweepVerdict = 'safe' | 'review' | 'keep';
 export type SweepKind =
   | 'session'
   | 'worktree'
-  /** The target/ of a worktree that stays: its build output, decided apart from it (#254). */
+  /**
+   * A target/ of a worktree that stays: its build output, decided apart from it (#254). A worktree
+   * can have several, such as a game's own and its `engine/target` (#349).
+   */
   | 'worktree-target'
   | 'cargo-cache'
   /** A branch, in one clone or on origin; safe once a merged pull request proves it (#337). */

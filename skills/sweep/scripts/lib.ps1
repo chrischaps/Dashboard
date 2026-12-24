@@ -258,27 +258,49 @@ function Get-StopId($Session) {
 
 # ---------------------------------------------------------------- repos and issues
 
+# The main checkouts under the root, and the ones a folder deeper, as in closeout-1984/SkiMountain
+# (#349). Only a plain folder is looked into: what is inside a repo or a worktree (a `.git` folder
+# or file) belongs to it, and a link would list a repo from elsewhere a second time.
 function Get-MainRepos([string]$Root) {
-    @(Get-ChildItem -LiteralPath $Root -Directory | Where-Object {
-        Test-Path -LiteralPath (Join-Path $_.FullName '.git') -PathType Container
-    } | ForEach-Object { $_.FullName })
+    $link = [IO.FileAttributes]::ReparsePoint
+    foreach ($d in @(Get-ChildItem -LiteralPath $Root -Directory)) {
+        $git = Join-Path $d.FullName '.git'
+        if (Test-Path -LiteralPath $git -PathType Container) { $d.FullName; continue }
+        if ((Test-Path -LiteralPath $git) -or ($d.Attributes -band $link)) { continue }
+        foreach ($c in @(Get-ChildItem -LiteralPath $d.FullName -Directory -ErrorAction SilentlyContinue)) {
+            if (-not ($c.Attributes -band $link) -and (Test-Path -LiteralPath (Join-Path $c.FullName '.git') -PathType Container)) { $c.FullName }
+        }
+    }
 }
 
-# A repo's build output: its root target/, and the target/ beside any Cargo.toml git tracks
+# A checkout as the plan names it: its path from the root, so closeout-1984/SkiMountain and
+# SkiMountain aren't both "SkiMountain".
+function Get-RepoLabel([string]$RepoPath, [string]$Root) {
+    $p = $RepoPath -replace '\\', '/'
+    $r = ($Root -replace '\\', '/').TrimEnd('/')
+    if ((ConvertTo-NormPath $p) -ne (ConvertTo-NormPath $r) -and (Test-PathWithin $p $r)) { return $p.Substring($r.Length + 1).TrimEnd('/') }
+    return (Split-Path -Leaf $RepoPath)
+}
+
+# A checkout's build output, a repo's or a worktree's: its root target/, and the target/ beside any Cargo.toml git tracks
 # deeper in, as a game repo has in engine/ from the engine subtree (#255). Git's own list
 # means no walk, and leaves out node_modules and what's inside another target/. A nested
 # one counts only if git ignores it, since a folder that happens to be called target beside
-# a manifest can be source. `dir` is where its Cargo.toml is, relative to the repo.
+# a manifest can be source. `dir` is where its Cargo.toml is, relative to the checkout. One inside
+# another that is listed isn't: its bytes are already that one's.
 function Get-RepoTargets([string]$RepoPath) {
     $root = Join-Path $RepoPath 'target'
-    if (Test-Path -LiteralPath $root -PathType Container) { [pscustomobject]@{ path = $root; dir = $null } }
+    $listed = @()
+    if (Test-Path -LiteralPath $root -PathType Container) { $listed += $root; [pscustomobject]@{ path = $root; dir = $null } }
     $manifests = Invoke-Git $RepoPath @('-c', 'core.quotepath=off', 'ls-files', '--', '*Cargo.toml')
     foreach ($m in $manifests.Out) {
         if ($m -notmatch '^(.+)/Cargo\.toml$') { continue }
         $dir = $Matches[1]
         $path = Join-Path $RepoPath (($dir -replace '/', '\') + '\target')
         if (-not (Test-Path -LiteralPath $path -PathType Container)) { continue }
+        if (@($listed | Where-Object { Test-PathWithin $path $_ }).Count) { continue }
         if ((Invoke-Git $RepoPath @('check-ignore', '-q', '--', "$dir/target")).Code -ne 0) { continue }
+        $listed += $path
         [pscustomobject]@{ path = $path; dir = $dir }
     }
 }
@@ -1283,20 +1305,29 @@ function Get-CacheVerdict($E) {
 # ---------------------------------------------------------------- a worktree's target/
 
 # A worktree is decided as a whole, so one unmerged commit used to keep all its build output
-# (#254). The worktree keeps its verdict; these decide its target/ on its own. Returns $null
-# when there is no such folder. `check-ignore` already says no for a folder holding a tracked
-# file; `ls-files` is what lets the plan say that this is why.
-function Get-WorktreeTargetFacts([string]$WorktreePath) {
-    $path = Join-Path $WorktreePath 'target'
+# (#254). The worktree keeps its verdict; these decide each target/ in it on its own: the one at
+# its root, and one like engine/target, where a game repo builds (#349). $Target is one that
+# Get-RepoTargets found in it. Returns $null when that folder is gone. `check-ignore` already says
+# no for a folder holding a tracked file; `ls-files` is what lets the plan say that this is why.
+function Get-WorktreeTargetFacts([string]$WorktreePath, $Target) {
+    $path = $Target.path
     $dir = Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
     if (-not $dir -or -not $dir.PSIsContainer) { return $null }
-    $isLink = [bool]($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)
-    $tracked = Invoke-Git $WorktreePath @('ls-files', '--', 'target')
+    $rel = $(if ($Target.dir) { "$($Target.dir)/target" } else { 'target' })
+    # A link anywhere between the worktree and the folder puts what it holds somewhere else.
+    $isLink = $false
+    $at = $path
+    foreach ($part in ($rel -split '/')) {
+        if ((Get-Item -LiteralPath $at -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { $isLink = $true }
+        $at = Split-Path -Parent $at
+    }
+    $tracked = Invoke-Git $WorktreePath @('ls-files', '--', $rel)
     $last = $(if ($isLink) { $null } else { Get-LastWrite $path })
     return [pscustomobject]@{
         path            = $path
+        dir             = $Target.dir
         isLink          = $isLink
-        ignored         = ((Invoke-Git $WorktreePath @('check-ignore', '-q', 'target')).Code -eq 0)
+        ignored         = ((Invoke-Git $WorktreePath @('check-ignore', '-q', '--', $rel)).Code -eq 0)
         trackedCount    = $(if ($tracked.Code -eq 0) { $tracked.Out.Count } else { $null })
         foreign         = (Get-ForeignFiles $path)
         lastWriteAt     = $(if ($last) { $last.ToString('o') } else { $null })
