@@ -295,6 +295,8 @@ export interface IssueDetail {
   subIssues?: SubIssues;
   comments: number;
   author: string | null;
+  /** Whether the GitHub account `gh` is signed in as opened it. In a public repo anyone can. */
+  mine: boolean;
   url: string;
   createdAt: string;
   updatedAt: string;

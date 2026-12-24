@@ -323,6 +323,7 @@ export function fakeIssueDetails(snapshot: () => { issues: Record<string, Issue>
         labels: known.labels,
         comments: memo ? 1 : 0,
         author: 'demo',
+        mine: true,
         url: `https://github.com/demo/issues/${n}`,
         createdAt: opened,
         updatedAt: known.updatedAt,
