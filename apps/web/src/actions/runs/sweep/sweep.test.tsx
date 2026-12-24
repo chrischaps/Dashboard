@@ -476,6 +476,77 @@ describe("a kept worktree's target/ (#254)", () => {
   });
 });
 
+describe('a cold Unity Library or node_modules (#353)', () => {
+  const cold = (label: string, size: number, reason: string, ev = {}): SweepItem => ({
+    id: `project-cache:/dev/${label}`,
+    kind: 'project-cache',
+    verdict: 'review',
+    reason,
+    label,
+    path: `/dev/${label}`,
+    repo: null,
+    issue: null,
+    sizeBytes: size,
+    ramBytes: null,
+    evidence: {
+      hoursSinceWrite: 316 * 24,
+      editorOpen: false,
+      usedBy: [],
+      sessionsKnown: true,
+      liveSessions: [],
+      ...ev,
+    },
+    action: { type: 'delete-dir', manual: false, command: [], note: 'Only when you name it.' },
+  });
+  const library = cold(
+    'Stillwater/Library',
+    2 * GB,
+    "A Unity project's imported assets, last written 316 days ago.",
+    { cache: 'unity-library', unityVersion: '6000.2.14f1' },
+  );
+  const modules = cold(
+    'Isms/web/node_modules',
+    GB,
+    'Installed packages, last written 79 days ago.',
+    { cache: 'node-modules', lockfile: 'pnpm-lock.yaml', pnpm: true, hoursSinceWrite: 79 * 24 },
+  );
+  const withCold: SweepPlan = { ...plan, items: [...plan.items, library, modules] };
+
+  it('can be ticked, never starts ticked, and is counted apart from build output', () => {
+    const ticks = defaultTicks(withCold);
+    expect(ticks.has(library.id) || ticks.has(modules.id)).toBe(false);
+    const sel = selectionOf(withCold, new Set([...ticks, library.id, modules.id]));
+    expect(sel).toMatchObject({ count: 5, bytes: 31 * GB, review: 0, projects: 2 });
+  });
+
+  it('says what it is, how old, and when pnpm may free less', () => {
+    const text = (i: SweepItem) => chipsFor(i).map((c) => `${c.tone}:${c.text}`);
+    expect(text(library)).toEqual(['plain:Unity 6000.2.14f1', 'plain:316 days old']);
+    expect(text(modules)).toEqual([
+      'plain:pnpm-lock.yaml',
+      'plain:79 days old',
+      'warn:may free less',
+    ]);
+    const open = { ...library, evidence: { ...library.evidence, editorOpen: true } };
+    expect(text(open)).toContain('plain:open in Unity');
+  });
+
+  it('draws them as their own group, and never promises that a rebuild is all it costs', () => {
+    expect(stripsByKind(withCold).find((g) => g.kind === 'project-cache')).toMatchObject({
+      label: 'Unity and node caches',
+      count: 2,
+      bytes: 3 * GB,
+    });
+    const run = { id: 'r', status: 'done', result: withCold } as unknown as Run;
+    const html = renderToStaticMarkup(<SweepPanel run={run} skill={null} result={withCold} />);
+    const row = html.slice(html.indexOf(`id="sweep-${library.id}"`));
+    const box = row.slice(0, row.indexOf('>'));
+    expect(box).toContain('Tick it and Sweep deletes it.');
+    expect(box).not.toContain('a rebuild is the cost');
+    expect(box).not.toContain('disabled');
+  });
+});
+
 describe('review build output, on a yes (#321)', () => {
   const cache: SweepItem = {
     id: 'cache:/dev/target-45',
@@ -517,6 +588,7 @@ describe('review build output, on a yes (#321)', () => {
       bytes: 28 * GB + 12 * GB,
       ramBytes: 360 * MB,
       review: 2,
+      projects: 0,
       branches: 0,
       onOrigin: 0,
     });

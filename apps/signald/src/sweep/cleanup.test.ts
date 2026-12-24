@@ -690,6 +690,7 @@ describe('cleanupOnClose', () => {
       return readFileSync(a[a.indexOf(name) + 1]!, 'utf8');
     };
     expect(calls[0]!.args).toContain('-SkipBranches');
+    expect(calls[0]!.args).toContain('-SkipProjectCaches');
     expect(arg(2, '-OnlyBranchesFile')).toBe(`C:/Users/chris/dev/Flint\t${LAUNCHED}`);
     expect(arg(3, '-IdsFile').split('\n')).toEqual(items.map((i) => i.id));
 
