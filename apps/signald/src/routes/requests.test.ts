@@ -10,10 +10,13 @@ import {
   type RequestFiling,
   type RequestProposal,
 } from '@signal/shared';
+import { INTERRUPTED_FILING, endInterruptedActions } from '../actions/interrupted.js';
+import { runsOf } from '../actions/runs.js';
 import { createApp } from '../app.js';
 import { loadConfig } from '../config.js';
 import { fakeGitHub, type FakeOptions } from '../requests/fake-github.js';
 import { FILER_PATH, loadFiler, template } from '../requests/filer.js';
+import { RequestRecords } from '../requests/record.js';
 import { Store } from '../store/store.js';
 import { Uploads } from '../uploads/uploads.js';
 
@@ -253,6 +256,65 @@ describe('POST /api/requests/file', () => {
     expect(github.issues.size).toBe(4);
     expect(github.issues.get(4)!.body).toContain('### Depends on\n#3.\n\n### Related\nPart of #1.');
     expect(github.issues.get(1)!.subIssues).toHaveLength(3);
+  });
+
+  it('a filing signald restarted under ends failed where it got to, and the retry files the rest (#327)', async () => {
+    const db = join(mkdtempSync(join(tmpdir(), 'signal-db-')), 'signal.db');
+    const first = setup({}, db);
+    const github = first.github;
+    const p = chain();
+    // The epic, a and b are filed; gh never answers for c, and signald goes down waiting on it.
+    let creates = 0;
+    const hung = createApp(first.config, {
+      store: first.store,
+      gh: (args, options) =>
+        args.includes('POST') && args.some((a) => a.endsWith('/issues')) && ++creates === 4
+          ? new Promise(() => {})
+          : github.gh(args, options),
+      filing: { pause: 0 },
+    });
+    const ask = (app: typeof hung, config: typeof first.config) =>
+      app.request(`http://127.0.0.1:${config.port}/api/requests/file`, {
+        method: 'POST',
+        headers: { [TOKEN_HEADER]: config.token, 'content-type': 'application/json' },
+        body: JSON.stringify({ proposal: p, hash: hashOf(p) }),
+      });
+    const { runId } = (await (await ask(hung, first.config)).json()) as RequestFileStarted;
+    await vi.waitFor(() => expect(creates).toBe(4));
+    expect(first.store.run(runId)!.status).toBe('running');
+    first.store.close();
+
+    const second = setup({}, db);
+    const ended = await endInterruptedActions({
+      store: second.store,
+      runs: runsOf(second.store),
+      vaultDir: () => null,
+    });
+    expect(ended.map((r) => r.id)).toEqual([runId]);
+    // What the panel reads to say "stopped after 3 of 4" and offer File the rest.
+    const run = second.store.run(runId)!;
+    expect(run.status).toBe('failed');
+    expect(run.result).toMatchObject({
+      done: false,
+      error: INTERRUPTED_FILING,
+      epic: { n: 1 },
+      tickets: [{ n: 2 }, { n: 3 }],
+    });
+    expect(new RequestRecords(second.store.db).get(hashOf(p))).toMatchObject({
+      status: 'failed',
+      error: INTERRUPTED_FILING,
+    });
+
+    const retry = createApp(second.config, {
+      store: second.store,
+      gh: github.gh,
+      filing: { pause: 0 },
+    });
+    const again = (await (await ask(retry, second.config)).json()) as RequestFileStarted;
+    expect(again.resumed).toBe(true);
+    await vi.waitFor(() => expect(second.store.run(again.runId)?.status).toBe('done'));
+    expect(github.issues.size).toBe(4);
+    second.store.close();
   });
 
   it("finds a ticket GitHub made but signald never heard about, and doesn't make it twice", async () => {

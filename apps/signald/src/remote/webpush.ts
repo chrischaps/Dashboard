@@ -1,4 +1,5 @@
 import {
+  ECDH,
   createCipheriv,
   createECDH,
   createPrivateKey,
@@ -28,6 +29,22 @@ const b64 = (data: Buffer | Uint8Array) => Buffer.from(data).toString('base64url
 const unb64 = (text: string) => Buffer.from(text, 'base64url');
 const hkdf = (ikm: Buffer, salt: Buffer, info: Buffer, length: number) =>
   Buffer.from(hkdfSync('sha256', ikm, salt, info, length));
+
+/**
+ * Whether `encryptPayload` can seal for this key: a point on P-256, written the one way browsers
+ * write it. The right shape isn't enough, because node:crypto throws on a point off the curve.
+ */
+export function isPushKey(p256dh: string): boolean {
+  // convertKey takes an empty key for a good one.
+  if (p256dh === '') return false;
+  try {
+    return (
+      ECDH.convertKey(p256dh, 'prime256v1', 'base64url', 'base64url', 'uncompressed') === p256dh
+    );
+  } catch {
+    return false;
+  }
+}
 
 /** The record size the header declares. A padded alert always fits in the one record. */
 const RECORD_SIZE = 4096;
