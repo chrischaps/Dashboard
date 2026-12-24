@@ -23,6 +23,7 @@ export type SweepKind =
   | 'cargo-cache'
   /** A branch, in one clone or on origin; safe once a merged pull request proves it (#337). */
   | 'branch'
+  /** A target/ of a main checkout, by the same rule as a worktree's (#350). */
   | 'repo-target'
   | 'claude-data';
 
@@ -87,11 +88,11 @@ export const sweepRuns = (i: Pick<SweepItem, 'verdict' | 'action'>): boolean =>
 
 /**
  * The kinds whose review verdict is a rebuild's cost, not a risk of loss (#321): what could lose
- * something or break a build (a link, tracked files, a process or session, a live lock or
- * claim) is `keep`, and what's left at review is an open issue, a day's writes or an unread
- * claim. Sweep runs one when the user ticks it, never by default.
+ * something or break a build (a link, tracked files, a process or session, a live lock) is
+ * `keep`, and what's left at review was written this week, on open or claimed work or in a main
+ * checkout (#350). Sweep runs one when the user ticks it, never by default.
  */
-export const SWEEP_BY_YES: readonly SweepKind[] = ['worktree-target', 'cargo-cache'];
+export const SWEEP_BY_YES: readonly SweepKind[] = ['worktree-target', 'repo-target', 'cargo-cache'];
 
 /** Review build output Sweep runs once the user names it: never ticked to begin with. */
 export const sweepRunsByYes = (i: Pick<SweepItem, 'verdict' | 'action' | 'kind'>): boolean =>
@@ -101,6 +102,7 @@ export const sweepRunsByYes = (i: Pick<SweepItem, 'verdict' | 'action' | 'kind'>
 export const SWEEP_EXECUTES: readonly SweepKind[] = [
   'worktree',
   'worktree-target',
+  'repo-target',
   'cargo-cache',
   'session',
   'branch',
@@ -229,6 +231,7 @@ const WHY: [RegExp, string][] = [
   [/not tied to|has no #N/i, 'not tied to an issue'],
   [/\bis open\b/i, 'its issue is open'],
   [/Couldn't|can't be resolved/i, "couldn't be checked"],
+  [/^Written .* in a main checkout/, 'a main checkout built this week'],
   [/Written .* ago/i, 'written in the last day'],
   [/project path no longer exists/i, 'Claude data for a deleted path'],
 ];
@@ -293,7 +296,7 @@ export type SweepPhase =
 export const SWEEP_PHASE_LABEL: Record<SweepPhase, string> = {
   checking: 're-checking against live state',
   caches: 'deleting build caches',
-  targets: 'clearing kept worktrees’ target/',
+  targets: 'clearing target/ in checkouts that stay',
   worktrees: 'removing worktrees',
   branches: 'deleting merged branches',
   sessions: 'stopping background sessions',

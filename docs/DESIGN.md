@@ -442,7 +442,7 @@ Request Work, Sweep and the decision memo each run a skill that lives in this re
 | Soba worktrees, issue closed | 2 (`-325` has 1 unmerged commit, `-366` is dirty) | 6.6 GB | Held for review because of the work in them |
 | Standalone cargo targets `~/dev/target-*` | 15 dirs, 8–13 days old | **98.8 GB** | Always rebuildable; shown as a cache, with the rebuild cost noted |
 | Kept | Capitol `-302`, `-410`, `-479`, `-566` (open issues, claims), `Modular-nightly` | 41.9 GB | Never offered |
-| Main-repo `target/` dirs, nested ones such as `engine/target` included | TheCapitol 23.6 GB, Modular 29.0 GB, Flint 17.2 GB | 69.9 GB | Information only; `cargo clean` is offered per folder, never by default |
+| Main-repo `target/` dirs, nested ones such as `engine/target` included | TheCapitol 23.6 GB, Modular 29.0 GB, Flint 17.2 GB | 69.9 GB | Nobody in the checkout and no write for 7 days (#350); information only before that |
 | Claude project data for deleted paths | `claude purge <path> --dry-run` per missing path | small | The project path no longer exists. Never `purge --all`, and never purge a path inside a repo: `claude purge <worktree>` resolves to the **main repo's** project (found while building #27), so Sweep keeps any purge whose plan names another path |
 
 **In total, 38 items and 214 GB can be reclaimed safely, against 244 GB free on C: (1,596 GB used).** Four items worth 7.1 GB need a look. A Sweep would almost double the free space.
@@ -459,12 +459,12 @@ Interactive desktop sessions can't be stopped from outside safely. For those, Sw
 
 ### A kept worktree's build output (#254)
 
-A worktree is decided as a whole, so one unmerged commit used to keep all of its `target/`. On 2026-11-05 C: had 2.1 GB free and the safe list held 0 bytes; deleting only `target/` in 12 idle Flint worktrees, by hand, freed 127.8 GB and risked no commit. So the plan now has a `worktree-target` item for the `target/` of any worktree that isn't `safe`. `Get-WorktreeVerdict` hasn't changed: the worktree keeps its verdict, and the folder gets its own from `Get-WorktreeTargetVerdict`.
+A worktree is decided as a whole, so one unmerged commit used to keep all of its `target/`. On 2026-11-05 C: had 2.1 GB free and the safe list held 0 bytes; deleting only `target/` in 12 idle Flint worktrees, by hand, freed 127.8 GB and risked no commit. So the plan now has a `worktree-target` item for the `target/` of any worktree that isn't `safe`. `Get-WorktreeVerdict` hasn't changed: the worktree keeps its verdict, and the folder gets its own from `Get-TargetVerdict`, which main checkouts share since #350.
 
 | `target/` verdict | When |
 |---|---|
-| `keep` | It's a link, holds tracked files or files cargo didn't make (#348), or isn't git-ignored. A process or Claude session is in the worktree. The worktree is locked, or its issue has a live claim |
-| `review` | It was written in the last 24 h, the rule cargo caches follow, since a rebuild costs whoever is working there. Its issue is open, so someone may come back to it. Or the issue's state or the claims can't be read |
+| `keep` | It's a link, holds tracked files or files cargo didn't make (#348), or isn't git-ignored. A process or Claude session is in the worktree. The worktree is locked |
+| `review` | It was written in the last 7 days (#350) and its issue is open, claimed or can't be read, since a rebuild costs whoever comes back to it. Or in the last 24 h, in a worktree tied to no issue. Or the sessions can't be read |
 | `safe` | Otherwise. The worktree stays only for what it holds (uncommitted files, unmerged commits, no issue tie), all of it outside the folder |
 
 Measured on 2026-11-05, with 128 GB free on C:, the inventory found 69 such folders across 125 kept worktrees. 35 were `safe`, for 234.3 GB, against 265.5 GB in everything else that was safe. Those 35 were held by unmerged commits (167.0 GB), uncommitted files (47.5 GB) and no issue tie (19.8 GB).
@@ -486,6 +486,18 @@ Sweep can't offer what it doesn't list. On 2026-12-24 a game repo's worktrees he
 
 `nested-targets.test.ps1` proves each of these against a throwaway repo.
 
+### One rule for build output (#350)
+
+A `target/` is build output wherever it is, but three rules used to decide it. A claim or an open issue kept it however old it was, and a main checkout's was shown and never offered. On 2026-12-24 main checkouts held 171 GB that nobody had built in for a week: `KeepItWarm/engine/target`, 16.9 GB, was last written in September. Now a `target/` with no write for 7 days, nobody in its checkout, no live lock and nothing in it that cargo didn't make is `safe`, in a worktree or a main checkout. A younger one on open or claimed work, or in a main checkout, is `review`, so it can be ticked (#321). What was safe sooner still is: a closed issue's, and after a day one in a worktree tied to no issue.
+
+- **A claim says who may work, not that anyone is.** It still keeps the worktree. For the build output, a week of silence is better evidence, and the price of being wrong is one cold build, about 7 minutes for Flint.
+- **The week is what makes "nobody in it" safe to act on.** `Get-ProcessesUsing` matches command lines and images, not working folders, so a bare `cargo build` can go unseen. Its writes can't. The executor reads the last write again as each delete starts, and skips a folder written since the plan even when the rule would still pass it: a closed issue's, or one run on a yes.
+- **The old look was one level too shallow.** `Get-LastWrite` reads two levels, and a build for a target triple changes only `target/<triple>/debug/deps`, so a check that had just finished read as 30 days old. `Get-BuildLastWrite` goes down every folder but cargo's own big ones, in 75 ms for the 28 in Legion's main checkouts. It opens each folder for its time, because NTFS updates the copy a parent lists up to a second late, and in that second a build that had just begun showed nothing.
+- **A main checkout is occupied as a whole, less its worktrees.** Signal puts worktrees in `<repo>/.claude/worktrees`, so a session or a game in one would otherwise count as in the main checkout too.
+- **The executor proves the place.** A `repo-target` must be one that the search finds, live, in a main checkout under the plan's root, reached through no link. A plan can't call a worktree's a main checkout's, or the reverse. Cleanup on close takes only `worktree-target` items, so it never touches a main checkout.
+
+The first plan by this rule on Legion had 259 GB safe: 171.0 in 22 main checkouts' folders and 88.3 in 11 worktrees'. `idle-targets.test.ps1` and `execute.test.ps1` prove the rule.
+
 ### Only cargo's folders, and only the one named (#326)
 
 A `target-*` name proves nothing: a git repo called `target-practice` was listed as a cache and deleted with its unpushed commit. So a folder is a cache only with cargo's own marker (`.rustc_info.json`, or a `CACHEDIR.TAG` that says cargo made it; all 33 cargo targets on Legion had both on 2026-12-23), and never with a `.git` in it. `Get-NotCargoCacheReason` in `lib.ps1` decides, for the inventory and again for the executor.
@@ -498,7 +510,7 @@ A `target-*` name proves nothing: a git repo called `target-practice` was listed
 
 ### What cargo didn't make (#348)
 
-Being git-ignored and called `target/` proved a folder's name, not what was in it. `~/dev/Modular/target` held 16 GB of Soba's films and stems on 2026-12-24. Sweep never takes a main checkout's, but a closed worktree with the same folder would have lost them through cleanup on close. So `Get-ForeignFiles` in `lib.ps1` looks through every `target/` and cache, and one file it can't explain keeps the folder, and holds its worktree at review. Each `target/` in a worktree is looked through on its own (#349), so a film in `engine/target` doesn't keep the `target/` beside it.
+Being git-ignored and called `target/` proved a folder's name, not what was in it. `~/dev/Modular/target` held 16 GB of Soba's films and stems on 2026-12-24. Sweep never took a main checkout's then, but a closed worktree with the same folder would have lost them through cleanup on close. So `Get-ForeignFiles` in `lib.ps1` looks through every `target/` and cache, and one file it can't explain keeps the folder, and holds its worktree at review. Each `target/` in a worktree is looked through on its own (#349), so a film in `engine/target` doesn't keep the `target/` beside it.
 
 - **It knows cargo's layout, not a person's files.** A list of film and sound types would miss the next kind of work. A name the layout doesn't explain is held, so a mistake costs disk and shows in the reason.
 - **A name counts only where cargo is.** `release`, `build`, `tmp` and `doc` are ordinary words. They pass only in a folder that cargo marked or that holds one of its profiles.
@@ -507,7 +519,7 @@ Being git-ignored and called `target/` proved a folder's name, not what was in i
 
 ### Build output on a yes (#321)
 
-A `review` verdict on build output is a rebuild's cost, not a risk of loss. Everything that could lose something or break a build is `keep`: a link, tracked or un-ignored files, files cargo didn't make, a process or session, a live lock or claim. What's left at review is an open issue, a day's writes, or claims, sessions or an issue state that couldn't be read. So a `worktree-target` or `cargo-cache` at review can be ticked in the panel. It starts unticked, its box says why it's held, and the confirm step counts it ("2 of them held at review: the next build there starts cold"). signald accepts it by id (`sweepRunsByYes`), and `execute.ps1` runs it when it's named in `-Ids` or `-IdsFile`, never under `-AllSafe`. The live re-check then refuses only `keep`, since `review` is what the user said yes to, and a `target/` whose sessions it can't read (#325). A plan forged to mark one `safe` gets no such pass: only a plan that says `review` does, so the forged-plan cases still skip. A review worktree or session holds work and still can't be ticked.
+A `review` verdict on build output is a rebuild's cost, not a risk of loss. Everything that could lose something or break a build is `keep`: a link, tracked or un-ignored files, files cargo didn't make, a process or session, a live lock. What's left at review was written this week (#350), or its sessions couldn't be read. So a `worktree-target`, `repo-target` or `cargo-cache` at review can be ticked in the panel. It starts unticked, its box says why it's held, and the confirm step counts it ("2 of them held at review: the next build there starts cold"). signald accepts it by id (`sweepRunsByYes`), and `execute.ps1` runs it when it's named in `-Ids` or `-IdsFile`, never under `-AllSafe`. The live re-check then refuses only `keep`, since `review` is what the user said yes to, and a `target/` whose sessions it can't read (#325). A plan forged to mark one `safe` gets no such pass: only a plan that says `review` does, so the forged-plan cases still skip. A review worktree or session holds work and still can't be ticked.
 
 ### Merged branches (#337)
 
@@ -522,7 +534,7 @@ Git can't see a squash merge, so a finished branch reads as unmerged. On 2026-12
 
 ### Executing a plan (#29)
 
-- **By its hash, from the daemon's copy.** `POST /api/sweep/execute { runId, planHash, ids, dryRun? }`. signald takes the plan from the finished `sweep` run in its store, never from the request. It recomputes `Get-PlanHash` (sha256 of each item's `id|verdict|reason`, `apps/signald/src/sweep/hash.ts`) and refuses the plan when its items don't hash to the hash it carries, or to the hash the panel showed. This matters because the plan comes back retyped by the model (#28's finding): a changed verdict with the old hash kept is refused whole. Every id must be a safe, non-manual worktree, worktree `target/`, cache or session item. `execute.ps1` checks the hash a second time, and it now requires `-PlanHash`.
+- **By its hash, from the daemon's copy.** `POST /api/sweep/execute { runId, planHash, ids, dryRun? }`. signald takes the plan from the finished `sweep` run in its store, never from the request. It recomputes `Get-PlanHash` (sha256 of each item's `id|verdict|reason`, `apps/signald/src/sweep/hash.ts`) and refuses the plan when its items don't hash to the hash it carries, or to the hash the panel showed. This matters because the plan comes back retyped by the model (#28's finding): a changed verdict with the old hash kept is refused whole. Every id must be a safe, non-manual worktree, `target/`, cache or session item. `execute.ps1` checks the hash a second time, and it now requires `-PlanHash`.
 - **Live state decides.** Whatever the plan says, the executor re-derives each verdict from live state just before acting. The guarantee holds even for a plan that hashes correctly and is still wrong. `skills/sweep/scripts/execute.test.ps1` shows it against a throwaway repo (vitest runs it on Windows and in CI): an inventory, then a plan forged to call everything safe with a matching hash. The dirty worktree, the unmerged commit, the live claim and the busy session are all skipped. The clean worktree and the old cache, the controls, go.
 - **Git-ignored files are work (#324).** `git status` doesn't list them, and `git worktree remove` deletes them anyway. A worktree with any that isn't known build output is `review`, by name, in the plan and in the executor's re-check. What counts as build output, and why, is in `skills/sweep/SKILL.md`.
 - **A read that fails is not an empty answer (#325).** When `claude agents --json` fails, Sweep doesn't know what is open, so whatever a session could be using waits at `review`, and the executor skips it. Each session is also checked again on a row read right before its `claude stop`, since it may have gone back to work during the deletions. `sessions.test.ps1` shows both.

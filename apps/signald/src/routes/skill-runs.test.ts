@@ -205,6 +205,58 @@ describe('checkSchema', () => {
       expect(checkSchema(worktree(e, 'review'), item)).toEqual([]);
     });
 
+    // #350: a week with nobody in it settles a target/, wherever it is; sooner needs a reason.
+    const target = (kind: 'worktree-target' | 'repo-target', e: Record<string, unknown> = {}) => ({
+      id: `${kind}:c:/dev/app/engine/target`,
+      kind,
+      verdict: 'safe',
+      reason: 'test',
+      label: 'app/engine/target',
+      path: 'C:/dev/app/engine/target',
+      evidence: {
+        ...evidence,
+        ...(kind === 'worktree-target' && { worktreePath: 'C:/dev/app', worktreeVerdict: 'keep' }),
+        isLink: false,
+        ignored: true,
+        trackedCount: 0,
+        lastWriteAt: '2026-12-14T09:00:00.0000000-04:00',
+        hoursSinceWrite: 240,
+        claimLive: false,
+        issueClosed: false,
+        ...e,
+      },
+      action: { type: 'delete-dir', manual: false, command: [], note: '' },
+    });
+    it('passes a target/ nobody wrote to for a week, claimed or in a main checkout', () => {
+      const claimed = { claim: 'c0ffee', claimLive: true };
+      expect(checkSchema(target('repo-target'), item)).toEqual([]);
+      expect(checkSchema(target('worktree-target', claimed), item)).toEqual([]);
+      expect(checkSchema(target('worktree-target', { claimsKnown: false }), item)).toEqual([]);
+      const sooner = [{ issueClosed: true, hoursSinceWrite: 1 }, { worktreeVerdict: 'safe' }];
+      for (const e of [...sooner, { issueNumber: null, hoursSinceWrite: 30 }])
+        expect(checkSchema(target('worktree-target', { hoursSinceWrite: 1, ...e }), item)).toEqual(
+          [],
+        );
+    });
+    it.each([
+      ['repo-target', 'a write this week', { hoursSinceWrite: 160 }],
+      ['repo-target', 'a session in it', { liveSessions: [{ name: 'x' }] }],
+      ['repo-target', 'sessions it could not read', { sessionsKnown: false }],
+      ['repo-target', 'a process in it', { usedBy: ['kart.exe (42)'] }],
+      ['repo-target', 'a film in it', { foreignCount: 1 }],
+      ['repo-target', 'a link for a target/', { isLink: true }],
+      ['worktree-target', 'a write this week, its issue open', { hoursSinceWrite: 160 }],
+      [
+        'worktree-target',
+        'a live claim and a write this week',
+        { claim: 'c0ffee', claimLive: true, issueClosed: true, hoursSinceWrite: 160 },
+      ],
+      ['worktree-target', 'a session in it', { liveSessions: [{ name: 'x' }] }],
+    ] as const)('refuses a safe %s with %s', (kind, _, e) => {
+      expect(checkSchema(target(kind, e), item)).not.toEqual([]);
+      expect(checkSchema({ ...target(kind, e), verdict: 'review' }, item)).toEqual([]);
+    });
+
     // #241: the panel and the executor rely on a string, so the inventory says 'unknown' and
     // the schema goes on refusing null. A job with no live process has no pid at all.
     const session = (e: Record<string, unknown>) => ({

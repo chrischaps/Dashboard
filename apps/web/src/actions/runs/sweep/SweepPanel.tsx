@@ -440,6 +440,13 @@ function Swept({ executed, dryRun }: { executed: SweepExecuted; dryRun: boolean 
           {formatBytes(sum.targets.bytes)} · each worktree, its branch and its files stay
         </p>
       )}
+      {sum.mainTargets.count > 0 && (
+        <p className="label sweep-noted">
+          {dryRun ? 'would clear' : 'cleared'} {sum.mainTargets.count} target/{' '}
+          {sum.mainTargets.count === 1 ? 'folder' : 'folders'} in main checkouts ·{' '}
+          {formatBytes(sum.mainTargets.bytes)} · each checkout stays, and its next build starts cold
+        </p>
+      )}
       {sum.branches.count > 0 && (
         <p className="label sweep-noted">
           {dryRun ? 'would delete' : 'deleted'} {sum.branches.count} merged{' '}

@@ -39,11 +39,14 @@ export function sweepNote(input: {
   const results = report.results;
   const of = (o: SweepResult['outcome']) => results.filter((r) => r.outcome === o);
   const done = of('done');
-  // A worktree that lost only its target/ wasn't removed, and the note doesn't say it was (#254).
+  // A checkout that lost only its target/ wasn't removed, and the note doesn't say it was (#254).
   const targets = done.filter((r) => r.kind === 'worktree-target');
+  const mainTargets = done.filter((r) => r.kind === 'repo-target');
   // Branches go in a table of their own, with what puts each back (#337).
   const branches = done.filter((r) => r.kind === 'branch');
-  const removed = done.filter((r) => r.kind !== 'worktree-target' && r.kind !== 'branch');
+  const removed = done.filter(
+    (r) => r.kind !== 'worktree-target' && r.kind !== 'repo-target' && r.kind !== 'branch',
+  );
   const skipped = of('skipped');
   const failed = [...of('failed'), ...of('refused')];
   const workCount = workKept(kept);
@@ -79,7 +82,7 @@ export function sweepNote(input: {
   );
   if (ram > 0) add(`- **${size(ram)} RAM** from the background sessions it stopped.`);
   add(
-    `- ${removed.length} removed, ${targets.length} worktree target/ cleared, ${branches.length > 0 ? `${branches.length} merged branches deleted, ` : ''}${skipped.length} skipped because live state changed, ${failed.length} failed.`,
+    `- ${removed.length} removed, ${targets.length} worktree target/ cleared, ${mainTargets.length > 0 ? `${mainTargets.length} main checkout target/ cleared, ` : ''}${branches.length > 0 ? `${branches.length} merged branches deleted, ` : ''}${skipped.length} skipped because live state changed, ${failed.length} failed.`,
     '',
     'Every item was checked again against live state just before it ran: worktrees by',
     '`git worktree remove` (never `--force`) and `git worktree prune`, background sessions by',
@@ -91,19 +94,19 @@ export function sweepNote(input: {
     for (const r of removed)
       add(`| ${cell(r.label ?? r.id)} | ${r.kind} | ${itemSize(r)} | ${cell(r.reason)} |`);
   }
-  if (targets.length > 0) {
-    const bytes = targets.reduce((n, r) => n + (r.sizeBytes ?? 0), 0);
-    add(
-      '',
-      `## Build output cleared, worktrees kept: ${size(bytes)}`,
-      '',
-      'Only the git-ignored `target/` went. Each worktree, its branch and its files are as they were.',
-      '',
-      '| target/ | Size |',
-      '|---|---|',
-    );
-    for (const r of targets) add(`| ${cell(r.label ?? r.id)} | ${itemSize(r)} |`);
-  }
+  const cleared = (rs: SweepResult[], stays: string, how: string) => {
+    if (rs.length === 0) return;
+    const bytes = rs.reduce((n, r) => n + (r.sizeBytes ?? 0), 0);
+    add('', `## Build output cleared, ${stays} kept: ${size(bytes)}`, '');
+    add(`Only the git-ignored \`target/\` went. ${how}`, '', '| target/ | Size |', '|---|---|');
+    for (const r of rs) add(`| ${cell(r.label ?? r.id)} | ${itemSize(r)} |`);
+  };
+  cleared(targets, 'worktrees', 'Each worktree, its branch and its files are as they were.');
+  cleared(
+    mainTargets,
+    'main checkouts',
+    'Nobody had built in these for a week, or you ticked them. The next build in each starts cold.',
+  );
   if (branches.length > 0) {
     add(
       '',
