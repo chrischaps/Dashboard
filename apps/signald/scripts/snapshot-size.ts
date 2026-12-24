@@ -21,7 +21,9 @@ const store = Store.open({ path });
 
 function report(title: string, before: Snapshot, after: Snapshot) {
   console.log(`\n${title}`);
-  console.log(`${'section'.padEnd(12)}${'rows'.padStart(6)}${'before'.padStart(10)}${'after'.padStart(10)}`);
+  console.log(
+    `${'section'.padEnd(12)}${'rows'.padStart(6)}${'before'.padStart(10)}${'after'.padStart(10)}`,
+  );
   const sections = Object.keys(before) as (keyof Snapshot)[];
   const rows = sections
     .map((k) => ({ k, b: size(before[k]), a: size(after[k]), n: count(before[k]) }))
@@ -39,7 +41,9 @@ function report(title: string, before: Snapshot, after: Snapshot) {
       `results left behind: ${left.length} (${kb(left.reduce((t, r) => t + (r.resultBytes ?? 0), 0)).trim()})`,
   );
   for (const r of left)
-    console.log(`  ${r.id.slice(0, 8)} ${r.kind} ${r.skillId ?? ''} ${r.startedAt} ${kb(r.resultBytes!)}`);
+    console.log(
+      `  ${r.id.slice(0, 8)} ${r.kind} ${r.skillId ?? ''} ${r.startedAt} ${kb(r.resultBytes!)}`,
+    );
 }
 
 const count = (v: unknown) =>

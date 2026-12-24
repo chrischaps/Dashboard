@@ -9,7 +9,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   cleanupLine,
   emptySnapshot,
@@ -268,8 +268,13 @@ describe('cleanupOnClose', () => {
     return { calls, powershell };
   }
 
-  async function runFor(ms: number, start: () => Stop | Promise<Stop>) {
+  /** Runs it until its first pass has finished a run, however slow the machine, then `ms` more. */
+  async function runOnce(store: Store, ms: number, start: () => Stop | Promise<Stop>) {
     const stop = await start();
+    await vi.waitFor(() => {
+      const runs = Object.values(store.snapshot().runs);
+      expect(runs.map((r) => r.status)).toEqual(['done']);
+    }, 10_000);
     await new Promise((r) => setTimeout(r, ms));
     await stop();
   }
@@ -301,7 +306,7 @@ describe('cleanupOnClose', () => {
       now: () => new Date('2026-11-05T21:00:00'),
       log: () => {},
     });
-    await runFor(60, () =>
+    await runOnce(store, 60, () =>
       collector.start({ ...contextFor(store, 'cleanup'), snapshot: () => state }),
     );
 
@@ -377,10 +382,13 @@ describe('cleanupOnClose', () => {
       log: () => {},
     });
     const stop = await collector.start({ ...contextFor(store, 'cleanup'), snapshot: () => state });
-    await new Promise((r) => setTimeout(r, 40));
+    // Its run says the first look is over. Moving the clock during it would date that look later,
+    // and the next would never come due.
+    await vi.waitFor(() => expect(Object.keys(store.snapshot().runs)).toHaveLength(1), 10_000);
     expect(calls.map((c) => c.script)).toEqual(['inventory.ps1']);
     // 31 minutes on, still kept for the same reason: looked at again, and nothing new said.
     clock += 31 * 60_000;
+    await vi.waitFor(() => expect(calls).toHaveLength(2), 10_000);
     await new Promise((r) => setTimeout(r, 40));
     await stop();
     expect(calls.map((c) => c.script)).toEqual(['inventory.ps1', 'inventory.ps1']);
@@ -410,7 +418,7 @@ describe('cleanupOnClose', () => {
       intervalMs: 1_000,
       log: () => {},
     });
-    await runFor(30, () =>
+    await runOnce(store, 0, () =>
       collector.start({ ...contextFor(store, 'cleanup'), snapshot: () => state }),
     );
     const args = calls[0]!.args;
@@ -433,7 +441,7 @@ describe('cleanupOnClose', () => {
       intervalMs: 1_000,
       log: () => {},
     });
-    await runFor(30, () =>
+    await runOnce(store, 0, () =>
       collector.start({ ...contextFor(store, 'cleanup'), snapshot: () => state }),
     );
     expect(calls[0]!.args).toContain('-SkipClaudeData');

@@ -1,5 +1,7 @@
 import { parentPort } from 'node:worker_threads';
-import { walk } from './walk.js';
+// `.ts`, not `.js` as elsewhere: Node 22.18 and later strips types itself, so it loads this worker
+// without tsx's resolver, and then `./walk.js` doesn't exist and no worktree ever gets a size.
+import { walk } from './walk.ts';
 
 // The disk worker (#16): one thread, one walk at a time, in the order asked. It sleeps a few
 // milliseconds every batch of entries, so a 20 GB cargo `target/` doesn't starve the disk

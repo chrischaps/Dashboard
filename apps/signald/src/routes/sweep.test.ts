@@ -200,6 +200,9 @@ describe('sweepPlanHash', () => {
       const out = await spawn('powershell.exe', [
         '-NoProfile',
         '-NonInteractive',
+        // As signald runs it: a machine whose policy blocks scripts can't load lib.ps1 otherwise.
+        '-ExecutionPolicy',
+        'Bypass',
         '-Command',
         script,
       ]);
