@@ -1,15 +1,16 @@
 import type { GitState } from '@signal/shared';
-import { run } from '../run.js';
+import { inTime, run } from '../run.js';
 
 /** How many weeks the sparkline shows (DESIGN.md §3). */
 export const WEEKS = 8;
 
 /**
  * Every git call here only reads. `--no-optional-locks` keeps `status` from refreshing the
- * index, which would write to the user's repo and wake our own watcher.
+ * index, which would write to the user's repo and wake our own watcher. One that runs past its
+ * limit throws `TimedOut` (#331), so a repo that couldn't be read never looks like an empty one.
  */
-const git = (cwd: string, ...args: string[]) =>
-  run('git', ['--no-optional-locks', '-C', cwd, ...args]);
+const git = async (cwd: string, ...args: string[]) =>
+  inTime(await run('git', ['--no-optional-locks', '-C', cwd, ...args]));
 
 /**
  * The week boundaries the sparkline counts between: Monday 00:00 local time for each of the

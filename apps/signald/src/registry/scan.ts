@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import { basename } from 'node:path';
 import type { Project, Worktree } from '@signal/shared';
-import { run } from '../run.js';
+import { run, type RunResult } from '../run.js';
 import { expandRoot, type ProjectConfig, type RegistryConfig } from './config.js';
 
 /** One entry of `git worktree list --porcelain`. */
@@ -21,6 +21,11 @@ export interface RegistryScan {
   worktrees: Worktree[];
   /** Folders under a root that weren't listed, and things in the config that matched nothing. */
   notes: string[];
+  /**
+   * #331: the folders git never answered for, and the first such command. What's missing from
+   * this scan may only be missing because of them, so nothing should be removed for it.
+   */
+  unread?: { paths: string[]; result: RunResult };
 }
 
 /** How many git processes run at once. */
@@ -50,9 +55,17 @@ export async function scanRegistry(config: RegistryConfig, home?: string): Promi
 
   const groups = new Map<string, PorcelainWorktree[]>();
   const covered = new Set<string>();
+  let unread: RegistryScan['unread'];
+  const late = (path: string, result: RunResult) => {
+    unread ??= { paths: [], result };
+    unread.paths.push(path);
+  };
   const group = async (dir: string) => {
     if (covered.has(key(dir))) return;
+    // Every lane has waited out a limit: git hangs everywhere, so the rest aren't asked.
+    if (unread && unread.paths.length >= PARALLEL) return late(dir, unread.result);
     const result = await run('git', ['-C', dir, 'worktree', 'list', '--porcelain']);
+    if (result.timedOut) return late(dir, result);
     if (result.exitCode !== 0) {
       notes.push(`${dir}: git worktree list failed (${firstLine(result.stderr)})`);
       return;
@@ -70,12 +83,16 @@ export async function scanRegistry(config: RegistryConfig, home?: string): Promi
   await pool(mains, group);
   await pool(linked, group);
 
-  const found = await pool([...groups.values()], async (entries) => {
+  const read = await pool([...groups.values()], async (entries) => {
     const main = entries[0]!;
+    if (unread && unread.paths.length >= PARALLEL) return void late(main.path, unread.result);
     const [remote, originHead] = await Promise.all([
       run('git', ['-C', main.path, 'config', '--get', 'remote.origin.url']),
       run('git', ['-C', main.path, 'symbolic-ref', '--short', 'refs/remotes/origin/HEAD']),
     ]);
+    // Without its remote a repo goes by its folder's name: a project that isn't there.
+    const hung = [remote, originHead].find((r) => r.timedOut);
+    if (hung) return void late(main.path, hung);
     return {
       entries,
       remote: remote.exitCode === 0 ? remote.stdout.trim() || null : null,
@@ -84,6 +101,8 @@ export async function scanRegistry(config: RegistryConfig, home?: string): Promi
         originHead.exitCode === 0 ? originHead.stdout.trim().replace(/^[^/]+\//, '') : main.branch,
     };
   });
+
+  const found = read.filter((clone) => clone !== undefined);
 
   // One project per remote: two clones of the same repo, under any folder names, are one
   // project. A repo with no remote is known by its folder.
@@ -168,7 +187,7 @@ export async function scanRegistry(config: RegistryConfig, home?: string): Promi
     if (!byLabel.has(repo.toLowerCase())) notes.push(`projects: "${repo}" matches no repo`);
   for (const project of projects) project.links.sort();
 
-  return { projects, worktrees, notes };
+  return { projects, worktrees, notes, ...(unread ? { unread } : {}) };
 }
 
 export function parsePorcelain(stdout: string): PorcelainWorktree[] {

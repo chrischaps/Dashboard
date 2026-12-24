@@ -20,7 +20,7 @@ import { skillsCollector } from './collectors/skills.js';
 import { usageCollector } from './collectors/usage.js';
 import { vaultCollector } from './collectors/vault.js';
 import { worktreesCollector } from './collectors/worktrees.js';
-import { startCollectors, type Collector } from './collectors/collector.js';
+import { startCollectors, type Collector, type Stop } from './collectors/collector.js';
 import { loadConfig } from './config.js';
 import { loadRegistryConfig, mergePolicyFor, projectConfigFor } from './registry/config.js';
 import { namedByRuns, Uploads } from './uploads/uploads.js';
@@ -155,19 +155,8 @@ function retireAfter(projectId: string): number | null {
   return retireMinutes(projectSettings(projectId).retireAfterMinutes);
 }
 
-const stopCollectors = await startCollectors(store, collectors);
-collectorsReady();
-const stopSettling = config.fake
-  ? () => {}
-  : watchSettling(
-      store.snapshot().sessions,
-      (l) => store.subscribe(l),
-      (id) => nudges.nudge(id, 'a session settled'),
-    );
-// #250: a phone only hears from a machine that can be reached, and only after a first full look.
-const stopAlerts =
-  registryConfig.remoteHosts.length > 0 ? alerts.start((l) => store.subscribe(l)) : () => {};
-
+// #331: serve first, so a cold start paints the last known state at once (DESIGN.md §5), whatever
+// the collectors' first reads run into.
 const server = serve(
   { fetch: app.fetch, hostname: config.host, port: config.port },
   ({ address, port }) => {
@@ -196,6 +185,11 @@ remoteServer?.on('error', (e) =>
   console.log(`remote: can't listen on ${config.remotePort}: ${e.message}`),
 );
 
+/** What to stop once the collectors have made their first pass; none of it runs before. */
+let stopCollectors: Stop = () => {};
+let stopSettling = () => {};
+let stopAlerts = () => {};
+
 let stopping = false;
 const shutdown = async () => {
   if (stopping) return;
@@ -207,7 +201,8 @@ const shutdown = async () => {
   stopAlerts();
   stopSettling();
   nudges.stop();
-  await stopCollectors();
+  // A read under way is waited for, but one that hangs has a minute left to run (#331).
+  await Promise.race([stopCollectors(), new Promise((resolve) => setTimeout(resolve, 5_000))]);
   server.close();
   remoteServer?.close();
   store.close();
@@ -215,3 +210,17 @@ const shutdown = async () => {
 };
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
+
+const started = await startCollectors(store, collectors);
+if (!stopping) {
+  stopCollectors = started;
+  collectorsReady();
+  if (!config.fake)
+    stopSettling = watchSettling(
+      store.snapshot().sessions,
+      (l) => store.subscribe(l),
+      (id) => nudges.nudge(id, 'a session settled'),
+    );
+  // #250: a phone only hears from a machine that can be reached, and only after a first full look.
+  if (registryConfig.remoteHosts.length > 0) stopAlerts = alerts.start((l) => store.subscribe(l));
+}

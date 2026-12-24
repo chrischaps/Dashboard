@@ -10,6 +10,7 @@ import {
 } from '../registry/config.js';
 import { key, listDirs, scanRegistry, type RegistryScan } from '../registry/scan.js';
 import type { Collector } from './collector.js';
+import { timeoutProblem } from './problems.js';
 
 export interface RegistryOptions {
   /** Signal's home, where this machine's `config.local.json` lives. */
@@ -77,7 +78,10 @@ export function registryCollector(options: RegistryOptions): RegistryCollector {
                 message: `none of the project roots exist (${roots.join(', ')})`,
                 hint: 'Set "roots" in config.local.json to the folders your repos live in.',
               });
-            else health.ok();
+            else if (scan.unread) {
+              const { paths, result } = scan.unread;
+              health.fail(timeoutProblem(result, paths.length === 1 ? paths[0] : undefined));
+            } else health.ok();
             const events = diffRegistry(ctx.snapshot(), scan, rootsOf(config, options.userHome));
             if (events.length > 0) ctx.publish(...events);
             syncWatchers(scan);
@@ -179,7 +183,8 @@ export function registryCollector(options: RegistryOptions): RegistryCollector {
 /**
  * The events that bring the store in line with a scan: upserts for what's new or changed,
  * removals for what's gone. It only removes projects that live under a root (another collector's
- * projects are left alone), and it keeps the worktree fields other collectors own.
+ * projects are left alone), and it keeps the worktree fields other collectors own. A scan with
+ * folders git never answered for (#331) removes nothing, nor moves a project off one of them.
  */
 export function diffRegistry(state: Snapshot, scan: RegistryScan, roots: string[]): SignalEvent[] {
   const events: SignalEvent[] = [];
@@ -190,12 +195,14 @@ export function diffRegistry(state: Snapshot, scan: RegistryScan, roots: string[
       .map((p) => p.id),
   );
 
+  const unread = new Set((scan.unread?.paths ?? []).map(key));
   const projects = new Set<string>();
   for (const scanned of scan.projects) {
     projects.add(scanned.id);
     ours.add(scanned.id);
     // The default branch is the GitHub collector's (#200): a scan keeps what it read.
     const current = state.projects[scanned.id];
+    if (current && unread.has(key(current.path))) continue;
     const project: Project =
       current?.defaultBranch != null
         ? { ...scanned, defaultBranch: current.defaultBranch }
@@ -212,6 +219,7 @@ export function diffRegistry(state: Snapshot, scan: RegistryScan, roots: string[
       : worktree;
     if (!same(current, next)) events.push({ kind: 'worktree.upserted', worktree: next });
   }
+  if (unread.size > 0) return events;
   for (const worktree of Object.values(state.worktrees))
     if (ours.has(worktree.projectId) && !worktrees.has(worktree.path))
       events.push({ kind: 'worktree.removed', path: worktree.path });

@@ -21,8 +21,9 @@ export type ProbeAnswer =
   | { kind: 'same'; res: GhResponse }
   /** 200: the list is new, and this is the ETag to ask with next time (null if GitHub sent none). */
   | { kind: 'changed'; etag: string | null; res: GhResponse }
-  /** Anything else: a network error, a 404, a limit. The caller polls rather than trust it. */
-  | { kind: 'failed'; res: GhResponse; stderr: string };
+  /** Anything else: a network error, a 404, a limit. The caller polls rather than trust it.
+   *  `late` is a gh that never came back (#331): then a full read would only hang as well. */
+  | { kind: 'failed'; res: GhResponse; stderr: string; late?: RunResult };
 
 /** Asks one list whether it moved since `etag`; with no ETag yet, it simply reads it. */
 export async function probe(
@@ -38,7 +39,12 @@ export async function probe(
     // Kept as GitHub sent it on the 200: the 304 echoes it back strong (`"…"`) where the 200 sent
     // it weak (`W/"…"`), and the weak form is the one that matches.
     return { kind: 'changed', etag: res.headers['etag'] ?? null, res };
-  return { kind: 'failed', res, stderr: result.stderr };
+  return {
+    kind: 'failed',
+    res,
+    stderr: result.stderr,
+    ...(result.timedOut ? { late: result } : {}),
+  };
 }
 
 /**

@@ -20,7 +20,11 @@ describe('claude.ts', () => {
     const brief = 'fix it && rm -rf / | more "quoted"';
     await claude(['-p', slashPrompt('next-issue', brief)], { cwd: '/repo' });
     expect(calls).toEqual([
-      { file: 'claude-test', args: ['-p', `/next-issue ${brief}`], opts: { cwd: '/repo' } },
+      {
+        file: 'claude-test',
+        args: ['-p', `/next-issue ${brief}`],
+        opts: { cwd: '/repo', timeoutMs: null },
+      },
     ]);
   });
 

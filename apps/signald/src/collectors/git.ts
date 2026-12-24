@@ -4,8 +4,8 @@ import type { GitState, SignalEvent, Snapshot } from '@signal/shared';
 import { countDirty, readGitState } from '../git/read.js';
 import { key } from '../registry/scan.js';
 import type { Collector, CollectorContext } from './collector.js';
-import { gitMissing } from './problems.js';
-import { run } from '../run.js';
+import { gitMissing, timeoutProblem } from './problems.js';
+import { run, TimedOut, type RunResult } from '../run.js';
 
 export interface GitOptions {
   /** How long to let a burst of fs events (a commit writes several files) settle. */
@@ -14,6 +14,8 @@ export interface GitOptions {
   recountMs?: number;
   /** How often to check the store for projects and worktrees coming and going. */
   syncMs?: number;
+  /** #331: how long after a read that never came back to try it again. */
+  retryMs?: number;
   /**
    * #269: a project's remote-tracking refs moved, which a push from any of its checkouts does
    * (and a fetch). main.ts points it at the GitHub nudger, so this collector needs no other.
@@ -48,7 +50,9 @@ export function gitCollector(options: GitOptions = {}): Collector {
       const watchers = new Map<string, FSWatcher>();
       const pending = new Map<string, Pending>();
       const timers = new Map<string, NodeJS.Timeout>();
-      const busy = new Map<string, Promise<void>>();
+      const busy = new Map<string, Promise<RunResult | null>>();
+      /** #331: repos with a read that ran past its limit: what it said, and what's still owed. */
+      const hung = new Map<string, { result: RunResult; owed: Pending }>();
       let stopped = false;
 
       const flush = async (id: string) => {
@@ -57,9 +61,24 @@ export function gitCollector(options: GitOptions = {}): Collector {
         const work = pending.get(id);
         pending.delete(id);
         if (!work || stopped) return;
+        const owed = hung.get(id)?.owed;
+        if (owed) {
+          work.summary ||= owed.summary;
+          for (const w of owed.dirty) work.dirty.add(w);
+        }
         const done = refresh(ctx, id, repos.get(id), work).finally(() => busy.delete(id));
         busy.set(id, done);
-        await done;
+        const result = await done;
+        if (stopped) return;
+        if (!result) return void hung.delete(id);
+        hung.set(id, { result, owed: work });
+        report();
+        // A change that landed meanwhile has its own pass coming, which takes what's owed along.
+        if (!pending.has(id))
+          timers.set(
+            id,
+            setTimeout(() => schedule(id, () => {}), options.retryMs ?? 60_000),
+          );
       };
       const schedule = (id: string, change: (p: Pending) => void) => {
         const p = pending.get(id) ?? { summary: false, dirty: new Set<string>() };
@@ -116,6 +135,7 @@ export function gitCollector(options: GitOptions = {}): Collector {
         for (const id of [...repos.keys()])
           if (!ids.has(id)) {
             repos.delete(id);
+            hung.delete(id);
             watchers.get(id)?.close();
             watchers.delete(id);
           }
@@ -143,18 +163,23 @@ export function gitCollector(options: GitOptions = {}): Collector {
       let gitRuns = true;
       const checkGit = async () => {
         const r = await run('git', ['--version']).catch(() => null);
-        gitRuns = r !== null && !r.missing && r.exitCode === 0;
+        // One that hung is there: the repos' own reads say whether git still hangs (#331).
+        gitRuns = r !== null && !r.missing && (r.exitCode === 0 || r.timedOut === true);
         if (!gitRuns) health.fail(gitMissing());
+      };
+      const report = () => {
+        if (!gitRuns || stopped) return;
+        const [first] = hung;
+        if (first) health.fail(timeoutProblem(first[1].result, first[0]));
+        else health.ok();
       };
       const tick = () => {
         sync();
-        if (gitRuns && !stopped) health.ok();
+        report();
       };
 
       sync();
-      void checkGit().then(() => {
-        if (gitRuns && !stopped) health.ok();
-      });
+      void checkGit().then(report);
       void recount();
       const syncTimer = setInterval(tick, options.syncMs ?? 5_000);
       const recountTimer = setInterval(
@@ -174,17 +199,26 @@ export function gitCollector(options: GitOptions = {}): Collector {
   };
 }
 
-/** Reads what `work` asks for and publishes only what changed. */
+/**
+ * Reads what `work` asks for and publishes only what changed. A read that ran past its limit
+ * (#331) leaves what it was for as it was, and is returned; the rest is published all the same.
+ */
 async function refresh(
   ctx: CollectorContext,
   id: string,
   path: string | undefined,
   work: Pending,
-): Promise<void> {
-  if (!path) return;
+): Promise<RunResult | null> {
+  if (!path) return null;
+  let late: RunResult | null = null;
+  const orLate = (err: unknown) => {
+    if (!(err instanceof TimedOut)) throw err;
+    late ??= err.result;
+    return null;
+  };
   const [git, dirty] = await Promise.all([
-    work.summary ? readGitState(id, path) : Promise.resolve(null),
-    Promise.all([...work.dirty].map(async (w) => [w, await countDirty(w)] as const)),
+    work.summary ? readGitState(id, path).catch(orLate) : Promise.resolve(null),
+    Promise.all([...work.dirty].map(async (w) => [w, await countDirty(w).catch(orLate)] as const)),
   ]);
   const state = ctx.snapshot();
   const events: SignalEvent[] = [];
@@ -198,6 +232,7 @@ async function refresh(
       events.push({ kind: 'worktree.upserted', worktree: { ...worktree, dirtyCount: count } });
   }
   if (events.length > 0) ctx.publish(...events);
+  return late;
 }
 
 /**

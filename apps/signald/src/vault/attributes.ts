@@ -1,4 +1,4 @@
-import { run } from '../run.js';
+import { inTime, run } from '../run.js';
 
 /**
  * Which Vault files are OneDrive cloud-only, told without opening them (#18).
@@ -40,14 +40,17 @@ const SCRIPT = [
 
 /**
  * Every `.md` file under `dir` and its attribute bits, keyed by path with `/` separators.
- * Null when the call failed: the caller must then not read anything it can't vouch for.
+ * Null when the call failed: the caller must then not read anything it can't vouch for. Throws
+ * `TimedOut` when it never came back (#331), which the Vault collector shows.
  */
 export const readAttributes: AttributeReader = async (dir) => {
   if (process.platform !== 'win32') return new Map();
-  const res = await run(
-    'powershell.exe',
-    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', SCRIPT],
-    { env: { SIGNAL_VAULT_DIR: dir } },
+  const res = inTime(
+    await run(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', SCRIPT],
+      { env: { SIGNAL_VAULT_DIR: dir } },
+    ),
   );
   if (res.exitCode !== 0) return null;
   const out = new Map<string, number>();

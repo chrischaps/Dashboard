@@ -1,5 +1,6 @@
 import type { ServedBuild } from '@signal/shared';
 import { readServedBuild, readStartedOn, type StartedOn } from '../git/build.js';
+import { TimedOut } from '../run.js';
 import type { Collector } from './collector.js';
 
 export interface BuildOptions {
@@ -22,20 +23,28 @@ export function buildCollector(options: BuildOptions = {}): Collector {
   return {
     name: 'build',
     async start(ctx) {
-      const started: StartedOn | null = await readStartedOn(options.from);
-      if (!started) {
-        log('not running from a git checkout; nothing to compare');
-        return () => {};
-      }
+      /** Undefined until git has answered; null when this isn't a git checkout. */
+      let started: StartedOn | null | undefined;
       let held: ServedBuild | null = null;
       let stopped = false;
-      const check = async () => {
+      const look = async () => {
+        if (started === undefined) {
+          started = await readStartedOn(options.from);
+          if (!started) log('not running from a git checkout; nothing to compare');
+        }
+        if (!started) return;
         const build = await readServedBuild(started, options.base);
         if (stopped || JSON.stringify(build) === JSON.stringify(held)) return;
         held = build;
         ctx.publish({ kind: 'build.checked', build });
         log(describeBuild(build));
       };
+      // #331: a git that never came back says nothing about the build; the next check asks again.
+      const check = () =>
+        look().catch((err: unknown) => {
+          if (!(err instanceof TimedOut)) throw err;
+          log(`${err.message}; keeping what was read before`);
+        });
       await check();
       const timer = setInterval(() => void check(), options.pollMs ?? 60_000);
       return () => {

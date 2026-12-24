@@ -219,6 +219,16 @@ All of these were verified on Chris's machine on 2026-10-28.
 | Skills | `~/.claude/skills/*/SKILL.md`, `<repo>/.claude/skills/*/SKILL.md`, enabled plugins from `~/.claude/plugins/installed_plugins.json` | On start and on fs change | The `dashboard:` frontmatter block (§8) turns a skill into a button |
 | Disk | Worker walks the configured roots and caches sizes for 1 h | On demand from Sweep | See §9 |
 
+### A command that never returns (#331)
+
+A collector waits for its last read before the next, so one `gh`, `git` or `claude` that hangs would stop its source for good. `run()` gives every command a limit by its kind (`limits.ts`): 60 s for one that only reads, 10 minutes for one that may change something (a fetch, a push, a commit, `claude --bg`, a script file), an hour for Sweep's inventory and four for its executor. A skill run has none. A program the table doesn't know gets 60 s; a git subcommand it doesn't know gets 10 minutes.
+
+- **At the limit** the command and everything it started are ended, by the same process tree a skill run's end uses (#305), so claude's background service is left alone. A command that opens a window (`wt.exe`, `start`) isn't ended, only no longer waited for.
+- **The source says so**, even when its other repos read well: `git ls-remote timed out after 60 s`, with the repo when it was one of several. What was on screen stays, and the next poll asks again. A scan with folders git never answered for removes no project or worktree.
+- **When everything hangs**, a pass stops once a whole batch has, rather than wait out a limit for each repo.
+- git runs with `GIT_TERMINAL_PROMPT=0`, so a missing credential fails at once.
+- signald serves before the collectors' first pass, so the UI opens on the last known state whatever they run into. The launch queue still waits for that pass (#132).
+
 ### Pull requests (#77)
 
 - **Which:** the 30 most recently updated open PRs, and the 20 most recently updated merged ones, cut to those merged since local midnight. A PR closed without merging, or merged before today, leaves the list. One that falls off a full page of 30 open isn't dropped.
