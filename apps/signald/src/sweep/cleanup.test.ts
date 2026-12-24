@@ -23,6 +23,7 @@ import {
   type Worktree,
 } from '@signal/shared';
 import { contextFor, type Stop } from '../collectors/collector.js';
+import { endInterruptedActions } from '../actions/interrupted.js';
 import { runsOf } from '../actions/runs.js';
 import { validateConfigLayer } from '../registry/config.js';
 import { Store } from '../store/store.js';
@@ -278,6 +279,48 @@ describe('cleanupOnClose', () => {
     await new Promise((r) => setTimeout(r, ms));
     await stop();
   }
+
+  it('a cleanup signald restarted under is finished from its report (#327)', async () => {
+    const store = Store.open({ path: ':memory:' });
+    const state = fixture({ 218: 'closed' });
+    const items = [
+      item('worktree', 218, 'review', '1 commit(s) not in origin/main.', GB),
+      item('worktree-target', 218, 'safe', 'Git-ignored build output.', 26 * GB),
+    ];
+    const { calls, powershell } = setup(items, state);
+    const vault = join(dir, 'vault');
+    mkdirSync(vault);
+    const collector = cleanupOnClose({
+      mode: flint,
+      // The executor finishes and writes its report, but signald is gone before it hears.
+      powershell: async (args) => {
+        const out = await powershell(args);
+        return calls.length === 2 ? new Promise(() => {}) : out;
+      },
+      runs: runsOf(store),
+      dir: join(dir, 'sweep'),
+      vaultDir: () => vault,
+      log: () => {},
+    });
+    const stop = await collector.start({ ...contextFor(store, 'cleanup'), snapshot: () => state });
+    await vi.waitFor(() => expect(calls).toHaveLength(2), 10_000);
+    await stop();
+    expect(store.liveRuns()).toHaveLength(1);
+
+    const [run] = await endInterruptedActions({
+      store,
+      runs: runsOf(store),
+      vaultDir: () => vault,
+      now: () => new Date('2026-11-05T21:00:00'),
+    });
+    expect(run!.status).toBe('done');
+    expect(isCleanupResult(run!.result)).toBe(true);
+    expect((run!.result as CleanupResult).cleanup.picks).toMatchObject([{ issueN: 218 }]);
+    expect(readdirSync(vault)).toEqual([
+      'Sweep on close - reclaimed 26.0 GB, kept 1 with work in it - 2026-11-05.md',
+    ]);
+    store.close();
+  });
 
   it('sweeps a closed issue once, by id, and leaves a note in the Vault', async () => {
     const store = Store.open({ path: ':memory:' });

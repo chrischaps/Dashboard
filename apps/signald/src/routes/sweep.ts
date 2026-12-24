@@ -140,7 +140,14 @@ export const sweepRoutes: RouteModule = (api, { config, store, actions, sweep })
       files.progress,
       ...(body.dryRun ? ['-DryRun'] : []),
     ];
-    const run = actions.runs.create({ kind: 'action', args, status: 'running', skillId: skill.id });
+    const run = actions.runs.create({
+      kind: 'action',
+      args,
+      status: 'running',
+      skillId: skill.id,
+      // Whose plan it is, for a restart that has to finish this run from its files (#327).
+      result: { planRunId: planRun.id },
+    });
     running = run.id;
     void execute(
       {
@@ -210,28 +217,39 @@ export async function execute(
       });
       return;
     }
-    const kept = sweepKept(plan, new Set(report.results.map((r) => r.id)));
-    const result: SweepExecuted = { planRunId, report, kept, note: null };
-    if (!dryRun) {
-      const dir = deps.vaultDir();
-      if (!dir) result.noteError = 'there is no Vault folder to write the note to';
-      else {
-        try {
-          const note = sweepNote({ plan, report, kept, date: deps.now?.() ?? new Date() });
-          const path = await writeSweepNote(dir, note);
-          const slashed = path.replace(/\\/g, '/');
-          result.note = {
-            title: note.title,
-            path: slashed,
-            obsidian: `obsidian://open?path=${encodeURIComponent(slashed)}`,
-          };
-        } catch (e) {
-          result.noteError = e instanceof Error ? e.message : String(e);
-        }
-      }
-    }
-    runs.finish(id, 'done', result);
+    runs.finish(id, 'done', await concludeSweep(deps, planRunId, plan, report, dryRun));
   } catch (e) {
     runs.finish(id, 'failed', { error: e instanceof Error ? e.message : String(e) });
   }
+}
+
+/**
+ * A sweep's result from its executor's report: what the plan kept, and the note in the Vault
+ * (none on a dry run). Also how a restart finishes a sweep whose report outlived signald (#327).
+ */
+export async function concludeSweep(
+  deps: Pick<SweepDeps, 'vaultDir' | 'now'>,
+  planRunId: string,
+  plan: SweepPlan,
+  report: SweepReport,
+  dryRun: boolean,
+): Promise<SweepExecuted> {
+  const kept = sweepKept(plan, new Set(report.results.map((r) => r.id)));
+  const result: SweepExecuted = { planRunId, report, kept, note: null };
+  if (dryRun) return result;
+  const dir = deps.vaultDir();
+  if (!dir) return { ...result, noteError: 'there is no Vault folder to write the note to' };
+  try {
+    const note = sweepNote({ plan, report, kept, date: deps.now?.() ?? new Date() });
+    const path = await writeSweepNote(dir, note);
+    const slashed = path.replace(/\\/g, '/');
+    result.note = {
+      title: note.title,
+      path: slashed,
+      obsidian: `obsidian://open?path=${encodeURIComponent(slashed)}`,
+    };
+  } catch (e) {
+    result.noteError = e instanceof Error ? e.message : String(e);
+  }
+  return result;
 }
