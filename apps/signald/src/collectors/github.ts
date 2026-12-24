@@ -497,6 +497,7 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
 
   /** How one repo's poll went: read, told to wait, or failed and why. */
   type Outcome = 'ok' | 'limited' | SourceProblem;
+  const isTimeout = (o: Outcome) => typeof o === 'object' && o.code === 'timeout';
 
   /**
    * One repo's read, and its refreshes (#228) settled: those asked for before the read began
@@ -524,7 +525,9 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
   const probeRepo = async (
     id: string,
     state: RepoState,
-  ): Promise<{ same: boolean; answered: boolean; etags: RepoState['etags'] } | 'limited'> => {
+  ): Promise<
+    { same: boolean; answered: boolean; etags: RepoState['etags']; late?: RunResult } | 'limited'
+  > => {
     const paths = probePaths(id);
     const names = Object.keys(paths) as ProbeName[];
     const answers = await Promise.all(names.map((n) => probe(gh, paths[n], state.etags[n])));
@@ -562,12 +565,21 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
       same: answers.every((a) => a.kind === 'same'),
       answered: answers.every((a) => a.kind !== 'failed'),
       etags,
+      late: answers.map((a) => (a.kind === 'failed' ? a.late : undefined)).find(Boolean),
     };
   };
 
   /** Moves a repo's `readShare` toward 1 for a check that read in full, toward 0 for a skip. */
   const shareOf = (state: RepoState, read: boolean) =>
     state.readShare * (1 - SHARE_WEIGHT) + (read ? SHARE_WEIGHT : 0);
+
+  /** A repo whose read failed waits twice as long for the next, up to the quiet wait. */
+  const backOff = (id: string, state: RepoState, why: string) => {
+    if (!state.failing) log(`${id}: ${why}; backing off`);
+    state.failing = true;
+    state.intervalMs = Math.min(state.intervalMs * 2, quietMs);
+    state.nextAt = now().getTime() + state.intervalMs;
+  };
 
   const readRepo = async (id: string, state: RepoState, outOfTurn: boolean): Promise<Outcome> => {
     const [owner, name] = id.split('/') as [string, string];
@@ -581,6 +593,11 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
     if (probed === 'limited') {
       state.nextAt = pausedUntil;
       return 'limited';
+    }
+    // #331: gh hung on the probe, so the full read isn't started just to hang behind it.
+    if (probed?.late) {
+      backOff(id, state, probed.late.stderr);
+      return ghProblem(probed.late);
     }
     const checkedAt = now().getTime();
     if (
@@ -612,10 +629,7 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
         state.nextAt = pausedUntil;
         return 'limited';
       }
-      if (!state.failing) log(`${id}: ${problem(first.result, first.res)}; backing off`);
-      state.failing = true;
-      state.intervalMs = Math.min(state.intervalMs * 2, quietMs);
-      state.nextAt = now().getTime() + state.intervalMs;
+      backOff(id, state, problem(first.result, first.res));
       // A repo GitHub answered for, with an error of its own, is that repo's trouble.
       return first.result.exitCode !== 0
         ? ghProblem(first.result)
@@ -714,13 +728,19 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
         .filter(([, s]) => dueAt(s) <= at)
         .sort((a, b) => dueAt(a[1]) - dueAt(b[1]));
       const outcomes: Outcome[] = [];
+      let hung: SourceProblem | null = null;
       for (let i = 0; i < due.length; i += concurrency) {
         if (now().getTime() < pausedUntil) break;
-        outcomes.push(
-          ...(await Promise.all(
-            due.slice(i, i + concurrency).map(([id, s]) => pollRepo(id, s, at)),
-          )),
-        );
+        const batch = due.slice(i, i + concurrency);
+        const read = await Promise.all(batch.map(([id, s]) => pollRepo(id, s, at)));
+        outcomes.push(...read);
+        const late = read.findIndex(isTimeout);
+        if (late < 0) continue;
+        const said = read[late] as SourceProblem;
+        hung = { ...said, message: `${batch[late]![0]}: ${said.message}` };
+        // #331: a whole batch hung, so gh hangs for everyone: say so now, and read the rest on
+        // the next tick, rather than wait out a limit for every batch first.
+        if (read.every(isTimeout)) break;
       }
       // A read that came back is fresh even when it also started a pause: record it, then say
       // why Signal stops reading and when it starts again (#179).
@@ -734,6 +754,8 @@ export function githubPoller(ctx: CollectorContext, options: GithubOptions = {})
         const worst = failed.find((p) => p.code !== 'repo') ?? failed[0];
         if (worst) health.fail(worst);
       }
+      // #331: a gh that never came back is said even when other repos read well.
+      if (hung && !paused && outcomes.includes('ok')) health.fail(hung);
 
       if (firstRound && due.length > 0) {
         firstRound = false;

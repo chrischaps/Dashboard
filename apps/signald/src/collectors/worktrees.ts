@@ -1,5 +1,5 @@
 import type { SignalEvent, Snapshot, Worktree } from '@signal/shared';
-import { run } from '../run.js';
+import { inTime, run, TimedOut } from '../run.js';
 import { key } from '../registry/scan.js';
 import type { Collector, CollectorContext } from './collector.js';
 import { DiskSizer, type Size } from './disk/sizer.js';
@@ -26,9 +26,9 @@ export interface WorktreesCollector extends Collector {
 /** How many worktrees are counted at once. */
 const PARALLEL = 4;
 
-/** Read-only git, as in git/read.ts: no optional locks, so nothing writes to the user's repo. */
-const git = (cwd: string, ...args: string[]) =>
-  run('git', ['--no-optional-locks', '-C', cwd, ...args]);
+/** Read-only git, as in git/read.ts: no optional locks, and `TimedOut` past its limit (#331). */
+const git = async (cwd: string, ...args: string[]) =>
+  inTime(await run('git', ['--no-optional-locks', '-C', cwd, ...args]));
 
 /**
  * Worktrees (#16): what the Worktrees tab adds to the registry's list. `unmergedCount` is the
@@ -62,7 +62,9 @@ export function worktreesCollector(options: WorktreesOptions = {}): WorktreesCol
       const count = (paths?: Set<string>) => {
         // One pass at a time; a sync that lands mid-pass waits for the next one.
         if (counting) return counting;
-        counting = recountUnmerged(context, paths, () => stopped).finally(() => (counting = null));
+        counting = recountUnmerged(context, paths, () => stopped, log).finally(
+          () => (counting = null),
+        );
         return counting;
       };
 
@@ -107,11 +109,16 @@ export function worktreesCollector(options: WorktreesOptions = {}): WorktreesCol
   };
 }
 
-/** Recounts `paths` (every worktree when absent) and publishes the counts that changed. */
+/**
+ * Recounts `paths` (every worktree when absent) and publishes the counts that changed. A count
+ * that ran past its limit (#331) stays as it was. Once as many as run at a time have, git hangs
+ * everywhere: the pass gives up rather than wait out a limit for each of 150 worktrees.
+ */
 async function recountUnmerged(
   ctx: CollectorContext,
   paths: Set<string> | undefined,
   stopped: () => boolean,
+  log: (message: string) => void,
 ): Promise<void> {
   const state = ctx.snapshot();
   const bases = new Map<string, Promise<string[]>>();
@@ -121,10 +128,16 @@ async function recountUnmerged(
   };
   const targets = Object.values(state.worktrees).filter((w) => !paths || paths.has(w.path));
   const counts = new Map<string, number>();
+  let late = 0;
   await pool(targets, PARALLEL, async (w) => {
-    if (stopped()) return;
-    const n = await unmerged(w.path, await baseOf(w.projectId));
-    if (n !== null) counts.set(w.path, n);
+    if (stopped() || late >= PARALLEL) return;
+    try {
+      const n = await unmerged(w.path, await baseOf(w.projectId));
+      if (n !== null) counts.set(w.path, n);
+    } catch (err) {
+      if (!(err instanceof TimedOut)) throw err;
+      if (late++ === 0) log(`${w.path}: ${err.message}; keeping the last count`);
+    }
   });
   if (stopped()) return;
   // Read the store again: the git collector may have published while we counted.

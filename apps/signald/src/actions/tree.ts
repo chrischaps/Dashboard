@@ -89,6 +89,9 @@ export function descendants(
   return found;
 }
 
+/** #331: run() reads this table to end what ran too long, so this read ends by itself, sooner. */
+const TABLE_READ = { timeoutMs: 30_000, alone: true };
+
 /**
  * Every process now running. On Windows one PowerShell asks CIM (~0.3 s once started, measured
  * 2026-11-20); elsewhere `ps`. Throws when the table can't be read: a kill that can't see the
@@ -104,13 +107,13 @@ export async function processTable(): Promise<ProcessRow[]> {
     const r = await run(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script],
-      { input: '' },
+      { input: '', ...TABLE_READ },
     );
     if (r.exitCode !== 0) throw new Error(`can't read the process table: ${r.stderr.trim()}`);
     return parseRows(r.stdout);
   }
   const now = Date.now();
-  const r = await run('ps', ['-A', '-o', 'pid=,ppid=,etime=,args=']);
+  const r = await run('ps', ['-A', '-o', 'pid=,ppid=,etime=,args='], TABLE_READ);
   if (r.exitCode !== 0) throw new Error(`can't read the process table: ${r.stderr.trim()}`);
   return r.stdout
     .split('\n')

@@ -9,7 +9,7 @@ import {
 } from '@signal/shared';
 import { run, type RunResult } from '../run.js';
 import type { Collector } from './collector.js';
-import { remoteProblem } from './problems.js';
+import { remoteProblem, timeoutProblem } from './problems.js';
 
 /** A claim branch's tip, as `git ls-remote` reports it. */
 export interface RemoteClaim {
@@ -83,10 +83,18 @@ export function claimsCollector(options: ClaimsOptions = {}): Collector {
       let polling: Promise<void> | undefined;
       let stopped = false;
 
-      /** Polls one project; returns the failed `ls-remote`, or null when origin answered. */
+      /**
+       * Polls one project; returns the failed `ls-remote`, or null when origin answered. A read
+       * of a holder that never came back (#331) is returned too, and the project's other new
+       * claims aren't asked about until the next poll.
+       */
       const pollProject = async (project: Project): Promise<RunResult | null> => {
         const style = claimStyle(project);
         let failed: RunResult | null = null;
+        let late: RunResult | null = null;
+        const hears = (r: RunResult) => {
+          if (r.timedOut) late = r;
+        };
         const claims = await listClaims(project, runner, style, (r) => (failed = r));
         if (claims === null) return failed; // origin unreachable: keep what we know
         if (stopped) return null;
@@ -96,7 +104,7 @@ export function claimsCollector(options: ClaimsOptions = {}): Collector {
           const cacheKey = `${issueKey(project.id, claim.n)}@${claim.sha}`;
           let holder = holders.get(cacheKey);
           if (!holder) {
-            const read = await readHolder(project, claim, runner, style);
+            const read = late ? null : await readHolder(project, claim, runner, style, hears);
             if (read === 'released') continue;
             if (read === null) {
               // Couldn't read the commit (offline, no access): show the claim, retry next time.
@@ -115,7 +123,7 @@ export function claimsCollector(options: ClaimsOptions = {}): Collector {
         if (stopped) return null;
         const events = diffClaims(ctx.snapshot(), project.id, found, new Date().toISOString());
         if (events.length > 0) ctx.publish(...events);
-        return null;
+        return late;
       };
 
       const poll = async () => {
@@ -145,6 +153,10 @@ export function claimsCollector(options: ClaimsOptions = {}): Collector {
             const failed = failures.filter((f) => f !== null);
             if (failed.length < due.length) health.ok();
             else health.fail(remoteProblem(failed[0]!));
+            // #331: one that hung is said even when the others answered, and whose it was.
+            const at = failures.findIndex((f) => f?.timedOut);
+            if (at >= 0 && failed.length < due.length)
+              health.fail(timeoutProblem(failures[at]!, due[at]!.id));
           }
         })().finally(() => (polling = undefined));
         await polling;
@@ -259,6 +271,8 @@ export async function readHolder(
   claim: RemoteClaim,
   runner: Runner,
   style: ClaimStyle = 'claim-branch',
+  /** Hears a read that failed, before `null` is returned for it. */
+  onFail?: (result: RunResult) => void,
 ): Promise<ClaimHolder | 'released' | null> {
   const branch = CLAIM_REFS[style].branch(claim.n);
   const folder = localRemote(project.remote);
@@ -272,13 +286,21 @@ export async function readHolder(
       `refs/heads/${branch}`,
       '--',
     ]);
+    if (r.timedOut) {
+      onFail?.(r);
+      return null;
+    }
     if (r.exitCode !== 0) return 'released';
     const [at, message = ''] = r.stdout.split('\0');
     return { by: holderFrom(message), at: new Date(at!.trim()).toISOString() };
   }
   if (!isGitHub(project.remote)) return null;
   const r = await runner('gh', ['api', `repos/${project.id}/commits/${branch}`]);
-  if (r.exitCode !== 0) return /HTTP 422/.test(r.stderr) ? 'released' : null;
+  if (r.exitCode !== 0) {
+    if (/HTTP 422/.test(r.stderr)) return 'released';
+    onFail?.(r);
+    return null;
+  }
   try {
     const body = JSON.parse(r.stdout) as {
       commit?: { message?: string; committer?: { date?: string } };

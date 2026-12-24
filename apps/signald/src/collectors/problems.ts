@@ -7,8 +7,21 @@ import type { RunResult } from '../run.js';
 const OFFLINE =
   /could not resolve host|error connecting to|unable to access|network is unreachable|timed? ?out|ENOTFOUND|ECONNREFUSED|ECONNRESET|EAI_AGAIN|no such host|connection (refused|reset|closed)|dial tcp|connectex|proxyconnect|no connection could be made/i;
 
+/**
+ * A command signald ended because it never came back (#331), and whose it was when only one
+ * project's did. Asked first: its words, "timed out", would read as being offline.
+ */
+export function timeoutProblem(result: RunResult, whose?: string): SourceProblem {
+  return {
+    code: 'timeout',
+    message: `${whose ? `${whose}: ` : ''}${result.stderr}`,
+    hint: 'Signal ended it, keeps what it had and tries again on its own. If it keeps happening, run the command in a terminal to see what it waits for.',
+  };
+}
+
 /** A `gh` call that failed. */
 export function ghProblem(result: RunResult): SourceProblem {
+  if (result.timedOut) return timeoutProblem(result);
   if (result.missing)
     return {
       code: 'missing',
@@ -41,6 +54,7 @@ export function ghProblem(result: RunResult): SourceProblem {
 /** A `git ls-remote` against origin that failed. */
 export function remoteProblem(result: RunResult): SourceProblem {
   if (result.missing) return gitMissing();
+  if (result.timedOut) return timeoutProblem(result);
   if (OFFLINE.test(result.stderr))
     return {
       code: 'offline',
@@ -70,6 +84,7 @@ export function claudeProblem(result: RunResult | null): SourceProblem {
       message: "claude isn't on signald's PATH",
       hint: 'Install Claude Code (or add it to the PATH signald starts with), then restart signald.',
     };
+  if (result.timedOut) return timeoutProblem(result);
   if (result.exitCode === 0)
     return {
       code: 'unreadable',

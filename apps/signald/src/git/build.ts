@@ -1,11 +1,14 @@
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { ServedBuild } from '@signal/shared';
-import { run } from '../run.js';
+import { inTime, run } from '../run.js';
 
-/** Read-only, as in read.ts: `--no-optional-locks` keeps git from writing to the checkout. */
-const git = (cwd: string, ...args: string[]) =>
-  run('git', ['--no-optional-locks', '-C', cwd, ...args]);
+/**
+ * Read-only, as in read.ts: `--no-optional-locks` keeps git from writing to the checkout, and a
+ * read past its limit throws `TimedOut`.
+ */
+const git = async (cwd: string, ...args: string[]) =>
+  inTime(await run('git', ['--no-optional-locks', '-C', cwd, ...args]));
 
 /** This file's folder: inside the checkout signald runs from, wherever that is. */
 const HERE = dirname(fileURLToPath(import.meta.url));

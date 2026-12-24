@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execa } from 'execa';
 import type { SkillRunDenial } from '@signal/shared';
-import { failed, run, spawnable, vanished, type RunResult } from '../run.js';
+import { claudeLimit } from '../limits.js';
+import { cutOff, failed, run, spawnable, vanished, within, type RunResult } from '../run.js';
 
 /**
  * The one way M4 starts `claude` (DESIGN.md §8, #24's seam). Launch (#22), session control
@@ -13,6 +14,8 @@ import { failed, run, spawnable, vanished, type RunResult } from '../run.js';
  *     title with `&&`, `|` or quotes in it reaches claude as one literal argument;
  *   - the binary is `claude` on PATH (`claude.exe` on Windows, which runs without a shell),
  *     or `SIGNAL_CLAUDE_BIN` to point at another one;
+ *   - a skill run (`-p`) may take as long as it needs; every other command has a limit (#331),
+ *     set here because `SIGNAL_CLAUDE_BIN` can go by any name;
  *   - tests swap the whole thing for a fake through `RouteDeps.actions.claude`.
  */
 export type Claude = (
@@ -49,7 +52,9 @@ export function claudeCli(options: ClaudeOptions = {}): Claude {
   const spawn = options.spawn ?? run;
   // A hand-off's process is never kept (`onSpawn` is not passed on): it's meant to outlive us.
   return (args, { handsOff, ...opts } = {}) =>
-    handsOff && !options.spawn ? runToFiles(bin, args, opts) : spawn(bin, args, opts);
+    handsOff && !options.spawn
+      ? runToFiles(bin, args, opts)
+      : spawn(bin, args, { ...opts, timeoutMs: claudeLimit(args) });
 }
 
 /** `run()`, with stdout and stderr written to files and read back once the process exits. */
@@ -63,19 +68,24 @@ async function runToFiles(
   const err = join(dir, 'stderr');
   try {
     const target = spawnable(file, options.env);
-    const result = await execa(target, args, {
-      cwd: options.cwd,
-      env: options.env,
-      shell: false,
-      reject: false,
-      stdin: 'ignore',
-      stdout: { file: out },
-      stderr: { file: err },
-    });
+    const limit = { ms: claudeLimit(args), ends: 'tree' } as const;
+    const result = await within(
+      execa(target, args, {
+        cwd: options.cwd,
+        env: options.env,
+        shell: false,
+        reject: false,
+        stdin: 'ignore',
+        stdout: { file: out },
+        stderr: { file: err },
+      }),
+      limit,
+    );
+    const read = (p: string) => readFile(p, 'utf8').catch(() => '');
+    if (!result) return cutOff(file, args, limit, (await read(out)).trim());
     const { exitCode } = result;
     // A kept path that stopped working is looked up afresh next time (#307).
     if (failed(result)) vanished(file, target);
-    const read = (p: string) => readFile(p, 'utf8').catch(() => '');
     return {
       stdout: (await read(out)).trim(),
       stderr: (await read(err)).trim(),
