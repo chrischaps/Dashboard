@@ -1549,6 +1549,83 @@ describe('the agent budget and the launch queue (#132)', () => {
         store.close();
       });
 
+      describe('reordering its queue (#328)', () => {
+        /** A running in the one slot, its merge read: D, B and C queued behind it, in that order. */
+        const queued = async () => {
+          const store = seeded();
+          store.publishAll(epicOf(true));
+          const { claude } = manyClaude();
+          const { l, order } = epicLauncher(store, claude, 1);
+          const answer = await l.launchEpic(epicBody());
+          if (!answer.ok) throw new Error(answer.error);
+          const ids = idsOf(answer.outcomes);
+          l.release([{ projectId: CAP, n: A }]);
+          const queue = () => queueOf(store.liveRuns()).map((r) => r.issueN);
+          expect(queue()).toEqual([D, B, C]);
+          return { store, l, order, ids, queue };
+        };
+
+        it('keeps the epic on the run moved and on each it passes', async () => {
+          const { store, l, ids, queue } = await queued();
+          const moved = l.reorder(ids[C], 1);
+          expect(moved).toMatchObject({ ok: true, position: 1, run: { result: { epic: EPIC } } });
+          expect(queue()).toEqual([C, D, B]);
+          for (const n of [B, C, D])
+            expect(store.run(ids[n])!.result).toMatchObject({ epic: EPIC, queued: {} });
+          store.close();
+        });
+
+        it('a moved run still fetches before it starts, and Cancel epic ends the rest', async () => {
+          const { store, l, order, ids } = await queued();
+          l.reorder(ids[C], 1);
+          order.length = 0;
+          runsOf(store).finish(ids[A], 'done'); // A's session ends, and its slot frees
+          await l.drain().started;
+          // C was released by A's merge: without the fetch it starts from the commit before it.
+          expect(order).toEqual([FETCH, '#603']);
+
+          const cancelled = l.cancelEpic(CAP, EPIC).map((r) => r.id);
+          expect(cancelled.sort()).toEqual([ids[B], ids[D], ids.close].sort());
+          expect(statusOf(store, ids)).toEqual({
+            [A]: 'done',
+            [B]: 'stopped',
+            [C]: 'running',
+            [D]: 'stopped',
+            close: 'stopped',
+          });
+          store.close();
+        });
+
+        it('a moved run taken off the queue can be relaunched from its epic', async () => {
+          const { store, l, ids } = await queued();
+          l.reorder(ids[C], 1);
+          expect(l.cancel(ids[D])).toMatchObject({ ok: true });
+          expect(await l.relaunch(CAP, EPIC, D)).toMatchObject({ ok: true });
+          store.close();
+        });
+      });
+
+      it('a queued run whose project is gone fails, still a run of its epic (#328)', async () => {
+        const store = seeded();
+        store.publishAll([...epicOf(true), session('a')]);
+        const { claude, launches } = manyClaude();
+        const { l } = epicLauncher(store, claude, 1);
+        const answer = await l.launchEpic(epicBody());
+        if (!answer.ok) throw new Error(answer.error);
+        const ids = idsOf(answer.outcomes);
+        store.publishAll([
+          { kind: 'project.removed', id: CAP },
+          { kind: 'session.ended', sessionId: 'a' },
+        ]);
+        await l.drain().started;
+        expect(store.run(ids[A])).toMatchObject({
+          status: 'failed',
+          result: { error: `${CAP} is no longer a project here`, epic: EPIC },
+        });
+        expect(launches).toHaveLength(0);
+        store.close();
+      });
+
       it('asks for the close-out in words where the project has no close-epic skill (#163)', async () => {
         const store = seeded();
         store.publishAll(epicOf());
