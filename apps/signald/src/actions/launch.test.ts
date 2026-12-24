@@ -1641,6 +1641,53 @@ describe('the agent budget and the launch queue (#132)', () => {
         });
       });
 
+      it('a paused run cancelled keeps its epic, and can be relaunched from it (#339)', async () => {
+        const store = seeded();
+        store.publishAll(epicOf(true));
+        const { claude: launches } = manyClaude();
+        const claude: Claude = (args, opts) =>
+          args[0] === 'stop' ? Promise.resolve(ok(`stopped ${args[1]}`)) : launches(args, opts);
+        const { l } = epicLauncher(store, claude, null);
+        const answer = await l.launchEpic(epicBody());
+        if (!answer.ok) throw new Error(answer.error);
+        const ids = idsOf(answer.outcomes);
+        // A's session, as the collector lists it, paused from the wall.
+        const { session: listed } = session(sessionOf(0));
+        runsOf(store).update(ids[A], { sessionId: listed.sessionId });
+        store.publish({
+          kind: 'session.status',
+          session: { ...listed, kind: 'background', issueN: A },
+        });
+        expect(await l.pause(listed.sessionId, true)).toMatchObject({
+          ok: true,
+          run: { id: ids[A], status: 'paused', result: { epic: EPIC } },
+        });
+
+        const cancelled = l.cancel(ids[A]);
+        if (!cancelled.ok) throw new Error(cancelled.error);
+        expect(cancelled.run).toMatchObject({
+          status: 'stopped',
+          result: { cancelled: {}, pause: { sessionId: listed.sessionId }, epic: EPIC },
+        });
+        // Its ending stalls what's behind it, and the Relaunch that stall offers works.
+        const behindA = [ids[B], ids[C], ids.close].sort();
+        expect(
+          l
+            .pauseBehind(cancelled.run)
+            .map((r) => r.id)
+            .sort(),
+        ).toEqual(behindA);
+        const again = await l.relaunch(CAP, EPIC, A);
+        if (!again.ok) throw new Error(again.error);
+        expect(again.outcome.run).toMatchObject({
+          status: 'running',
+          issueN: A,
+          result: { epic: EPIC },
+        });
+        expect(again.lifted.map((r) => r.id).sort()).toEqual(behindA);
+        store.close();
+      });
+
       it('a queued run whose project is gone fails, still a run of its epic (#328)', async () => {
         const store = seeded();
         store.publishAll([...epicOf(true), session('a')]);

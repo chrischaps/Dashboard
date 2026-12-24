@@ -1258,7 +1258,11 @@ export function launcher(deps: LauncherDeps): Launcher {
       if (pause)
         return {
           ok: true,
-          run: runs.finish(run.id, 'stopped', { cancelled: { name: pause.name }, pause }),
+          run: runs.finish(run.id, 'stopped', {
+            cancelled: { name: pause.name },
+            pause,
+            ...epicField(run),
+          }),
         };
       const place = queuedPlace(run);
       if (!place)
