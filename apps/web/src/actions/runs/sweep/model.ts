@@ -208,6 +208,8 @@ export function chipsFor(item: SweepItem): EvidenceChip[] {
     if (dirty === null && e.exists !== false) out.push({ text: 'git status unread', tone: 'warn' });
     else if (dirty === 0) out.push({ text: 'clean', tone: 'ok' });
     else if (dirty) out.push({ text: many(dirty, 'uncommitted file'), tone: 'warn' });
+    const ignored = num(e.ignoredCount);
+    if (ignored) out.push({ text: many(ignored, 'git-ignored item'), tone: 'warn' });
     const unmerged = num(e.unmergedCount);
     if (unmerged === 0) out.push({ text: '0 unmerged', tone: 'ok' });
     else if (unmerged) out.push({ text: many(unmerged, 'unmerged commit'), tone: 'warn' });

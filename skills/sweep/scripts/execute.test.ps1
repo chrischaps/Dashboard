@@ -66,6 +66,11 @@
   open issue, written today with no issue) is deleted when named by id, never under -AllSafe;
   one a session started in since is kept, and a review worktree named the same way is refused.
 
+  Git-ignored files (#324): an ignored .env or folder of renders holds a clean, closed worktree at
+  review, by name, and a plan forged to call it safe deletes neither. Build output, an empty
+  folder and an unchanged copy of the main checkout's .claude/settings.local.json hold nothing. An
+  .env that appears after the plan, or after phase 1, keeps the worktree.
+
   Exits 0 when every check passes, 1 otherwise. Removes its temp root either way.
 
 .EXAMPLE
@@ -112,7 +117,13 @@ try {
     G $repo config commit.gpgsign false
     Write-Utf8 (Join-Path $repo 'README.md') "app`n"
     # Anchored, as a game repo's is: only engine/'s own .gitignore covers engine/target (#255).
-    Write-Utf8 (Join-Path $repo '.gitignore') "/target/`nnode_modules/`n"
+    Write-Utf8 (Join-Path $repo '.gitignore') "/target/`nnode_modules/`n__pycache__/`nbook/`nrenders/`n.env`n.claude/settings.local.json`n"
+    # mdBook's output is known by the book.toml beside it (#324).
+    New-Item -ItemType Directory -Path (Join-Path $repo 'docs') | Out-Null
+    Write-Utf8 (Join-Path $repo 'docs\book.toml') "[book]`n"
+    # Ignored, so it's in the main checkout only. Claude Code copies it into its worktrees.
+    New-Item -ItemType Directory -Path (Join-Path $repo '.claude') | Out-Null
+    Write-Utf8 (Join-Path $repo '.claude\settings.local.json') "{ `"permissions`": {} }`n"
     Write-Utf8 (Join-Path $repo 'Cargo.toml') "[workspace]`n"
     # The engine subtree, which builds in its own engine/target.
     New-Item -ItemType Directory -Path (Join-Path $repo 'engine') | Out-Null
@@ -129,7 +140,7 @@ try {
 
     $wts = Join-Path $root 'wt'
     $wt = @{}
-    foreach ($n in @(11..16) + 19 + 20 + 22..29 + @(30..48) + @(52..55) + @(56..60)) {
+    foreach ($n in @(11..16) + 19 + 20 + 22..29 + @(30..48) + @(52..55) + @(56..60) + @(61..67)) {
         $wt[$n] = Join-Path $wts "app-$n"
         G $repo worktree add --quiet -b "issue-$n" $wt[$n] main
     }
@@ -344,6 +355,25 @@ try {
     $cacheForGone = New-FreshCache 'target-for-gone' @((Join-Path $root 'a place that is gone\src\main.rs'))
     $cacheUnknown = New-FreshCache 'target-unknown' @()
 
+    # #324: clean and closed, each holding only what git ignores.
+    function Add-Ignored([int]$N, [string]$Rel, [string]$Text = 'x') {
+        $f = Join-Path $wt[$N] $Rel
+        New-Item -ItemType Directory -Path (Split-Path -Parent $f) -Force | Out-Null
+        Write-Utf8 $f $Text
+    }
+    # 61: an .env and a render. 63 and 64 are empty until an .env appears after the plan, below.
+    Add-Ignored 61 '.env' "KEY=only-here`n"
+    Add-Ignored 61 'renders\shot.png'
+    # 62: every kind of build output, one in a folder whose name has a space, and an empty folder.
+    foreach ($f in 'target\debug\app.bin', 'node_modules\a\index.js', 'tools\__pycache__\a.pyc', 'docs\book\index.html', 'my app\node_modules\b.js') { Add-Ignored 62 $f }
+    New-Item -ItemType Directory -Path (Join-Path $wt[62] 'renders') | Out-Null
+    # 65: the main checkout's settings, unchanged. 66: changed here, beside a book/ no book.toml made.
+    Add-Ignored 65 '.claude\settings.local.json' "{ `"permissions`": {} }`n"
+    Add-Ignored 66 '.claude\settings.local.json' "{ `"permissions`": { `"allow`": [] } }`n"
+    Add-Ignored 66 'book\chapter-one.txt'
+    # 67: git can't read its index, so nothing says what it holds.
+    [IO.File]::WriteAllText((& git -C $wt[67] rev-parse --path-format=absolute --git-path index), 'not an index')
+
     # A week-old cache (safe) beside the repos.
     $cache = Join-Path $root 'target-old'
     New-Item -ItemType Directory -Path (Join-Path $cache 'debug') | Out-Null
@@ -383,7 +413,7 @@ try {
         [ordered]@{ pid = 999995; id = 'e32e32e3'; sessionId = 'e32e32e3-0000-4000-8000-000000000032'; name = 'Target test (#32)'; cwd = $wt[32]; kind = 'background'; status = 'idle'; startedAt = 0 }
     ))
     $issues = Join-Path $root 'issues.json'
-    Write-Utf8 $issues '{ "46": "CLOSED", "47": "CLOSED", "48": "CLOSED", "52": "CLOSED", "53": "CLOSED", "54": "CLOSED", "55": "CLOSED", "11": "CLOSED", "19": "CLOSED","12": "CLOSED", "13": "CLOSED", "14": "OPEN", "15": "CLOSED", "16": "CLOSED", "17": "CLOSED", "18": "CLOSED", "20": "CLOSED", "21": "CLOSED", "30": "CLOSED", "31": "CLOSED", "32": "CLOSED", "33": "CLOSED", "34": "CLOSED", "35": "CLOSED", "36": "CLOSED", "37": "CLOSED", "38": "CLOSED", "39": "OPEN", "40": "CLOSED", "41": "CLOSED", "42": "OPEN", "22": "CLOSED", "23": "CLOSED", "24": "CLOSED", "25": "CLOSED", "26": "CLOSED", "27": "CLOSED", "28": "OPEN", "29": "CLOSED", "44": "CLOSED", "45": "CLOSED", "56": "CLOSED", "57": "CLOSED", "58": "CLOSED", "59": "CLOSED", "60": "CLOSED" }'
+    Write-Utf8 $issues '{ "46": "CLOSED", "47": "CLOSED", "48": "CLOSED", "52": "CLOSED", "53": "CLOSED", "54": "CLOSED", "55": "CLOSED", "11": "CLOSED", "19": "CLOSED","12": "CLOSED", "13": "CLOSED", "14": "OPEN", "15": "CLOSED", "16": "CLOSED", "17": "CLOSED", "18": "CLOSED", "20": "CLOSED", "21": "CLOSED", "30": "CLOSED", "31": "CLOSED", "32": "CLOSED", "33": "CLOSED", "34": "CLOSED", "35": "CLOSED", "36": "CLOSED", "37": "CLOSED", "38": "CLOSED", "39": "OPEN", "40": "CLOSED", "41": "CLOSED", "42": "OPEN", "22": "CLOSED", "23": "CLOSED", "24": "CLOSED", "25": "CLOSED", "26": "CLOSED", "27": "CLOSED", "28": "OPEN", "29": "CLOSED", "44": "CLOSED", "45": "CLOSED", "56": "CLOSED", "57": "CLOSED", "58": "CLOSED", "59": "CLOSED", "60": "CLOSED", "61": "CLOSED", "62": "CLOSED", "63": "CLOSED", "64": "CLOSED", "65": "CLOSED", "66": "CLOSED", "67": "CLOSED" }'
     $env:SWEEP_TEST_AGENTS = $agents
     $env:SWEEP_TEST_ISSUES = $issues
     $env:SWEEP_TEST_MERGED = $merged
@@ -986,6 +1016,57 @@ if ($env:SWEEP_TEST_HOOK_REOPEN) {
     Check ((Test-Path -LiteralPath $wt[60]) -and $o.outcome -eq 'skipped' -and $o.reason -match 'is open') "an issue reopened mid-sweep keeps its worktree once the window is up: $($o.outcome), $($o.reason)"
     $p3 = @($report302.phases | ForEach-Object { $_ }) | Where-Object { $_.name -eq 'worktrees' } | Select-Object -First 1
     Check ($p3.reads.claims -eq 2 -and $p3.reads.issueReads -eq 2) "  ...the repo was read again for each worktree: claims $($p3.reads.claims), issue reads $($p3.reads.issueReads)"
+
+    # ------------------------------------------------------------ #324: what git ignores
+
+    $i61 = Item (WtId 61)
+    Check ($i61.verdict -eq 'review' -and $i61.reason -match '\.env' -and $i61.reason -match 'renders/' -and $i61.evidence.dirtyCount -eq 0 -and $i61.evidence.ignoredCount -eq 2) "an ignored .env and a render hold a clean, closed worktree at review, by name: $($i61.verdict), $($i61.reason)"
+    $i62 = Item (WtId 62)
+    Check ($i62.verdict -eq 'safe' -and $i62.evidence.ignoredCount -eq 0) "one that ignores only build output and an empty folder is safe: $($i62.verdict), $($i62.reason) [$(@($i62.evidence.ignoredSample) -join ', ')]"
+    foreach ($n in 63, 64) { Check ((Item (WtId $n)).verdict -eq 'safe') "app-$n is safe before its .env appears" }
+    $i65 = Item (WtId 65)
+    Check ($i65.verdict -eq 'safe') "an unchanged copy of the main checkout's settings.local.json holds nothing: $($i65.verdict), $($i65.reason)"
+    $i66 = Item (WtId 66)
+    Check ($i66.verdict -eq 'review' -and $i66.reason -match 'settings\.local\.json' -and $i66.reason -match 'book/') "a changed one does, and so does a book/ with no book.toml beside it: $($i66.verdict), $($i66.reason)"
+    $i67 = Item (WtId 67)
+    Check ($i67.verdict -eq 'review' -and $null -eq $i67.evidence.ignoredCount) "a worktree git can't read is held: $($i67.verdict), $($i67.reason)"
+    $facts = [pscustomobject]@{
+        locked = $false; lock = $null; usedBy = @(); liveSessions = @(); claimsKnown = $true; claim = $null; prunable = $false
+        issueNumber = 1; issue = [pscustomobject]@{ closed = $true; state = 'CLOSED' }; mergedPr = $null; mergedPrKnown = $null; defaultRef = 'origin/main'
+        git = [pscustomobject]@{ exists = $true; head = 'a'; dirtyCount = 0; ignoredCount = $null; ignoredSample = @(); unmergedCount = 0 }
+    }
+    $v = Get-WorktreeVerdict $facts
+    Check ($v[0] -eq 'review' -and $v[1] -match 'ignores') "an ignored count that wasn't read is never safe: $($v[0]), $($v[1])"
+
+    # Forged safe, 61, 66 and 67 stay, and so do their files.
+    $ids324 = Join-Path $root 'ids-324.txt'
+    $rep324 = Join-Path $root 'report-324.json'
+    Remove-Item Env:SWEEP_TEST_BEFORE_WORKTREE
+    Write-Utf8 $ids324 ((@((WtId 61), (WtId 66), (WtId 67))) -join "`n")
+    $r = Invoke-Sweep 'execute.ps1' @('-Plan', $forgedPath, '-PlanHash', $forged.planHash, '-IdsFile', $ids324, '-Report', $rep324)
+    if ($r.Code -ne 0) { Write-Host $r.Out -ForegroundColor DarkGray }
+    $res324 = @(([IO.File]::ReadAllText($rep324, [Text.Encoding]::UTF8) | ConvertFrom-Json).results | ForEach-Object { $_ })
+    function Out324([int]$N) { $res324 | Where-Object { $_.id -eq (WtId $N) } | Select-Object -First 1 }
+    $o = Out324 61
+    Check ((Test-Path -LiteralPath (Join-Path $wt[61] '.env')) -and (Test-Path -LiteralPath (Join-Path $wt[61] 'renders\shot.png')) -and $o.outcome -eq 'skipped' -and $o.reason -match '\.env') "forged safe, the .env and the render stay: $($o.outcome), $($o.reason)"
+    foreach ($n in 66, 67) { $o = Out324 $n; Check ((Test-Path -LiteralPath $wt[$n]) -and $o.outcome -eq 'skipped') "forged safe, app-$n stays: $($o.outcome), $($o.reason)" }
+
+    # The honest plan. 63's .env appears before the sweep starts, so phase 1 sees it. 64's appears
+    # after phase 1, as phase 3 comes to it (the hook's second call, after 62).
+    Add-Ignored 63 '.env' "KEY=late`n"
+    if (Test-Path -LiteralPath $hookCalls) { Remove-Item -LiteralPath $hookCalls }
+    Remove-Item Env:SWEEP_TEST_HOOK_REOPEN
+    $env:SWEEP_TEST_BEFORE_WORKTREE = $hook
+    $env:SWEEP_TEST_HOOK_FILE = Join-Path $wt[64] '.env'
+    Write-Utf8 $ids324 ((@((WtId 62), (WtId 63), (WtId 64), (WtId 65))) -join "`n")
+    $r = Invoke-Sweep 'execute.ps1' @('-Plan', $planPath, '-PlanHash', $plan.planHash, '-IdsFile', $ids324, '-Report', $rep324)
+    if ($r.Code -ne 0) { Write-Host $r.Out -ForegroundColor DarkGray }
+    $res324 = @(([IO.File]::ReadAllText($rep324, [Text.Encoding]::UTF8) | ConvertFrom-Json).results | ForEach-Object { $_ })
+    foreach ($n in 62, 65) { $o = Out324 $n; Check ((-not (Test-Path -LiteralPath $wt[$n])) -and $o.outcome -eq 'done') "control: app-$n is removed: $($o.outcome), $($o.reason)" }
+    $o = Out324 63
+    Check ((Test-Path -LiteralPath (Join-Path $wt[63] '.env')) -and $o.outcome -eq 'skipped' -and $o.reason -match '\.env') "an .env that appears after the plan keeps the worktree: $($o.outcome), $($o.reason)"
+    $o = Out324 64
+    Check ((Test-Path -LiteralPath (Join-Path $wt[64] '.env')) -and $o.outcome -eq 'skipped' -and $o.reason -match '\.env') "one that appears after phase 1 does too: $($o.outcome), $($o.reason)"
 }
 finally {
     foreach ($p in @($byName, $byImage, $liveClaude, $otherProgram)) { if ($p -and -not $p.HasExited) { $p.Kill(); $p.WaitForExit(5000) | Out-Null } }

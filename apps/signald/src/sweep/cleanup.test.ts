@@ -27,7 +27,7 @@ import { runsOf } from '../actions/runs.js';
 import { validateConfigLayer } from '../registry/config.js';
 import { Store } from '../store/store.js';
 import { describe as describeEvent } from '../store/describe.js';
-import { candidates, cleanupOnClose, idsFor, pick } from './cleanup.js';
+import { candidates, cleanModes, cleanupOnClose, idsFor, pick } from './cleanup.js';
 import { sweepPlanHash } from './hash.js';
 
 const P = 'chrischaps/flint';
@@ -420,6 +420,34 @@ describe('cleanupOnClose', () => {
     store.close();
   });
 
+  it('takes nothing from a project turned off while the inventory ran, and stays off (#324)', async () => {
+    const store = Store.open({ path: ':memory:' });
+    const state = fixture({ 218: 'closed' });
+    const { calls, powershell } = setup([item('worktree', 218, 'safe', 'closed', GB)], state);
+    let mode = 'worktrees' as CleanOnClose;
+    const collector = cleanupOnClose({
+      mode: () => mode,
+      powershell: async (args) => {
+        const out = await powershell(args);
+        mode = 'off';
+        return out;
+      },
+      runs: runsOf(store),
+      dir: join(dir, 'sweep'),
+      vaultDir: () => null,
+      intervalMs: 5,
+      log: () => {},
+    });
+    const stop = await collector.start({ ...contextFor(store, 'cleanup'), snapshot: () => state });
+    // However slow the machine, the inventory has run before the wait for what it mustn't do.
+    for (let i = 0; i < 1_000 && mode !== 'off'; i++) await new Promise((r) => setTimeout(r, 10));
+    await new Promise((r) => setTimeout(r, 60));
+    await stop();
+    expect(calls.map((c) => c.script)).toEqual(['inventory.ps1']);
+    expect(Object.values(store.snapshot().runs)).toEqual([]);
+    store.close();
+  });
+
   it('skips the claude purge dry runs, which it never uses (#304)', async () => {
     const store = Store.open({ path: ':memory:' });
     const state = fixture({ 218: 'closed' });
@@ -438,6 +466,50 @@ describe('cleanupOnClose', () => {
     );
     expect(calls[0]!.args).toContain('-SkipClaudeData');
     store.close();
+  });
+});
+
+describe('cleanModes (#324)', () => {
+  let home: string;
+  beforeEach(() => (home = mkdtempSync(join(tmpdir(), 'signal-modes-'))));
+  afterEach(() => rmSync(home, { recursive: true, force: true }));
+
+  const said: string[] = [];
+  function modes() {
+    said.length = 0;
+    const shared = join(home, 'shared.json');
+    writeFileSync(shared, '{}');
+    return cleanModes({
+      home,
+      sharedConfigPath: shared,
+      folder: () => 'Flint',
+      log: (m) => said.push(m),
+    });
+  }
+  const local = (text: string) => writeFileSync(join(home, 'config.local.json'), text);
+  const set = (key: string, mode: CleanOnClose) =>
+    local(JSON.stringify({ projects: { [key]: { cleanOnClose: mode } } }));
+
+  it('takes an edit without a restart, by id or by folder', () => {
+    const mode = modes();
+    expect(mode(P)).toBe('worktrees');
+    set(P, 'off');
+    expect(mode(P)).toBe('off');
+    set('Flint', 'targets');
+    expect(mode(P)).toBe('targets');
+  });
+
+  it('cleans nothing while a config file is broken, and says so once', () => {
+    const mode = modes();
+    set(P, 'off');
+    expect(mode(P)).toBe('off');
+    local('{ "projects": ');
+    expect(mode(P)).toBe('off');
+    expect(mode('chrischaps/other')).toBe('off');
+    expect(said).toHaveLength(1);
+    expect(said[0]).toMatch(/config\.local\.json is not valid JSON/);
+    local('{}');
+    expect(mode(P)).toBe('worktrees');
   });
 });
 

@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import {
+  DEFAULT_CLEAN_ON_CLOSE,
   issueKey,
   sweepKept,
   type CleanOnClose,
@@ -16,6 +17,7 @@ import {
 } from '@signal/shared';
 import type { Collector } from '../collectors/collector.js';
 import type { Runs } from '../actions/runs.js';
+import { loadRegistryConfig, projectConfigFor } from '../registry/config.js';
 import { key } from '../registry/scan.js';
 import type { RunResult } from '../run.js';
 import { sweepPlanHash } from './hash.js';
@@ -24,7 +26,7 @@ import { withProgress } from './progress.js';
 import { readSweepPlan, readSweepReport } from './report.js';
 
 export interface CleanupOptions {
-  /** A project's `cleanOnClose`. */
+  /** A project's `cleanOnClose`, read each time it's asked: `cleanModes`. */
   mode: (projectId: string) => CleanOnClose;
   /** `powershell.exe` with an argument array, never a shell. Tests pass a fake. */
   powershell: (args: readonly string[]) => Promise<RunResult>;
@@ -105,7 +107,7 @@ export function cleanupOnClose(options: CleanupOptions): Collector {
       };
 
       const clean = async (
-        due: Candidate[],
+        asked: Candidate[],
         scripts: { inventory: string; execute: string },
         seen: Map<string, { at: number; said: string; finished: boolean }>,
       ) => {
@@ -118,7 +120,7 @@ export function cleanupOnClose(options: CleanupOptions): Collector {
           report: join(options.dir, `${stamp}.report.json`),
           progress: join(options.dir, `${stamp}.progress.json`),
         };
-        const targetsOnly = due.filter((c) => c.mode === 'targets').map((c) => c.worktree.path);
+        const targetsOnly = asked.filter((c) => c.mode === 'targets').map((c) => c.worktree.path);
         await writeFile(files.targetsFor, targetsOnly.join('\n'), 'utf8');
         const inventoryArgs = [
           ...PS,
@@ -132,10 +134,10 @@ export function cleanupOnClose(options: CleanupOptions): Collector {
           // dry runs, which took 9-17 minutes of every inventory (#304).
           '-SkipClaudeData',
         ];
-        log(`#${due.map((c) => c.issueN).join(', #')} closed: taking an inventory`);
+        log(`#${asked.map((c) => c.issueN).join(', #')} closed: taking an inventory`);
         // Looked at now, whatever happens next: an inventory that fails waits `retryMs` too,
         // rather than running every minute.
-        for (const c of due) {
+        for (const c of asked) {
           const k = key(c.worktree.path);
           seen.set(k, { at: now().getTime(), said: seen.get(k)?.said ?? '', finished: false });
         }
@@ -154,6 +156,15 @@ export function cleanupOnClose(options: CleanupOptions): Collector {
         }
         if (sweepPlanHash(plan.items) !== plan.planHash)
           throw new Error("the inventory's plan doesn't hash to the hash it carries");
+
+        // The inventory takes minutes, and a project turned off or limited meanwhile is off or
+        // limited now (#324). It's looked at afresh on the next tick, under what it says then.
+        const due = asked.filter((c) => {
+          if (options.mode(c.worktree.projectId) === c.mode) return true;
+          seen.delete(key(c.worktree.path));
+          return false;
+        });
+        if (due.length === 0) return;
 
         const picks = pick(plan, due);
         const at = now().getTime();
@@ -282,6 +293,31 @@ export function cleanupOnClose(options: CleanupOptions): Collector {
   };
 }
 
+/**
+ * Each project's `cleanOnClose`, read from the config files every time it's asked (#324), so
+ * turning it off takes effect without a restart. A file that doesn't parse or validate is skipped
+ * whole, and an `"off"` in it with it, so while one can't be used nothing is cleaned.
+ */
+export function cleanModes(options: {
+  home: string;
+  sharedConfigPath?: string;
+  /** A project's folder name, which the config may name it by. */
+  folder: (projectId: string) => string | undefined;
+  log?: (message: string) => void;
+}): (projectId: string) => CleanOnClose {
+  const log = options.log ?? ((message) => console.log(`cleanup: ${message}`));
+  let said = '';
+  return (projectId) => {
+    const { config, problems } = loadRegistryConfig(options.home, options.sharedConfigPath);
+    const now = problems.join('\n');
+    if (now && now !== said) log(`nothing is cleaned until the config can be used: ${now}`);
+    said = now;
+    if (now) return 'off';
+    const project = projectConfigFor(config, projectId, options.folder(projectId));
+    return project.cleanOnClose ?? DEFAULT_CLEAN_ON_CLOSE;
+  };
+}
+
 const PS = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass'];
 
 /** The installed sweep skill's two scripts, or null when it isn't there or predates #277. */
@@ -310,10 +346,11 @@ export function candidates(
   const out: Candidate[] = [];
   for (const w of Object.values(state.worktrees)) {
     if (w.issueN == null || w.onDefault) continue;
-    const m = mode(w.projectId);
-    if (m === 'off') continue;
     if (state.issues[issueKey(w.projectId, w.issueN)]?.state !== 'closed') continue;
     if (w.branch && open.has(`${w.projectId}|${w.branch}`)) continue;
+    // Last, as it reads the config files.
+    const m = mode(w.projectId);
+    if (m === 'off') continue;
     out.push({ worktree: w, issueN: w.issueN, mode: m });
   }
   return out.sort((a, b) => a.worktree.path.localeCompare(b.worktree.path));

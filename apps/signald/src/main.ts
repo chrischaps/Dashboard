@@ -4,11 +4,10 @@ import { claudeCli } from './actions/claude.js';
 import { retireMinutes, retirer } from './actions/retire.js';
 import { runProcesses } from './actions/run-processes.js';
 import { endOrphanedSkillRuns, runsOf } from './actions/runs.js';
-import { DEFAULT_CLEAN_ON_CLOSE } from '@signal/shared';
 import { configuredVault, createApp } from './app.js';
 import { diskCollector } from './collectors/diskspace.js';
 import { run } from './run.js';
-import { cleanupOnClose } from './sweep/cleanup.js';
+import { cleanModes, cleanupOnClose } from './sweep/cleanup.js';
 import { buildCollector } from './collectors/build.js';
 import { claimsCollector } from './collectors/claims.js';
 import { fakeCollector, fakeIssueDetails } from './collectors/fake.js';
@@ -130,7 +129,11 @@ const collectors: Collector[] = config.fake
       }),
       // #277: Sweep on a closed issue's worktree, unless its project turns it off.
       cleanupOnClose({
-        mode: (projectId) => projectSettings(projectId).cleanOnClose ?? DEFAULT_CLEAN_ON_CLOSE,
+        mode: cleanModes({
+          home: config.home,
+          sharedConfigPath: config.sharedConfigPath,
+          folder: projectFolder,
+        }),
         powershell: (args) => run('powershell.exe', args, { input: '' }),
         runs: runsOf(store),
         dir: join(config.home, 'sweep'),
@@ -142,8 +145,11 @@ const collectors: Collector[] = config.fake
     ];
 /** A project's settings, keyed in the config by its id or folder as `scan` does. */
 function projectSettings(projectId: string) {
+  return projectConfigFor(registryConfig, projectId, projectFolder(projectId));
+}
+function projectFolder(projectId: string): string | undefined {
   const project = store.snapshot().projects[projectId];
-  return projectConfigFor(registryConfig, projectId, project && basename(project.path));
+  return project && basename(project.path);
 }
 function retireAfter(projectId: string): number | null {
   return retireMinutes(projectSettings(projectId).retireAfterMinutes);

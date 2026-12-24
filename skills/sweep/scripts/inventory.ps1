@@ -84,7 +84,7 @@ foreach ($rk in @($worktrees | ForEach-Object { ConvertTo-NormPath $_.repo.path 
 
 Phase 'git state of worktrees' ("git state of {0} worktrees" -f $worktrees.Count)
 foreach ($w in $worktrees) {
-    $w | Add-Member -NotePropertyName git -NotePropertyValue (Get-WorktreeGit $w.wt $w.repo.defaultRef)
+    $w | Add-Member -NotePropertyName git -NotePropertyValue (Get-WorktreeGit $w.wt $w.repo.defaultRef $w.repo.path)
     $w | Add-Member -NotePropertyName issueNumber -NotePropertyValue (Get-WorktreeIssueNumber $w.wt)
 }
 
@@ -270,6 +270,7 @@ foreach ($w in $worktrees) {
             repoPath = $w.repo.path; branch = $w.wt.branch; head = $w.wt.head; detached = $w.wt.detached; locked = $w.wt.locked; lockReason = $lock.reason; lockPid = $lock.pid; lockPidAlive = $lock.pidAlive; prunable = $w.wt.prunable
             exists = $w.git.exists; issueNumber = $w.issueNumber; defaultRef = $w.repo.defaultRef
             dirtyCount = $w.git.dirtyCount; dirtySample = $w.git.dirtySample
+            ignoredCount = $w.git.ignoredCount; ignoredSample = $w.git.ignoredSample
             aheadCount = $w.git.aheadCount; unmergedCount = $w.git.unmergedCount; onDefault = $w.git.onDefault
             claimsKnown = $e.claimsKnown; claim = $e.claim; claimLive = (Test-ClaimLive $e); usedBy = $e.usedBy
             mergedPr = $mergedPr

@@ -203,6 +203,8 @@
                   "defaultRef",
                   "dirtyCount",
                   "dirtySample",
+                  "ignoredCount",
+                  "ignoredSample",
                   "aheadCount",
                   "unmergedCount",
                   "onDefault",
@@ -225,6 +227,15 @@
                     "description": "Whether a claude process holds lockPid. False when it is gone, or now another program's."
                   },
                   "dirtyCount": { "type": ["integer", "null"] },
+                  "ignoredCount": {
+                    "type": ["integer", "null"],
+                    "description": "Git-ignored files and folders that would be lost with the worktree (#324): not known build output, not empty, and not an unchanged copy of the main checkout's .claude/settings.local.json. Null when they couldn't be read."
+                  },
+                  "ignoredSample": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "The first few of them, relative to the worktree."
+                  },
                   "unmergedCount": {
                     "type": ["integer", "null"],
                     "description": "Commits whose patch isn't in defaultRef, plus merge commits."
@@ -263,7 +274,7 @@
             "properties": { "kind": { "const": "worktree" }, "verdict": { "const": "safe" } }
           },
           "then": {
-            "description": "The invariant: a safe worktree has no uncommitted or unmerged work (a commit git can't find in defaultRef counts as merged only as the head of a merged pull request, #300), no live claim and nothing in it, and is locked only by a session that is gone.",
+            "description": "The invariant: a safe worktree has no uncommitted, git-ignored (#324) or unmerged work (a commit git can't find in defaultRef counts as merged only as the head of a merged pull request, #300), no live claim and nothing in it, and is locked only by a session that is gone.",
             "properties": {
               "evidence": {
                 "properties": {
@@ -299,6 +310,7 @@
                       {
                         "properties": {
                           "dirtyCount": { "const": 0 },
+                          "ignoredCount": { "const": 0 },
                           "unmergedCount": { "const": 0 }
                         }
                       },
@@ -306,6 +318,7 @@
                         "required": ["mergedPr"],
                         "properties": {
                           "dirtyCount": { "const": 0 },
+                          "ignoredCount": { "const": 0 },
                           "mergedPr": { "type": "object", "required": ["number", "headRefOid"] }
                         }
                       }

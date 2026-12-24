@@ -786,13 +786,18 @@ function Row({
   );
 }
 
-/** The uncommitted files a worktree holds, as `git status --porcelain` printed them. */
+/**
+ * The files a worktree holds that no commit does, as `git status --porcelain --ignored` prints
+ * them: uncommitted, then git-ignored (`!!`, #324).
+ */
 function Dirty({ item }: { item: SweepItem }) {
-  const sample = item.evidence.dirtySample;
-  if (!Array.isArray(sample) || sample.length === 0) return null;
+  const list = (v: unknown) => (Array.isArray(v) ? v.map(String) : []);
+  const { dirtySample, ignoredSample } = item.evidence;
+  const lines = [...list(dirtySample), ...list(ignoredSample).map((p) => `!! ${p}`)];
+  if (lines.length === 0) return null;
   return (
-    <pre className="sweep-dirty" aria-label="Uncommitted files">
-      {sample.map(String).join('\n')}
+    <pre className="sweep-dirty" aria-label="Files no commit holds">
+      {lines.join('\n')}
     </pre>
   );
 }
