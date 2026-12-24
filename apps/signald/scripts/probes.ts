@@ -5,15 +5,10 @@
 // github-rate-limits.md), and every probe's status is tallied. It only reads.
 // `--old` runs it as it was before #268 (no probes, a 15-minute quiet wait), to compare.
 // Run: pnpm --filter @signal/signald probes [owner/repo ...] [--minutes 10] [--out file.json] [--old]
-import { readFileSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import { contextFor } from '../src/collectors/collector.js';
 import { githubPoller, githubProjects } from '../src/collectors/github.js';
-import {
-  DEFAULT_LOCAL_CONFIG,
-  DEFAULT_SHARED_CONFIG_PATH,
-  mergeConfig,
-  validateConfigLayer,
-} from '../src/registry/config.js';
+import { peekRegistryConfig } from '../src/registry/config.js';
 import { scanRegistry } from '../src/registry/scan.js';
 import { run } from '../src/run.js';
 import { Store } from '../src/store/store.js';
@@ -28,9 +23,7 @@ const out = flag('out');
 const old = argv.includes('--old');
 const asked = argv.filter((a) => a.includes('/') && !a.endsWith('.json'));
 
-const shared = validateConfigLayer(JSON.parse(readFileSync(DEFAULT_SHARED_CONFIG_PATH, 'utf8')));
-if (!shared.ok) throw new Error(shared.errors.join('\n'));
-const { config } = mergeConfig(shared.layer, DEFAULT_LOCAL_CONFIG);
+const { config } = peekRegistryConfig();
 const scan = await scanRegistry(config);
 
 const store = Store.open({ path: ':memory:' });

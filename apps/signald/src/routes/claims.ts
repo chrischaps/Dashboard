@@ -121,7 +121,7 @@ async function inspect(project: Project, n: number, deps: RouteDeps): Promise<In
       releasable,
       reason: releasable
         ? null
-        : `${holder.by}'s claim is ${claimAge(ageMs)} old, under the 24h a claim lasts, and #${n} is open. Only Chris can say it's gone sooner: scripts/issue.sh claim ${n} --steal --override "<reason>"`,
+        : `${holder.by}'s claim is ${claimAge(ageMs)} old, under the 24h a claim lasts, and #${n} is open. Only you can say it's gone sooner: scripts/issue.sh claim ${n} --steal --override "<reason>"`,
       work,
     },
   };

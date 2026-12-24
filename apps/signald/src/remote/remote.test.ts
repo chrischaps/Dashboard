@@ -266,6 +266,19 @@ describe('a paired device', () => {
     expect(r.devices.list()).toHaveLength(1);
   });
 
+  it("sees which folders Signal reads, but can't choose them", async () => {
+    const r = rig();
+    const headers = { cookie: (await r.paired()).cookie, origin: ORIGIN };
+    expect((await r.remote('/api/setup', { headers })).status).toBe(200);
+    const res = await r.remote('/api/setup', {
+      method: 'POST',
+      headers: { ...headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ roots: [r.home], vault: null, presentations: null }),
+    });
+    expect(res.status).toBe(403);
+    expect(await res.text()).toContain('on the machine itself');
+  });
+
   it('is locked out on its next request once revoked', async () => {
     const r = rig();
     const { cookie } = await r.paired();

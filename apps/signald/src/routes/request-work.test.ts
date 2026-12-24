@@ -15,7 +15,8 @@ import { createApp } from '../app.js';
 import { loadConfig } from '../config.js';
 import type { RunResult } from '../run.js';
 
-function setup(gh: (args: string[]) => Promise<RunResult>) {
+/** On Windows, unless told otherwise: Sweep is offered only there. */
+function setup(gh: (args: string[]) => Promise<RunResult>, platform: NodeJS.Platform = 'win32') {
   const home = mkdtempSync(join(tmpdir(), 'signal-rw-'));
   const config = loadConfig(['node', 'signald'], { SIGNAL_HOME: home });
   // This checkout's skills/: the three Signal carries, and setup-claims, which it doesn't install.
@@ -38,7 +39,7 @@ function setup(gh: (args: string[]) => Promise<RunResult>) {
       calls.push(args);
       return gh(args);
     },
-    carried: { source: skills, skillsDir },
+    carried: { source: skills, skillsDir, platform },
   });
   const api = (path: string) => `http://127.0.0.1:${config.port}/api/${path}`;
   const headers = { 'x-signal-token': config.token };
@@ -178,6 +179,11 @@ describe('the other skills Signal carries', () => {
     ]);
     // It names the folders under your home that hold skills: the token, as skills/doc asks.
     expect((await t.carried(false)).status).toBe(403);
+  });
+
+  it.each(['darwin', 'linux'] as const)('leaves Sweep out on %s: it is PowerShell', async (os) => {
+    const listed = (await (await setup(said(0), os).carried()).json()) as CarriedSkillStatus[];
+    expect(listed.map((s) => s.name)).toEqual(['request-work', 'decision-memo']);
   });
 
   it.each(['sweep', 'decision-memo'])(

@@ -161,7 +161,7 @@ describe('the lag meter (#275)', () => {
     const lag = m.lags();
     expect(lag.kinds['pr.merged']?.hour.p50).toBe(36_000);
     expect(lag.kinds['issue.closed']?.hour.p50).toBe(39_000);
-    expect(source(lag, 'chris').hour.n).toBe(2);
+    expect(source(lag, 'you').hour.n).toBe(2);
   });
 
   it('splits issue changes into filed, claimed and edited, and skips one GitHub never made', () => {
@@ -368,7 +368,7 @@ describe('the lag meter (#275)', () => {
       kind: 'pr.merged',
       pr: pr(205, { state: 'merged', mergedAt: t('18:02:00') }),
     });
-    expect(source(m.lags(), 'chris').missed).toBe('max 35.7 min, over 15.0 min');
+    expect(source(m.lags(), 'you').missed).toBe('max 35.7 min, over 15.0 min');
   });
 });
 

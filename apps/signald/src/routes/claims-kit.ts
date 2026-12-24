@@ -312,7 +312,7 @@ function commitBody(status: ClaimsKitStatus): string {
 
 function prBody(status: ClaimsKitStatus, changed: string[]): string {
   return [
-    `Signal's Board said this repo's claims kit is behind the kit in \`skills/setup-claims\` (chrischaps/Dashboard), and Chris pressed **Install…**.`,
+    `Signal's Board said this repo's claims kit is behind the kit in \`skills/setup-claims\` (chrischaps/Dashboard), and **Install…** was pressed there.`,
     '',
     `What \`${status.from}\` lacked:`,
     ...status.gaps.map((g) => `- ${gapText(g)}`),

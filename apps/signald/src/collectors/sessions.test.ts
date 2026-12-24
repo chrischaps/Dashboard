@@ -151,9 +151,11 @@ describe('linking', () => {
   it('maps a cwd to the deepest project or worktree that holds it', () => {
     const s = state();
     expect(projectFor('C:\\Users\\chris\\dev\\TheCapitol', s)).toBe('chrischaps/thecapitol');
-    expect(projectFor('c:\\users\\chris\\dev\\TheCapitol\\server\\src', s)).toBe(
-      'chrischaps/thecapitol',
-    );
+    // Windows gives one folder in any case; elsewhere case tells two folders apart.
+    if (process.platform === 'win32')
+      expect(projectFor('c:\\users\\chris\\dev\\TheCapitol\\server\\src', s)).toBe(
+        'chrischaps/thecapitol',
+      );
     expect(projectFor('C:\\Users\\chris\\dev\\Capitol-480', s)).toBe('chrischaps/thecapitol');
     expect(
       projectFor('C:\\Users\\chris\\dev\\Dashboard\\.claude\\worktrees\\m1-9-sessions-7a9f36', s),

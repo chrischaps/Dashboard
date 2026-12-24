@@ -11,6 +11,7 @@ import { openKeysHelp } from './keys/help';
 import { HelpOverlay } from './keys/HelpOverlay';
 import { HideToastSlot } from './actions/hide/HideToast';
 import { DevicesSlot } from './actions/devices/DevicesPanel';
+import { SetupSlot } from './actions/setup/SetupPanel';
 import { LinkNotice } from './ui/LinkNotice';
 import { PhoneDock } from './ui/PhoneDock';
 import { onLoopback } from './actions/devices/devices';
@@ -60,6 +61,8 @@ export function Shell() {
       <HideToastSlot />
       {/* #247: pair a phone with this machine, list and revoke devices. */}
       <DevicesSlot />
+      {/* This machine's folders and programs; an empty Field shows the same form in place. */}
+      <SetupSlot />
       {/* #249: on a phone, the thumb bar, and which machine can't be reached when it can't. */}
       <PhoneDock />
       <LinkNotice />

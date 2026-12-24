@@ -103,7 +103,7 @@ export function vaultMissing(dir: string): SourceProblem {
   return {
     code: 'missing',
     message: `no Vault folder at ${dir}`,
-    hint: 'Put it back, or set "vault" in config.local.json to where it lives now. Signal looks again every few seconds.',
+    hint: 'Put it back, or choose the folder again in Set up Signal. Signal looks again every few seconds.',
   };
 }
 

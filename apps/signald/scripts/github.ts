@@ -3,25 +3,16 @@
 // query each) into an in-memory store, and prints the collector's open issues and PRs beside
 // gh's, asked straight after. It also prints what each query cost. It only reads.
 // Run: pnpm --filter @signal/signald github [owner/repo ...] [--json]
-import { readFileSync } from 'node:fs';
 import { contextFor } from '../src/collectors/collector.js';
 import { githubPoller, startOfDay } from '../src/collectors/github.js';
-import {
-  DEFAULT_LOCAL_CONFIG,
-  DEFAULT_SHARED_CONFIG_PATH,
-  mergeConfig,
-  validateConfigLayer,
-} from '../src/registry/config.js';
+import { peekRegistryConfig } from '../src/registry/config.js';
 import { scanRegistry } from '../src/registry/scan.js';
 import { run } from '../src/run.js';
 import { Store } from '../src/store/store.js';
 
 const asked = process.argv.slice(2).filter((a) => a.includes('/'));
-const wanted = asked.length > 0 ? asked : ['chrischaps/thecapitol', 'chrischaps/soba'];
-
-const shared = validateConfigLayer(JSON.parse(readFileSync(DEFAULT_SHARED_CONFIG_PATH, 'utf8')));
-if (!shared.ok) throw new Error(shared.errors.join('\n'));
-const { config } = mergeConfig(shared.layer, DEFAULT_LOCAL_CONFIG);
+const { config } = peekRegistryConfig();
+const wanted = asked.length > 0 ? asked : Object.keys(config.projects).slice(0, 2);
 const scan = await scanRegistry(config);
 
 const store = Store.open({ path: ':memory:' });

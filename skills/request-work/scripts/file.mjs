@@ -118,7 +118,7 @@ export function githubApi(run) {
  * What would be filed, without touching GitHub: problems that stop it, the order, and each
  * issue's title, labels and body as they'd be created.
  */
-export function planFiling(proposal, template) {
+export function planFiling(proposal, template, trail) {
   const problems = template.checkProposal(proposal);
   if (problems.length) return { problems, issues: [] };
   const body = proposal.bodyOfWork;
@@ -138,7 +138,10 @@ export function planFiling(proposal, template) {
       key,
       title: t.title,
       labels: template.ticketLabels(t, body),
-      body: template.ticketBody(proposal, t, { epic: epic ? '(the new epic)' : existingOf(body) }),
+      body: template.ticketBody(proposal, t, {
+        epic: epic ? '(the new epic)' : existingOf(body),
+        trail,
+      }),
     });
   }
   return { problems: [], issues };
@@ -172,6 +175,7 @@ export const freshRecord = (now = new Date()) => ({
  *   save       `(record) => void | Promise<void>`, called after every step
  *   imagePath  `(id) => string | null`, the file an image id names
  *   onIssue    `(issue) => void`, each issue as it's filed: signald announces it on the bus
+ *   trail      `{ vault, presentations }`, the folders finished work is saved in, or null each
  *   pause      ms between creates (default PAUSE_MS)
  *   log        progress lines
  */
@@ -271,7 +275,7 @@ async function file(proposal, hash, deps) {
     Object.fromEntries(Object.entries(record.tickets).map(([k, t]) => [k, t.n]));
   const epicRef = () => (record.epic ? `#${record.epic.n}` : joins);
   const ticketText = (t) =>
-    `${template.ticketBody(proposal, t, { numbers: numbers(), epic: epicRef(), imageMarkdown })}\n${marker(hash, t.key)}\n`;
+    `${template.ticketBody(proposal, t, { numbers: numbers(), epic: epicRef(), imageMarkdown, trail: deps.trail })}\n${marker(hash, t.key)}\n`;
   const epicText = () =>
     `${template.epicBody(proposal, { numbers: numbers() })}\n${marker(hash, 'epic')}\n`;
 
@@ -459,6 +463,22 @@ export function spawnGh(args, options = {}) {
   });
 }
 
+/** The folders finished work is saved in on this machine, from Signal's config; null each if unset. */
+export function readTrail(home) {
+  const trail = { vault: null, presentations: null };
+  const shared = process.env.SIGNAL_CONFIG ?? join(home, 'signal.config.json');
+  for (const path of [shared, join(home, 'config.local.json')]) {
+    try {
+      const config = JSON.parse(readFileSync(path, 'utf8'));
+      for (const key of Object.keys(trail))
+        if (config[key] === null || typeof config[key] === 'string') trail[key] = config[key];
+    } catch {
+      // No such file, or not JSON: Signal says so itself, and nothing is asked for here.
+    }
+  }
+  return trail;
+}
+
 async function main(argv) {
   const flag = (name) => {
     const i = argv.indexOf(name);
@@ -486,7 +506,7 @@ async function main(argv) {
   const images = resolve(flag('--images') ?? join(home, 'uploads'));
   if (argv.includes('--dry-run')) {
     // The images too: one this machine can't find stops a real filing, so say it now (#101).
-    const plan = planFiling(proposal, template);
+    const plan = planFiling(proposal, template, readTrail(home));
     const ids = [...new Set(proposal.tickets.flatMap((t) => t.images))];
     const found = ids.map((id) => ({ id, path: findImage(images, id) }));
     const missing = found
@@ -517,6 +537,7 @@ async function main(argv) {
   const filing = await fileProposal(proposal, given, {
     template,
     gh: spawnGh,
+    trail: readTrail(home),
     record,
     save: (r) => {
       mkdirSync(dirname(recordPath), { recursive: true });

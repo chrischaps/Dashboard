@@ -202,6 +202,20 @@ describe('findPresentations: pages saved to OneDrive', () => {
     expect(findPresentations(forms.join('\n'))).toEqual(one);
   });
 
+  it('finds a page in any Presentations folder under home, on any system', () => {
+    const one = [{ url: served('Flint', 'a page.html'), label: 'a page' }];
+    for (const form of [
+      '~/Presentations/Flint/a page.html',
+      '~/Documents/Presentations/Flint/a page.html',
+      '/Users/sam/Library/Mobile Documents/com~apple~CloudDocs/Presentations/Flint/a page.html',
+      '/home/sam/work/Presentations/Flint/a page.html',
+      'file:///home/sam/Presentations/Flint/a%20page.html',
+      String.raw`C:\Users\sam\Documents\Presentations\Flint\a page.html`,
+    ])
+      expect(findPresentations(`Presentation: \`${form}\``), form).toEqual(one);
+    expect(findPresentations('see src/Presentations/Flint/a page.html')).toEqual([]);
+  });
+
   it('ends a path at its .html, so two on a line are two, and a full stop after one is fine', () => {
     const got = findPresentations(
       'Before: ~/OneDrive/Documents/Presentations/Flint/a one.html, after: ~/OneDrive/Documents/Presentations/Flint/b two.html.',

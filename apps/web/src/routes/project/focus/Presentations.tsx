@@ -77,7 +77,7 @@ export function Presentations({
                 rel="noreferrer noopener"
                 title={
                   localPresentation(p.url)
-                    ? `Open ${localPresentation(p.url)!.file} from OneDrive`
+                    ? `Open ${localPresentation(p.url)!.file}`
                     : 'Open the presentation on claude.ai'
                 }
               >

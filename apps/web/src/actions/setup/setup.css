@@ -1,0 +1,278 @@
+/* --- Set up Signal: this machine's folders and programs, over everything or on an empty Field --- */
+
+.setup-over {
+  position: fixed;
+  inset: 0;
+  /* With the Devices panel, over the command bar that opens it. */
+  z-index: 72;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding: 6vh 16px 24px;
+  background: rgb(3 6 11 / 0.62);
+  backdrop-filter: blur(2px);
+}
+
+.setup-dialog {
+  display: flex;
+  width: min(620px, 100%);
+  max-height: 88vh;
+}
+
+.setup-first {
+  flex: 1;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding: 4vh 0 40px;
+}
+
+.setup-first > .pane.setup-pane {
+  width: min(620px, 100%);
+}
+
+.setup-dialog > .pane.setup-pane {
+  width: 100%;
+  background: var(--ground-mid);
+  box-shadow:
+    var(--glow),
+    0 24px 80px rgb(0 0 0 / 0.6);
+}
+
+.setup-pane .pane-content {
+  display: block;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.setup {
+  display: flex;
+  flex-direction: column;
+  gap: 26px;
+  padding: 14px 2px 4px;
+  font-size: var(--fs-body);
+}
+
+.setup > .button {
+  align-self: flex-start;
+}
+
+.setup-part {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.setup-part > * {
+  max-width: 100%;
+}
+
+.setup-part h3 {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin: 0;
+  font-family: var(--face-display);
+  font-size: 15px;
+  font-weight: 400;
+  color: var(--ice);
+}
+
+.setup-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--fs-small);
+  line-height: 1.5;
+}
+
+.setup-note[data-missing],
+.setup-wrong {
+  color: var(--attention-ink);
+}
+
+.setup-wrong {
+  margin: 0;
+  font-size: var(--fs-small);
+  line-height: 1.5;
+}
+
+.setup-pane code {
+  font-family: var(--face-body);
+  color: var(--ice);
+}
+
+.setup-roots,
+.setup-tools {
+  align-self: stretch;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.setup-roots li {
+  border-bottom: 1px solid var(--edge-faint);
+}
+
+.setup-roots label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  min-height: 40px;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.setup-roots label[data-on] {
+  color: var(--text);
+}
+
+.setup-roots input {
+  accent-color: var(--signal);
+}
+
+.setup-path {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+.setup-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: var(--fs-small);
+  color: var(--muted);
+}
+
+.setup-count[data-missing] {
+  color: var(--attention-ink);
+}
+
+/* Each repo as the pane it will be: a sliver of glass, turned as the Field turns them. */
+.setup-panes {
+  display: inline-flex;
+  gap: 3px;
+}
+
+.setup-panes i {
+  width: 7px;
+  height: 13px;
+  border: 1px solid var(--edge);
+  background: var(--glass-tint);
+  transform: skewY(-9deg);
+}
+
+label[data-on] .setup-panes i {
+  border-color: var(--edge-lit);
+  box-shadow: 0 0 8px rgb(92 225 255 / 0.25);
+}
+
+.setup-add {
+  display: flex;
+  align-self: stretch;
+  gap: 8px;
+}
+
+.setup input[type='text'] {
+  flex: 1;
+  min-width: 0;
+  min-height: 34px;
+  padding: 6px 10px;
+  box-sizing: border-box;
+  color: var(--text);
+  font: inherit;
+  background: var(--glass-tint);
+  border: 1px solid var(--edge);
+}
+
+.setup input[type='text']::placeholder {
+  color: var(--muted);
+}
+
+.setup input:focus-visible,
+.setup-link:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.setup-link {
+  padding: 6px 12px;
+  color: var(--signal);
+  font: inherit;
+  font-size: var(--fs-small);
+  text-transform: none;
+  letter-spacing: normal;
+  background: transparent;
+  border: 1px solid var(--edge);
+  cursor: pointer;
+}
+
+.setup-link:hover:not(:disabled) {
+  border-color: var(--edge-lit);
+  box-shadow: var(--glow);
+}
+
+.setup-link:disabled {
+  color: var(--muted);
+  border-color: var(--edge-faint);
+  cursor: default;
+}
+
+.setup-tools li {
+  display: grid;
+  grid-template-columns: 14px 64px minmax(0, 1fr);
+  align-items: baseline;
+  gap: 8px;
+  padding: 5px 0;
+  color: var(--live);
+}
+
+.setup-tools li:not([data-state='ok']) {
+  color: var(--attention);
+}
+
+.setup-tools b {
+  font-weight: 500;
+  color: var(--text);
+}
+
+.setup-tool-said {
+  color: var(--muted);
+  font-size: var(--fs-small);
+  line-height: 1.5;
+}
+
+.setup-tools li:not([data-state='ok']) .setup-tool-said {
+  color: var(--attention-ink);
+}
+
+.setup-tool-said a {
+  color: var(--signal);
+}
+
+.setup-folder {
+  display: grid;
+  align-self: stretch;
+  gap: 5px;
+}
+
+.setup-folder label {
+  color: var(--text);
+}
+
+.setup-pane .setup-foot {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  text-transform: none;
+  letter-spacing: normal;
+}
+
+@media (max-width: 760px) {
+  .setup-panes {
+    display: none;
+  }
+}

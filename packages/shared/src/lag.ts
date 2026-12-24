@@ -22,18 +22,18 @@ export type LagKind =
  *   here       an agent on this machine (a claim this host holds, or a PR closing its issue)
  *   elsewhere  an agent on another machine
  *   unknown    an agent, machine unknown (a chore PR with no claim)
- *   chris      a merge, and the issue close it causes
+ *   you        a merge, and the issue close it causes
  *   ci         GitHub itself: Actions runs
  *   request    an issue filed through Request Work
- *   other      any other issue edit, by an agent or Chris
+ *   other      any other issue edit, by an agent or you
  */
-export type LagSource = 'here' | 'elsewhere' | 'unknown' | 'chris' | 'ci' | 'request' | 'other';
+export type LagSource = 'here' | 'elsewhere' | 'unknown' | 'you' | 'ci' | 'request' | 'other';
 
 export const LAG_SOURCES: readonly LagSource[] = [
   'here',
   'elsewhere',
   'unknown',
-  'chris',
+  'you',
   'ci',
   'request',
   'other',
@@ -43,7 +43,7 @@ export const LAG_SOURCE_LABEL: Record<LagSource, string> = {
   here: 'an agent here',
   elsewhere: 'an agent elsewhere',
   unknown: 'an agent, machine unknown',
-  chris: 'Chris (merges)',
+  you: 'you (merges)',
   ci: 'CI',
   request: 'Request Work',
   other: 'other issue edits',
@@ -60,7 +60,7 @@ export const LAG_TARGET_P90_MS: Record<LagSource, number> = {
   here: 30_000,
   elsewhere: 90_000,
   unknown: 90_000,
-  chris: 90_000,
+  you: 90_000,
   ci: 90_000,
   request: 90_000,
   other: 90_000,

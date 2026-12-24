@@ -25,7 +25,7 @@ import type { RouteModule } from './index.js';
 export interface SweepDeps {
   /** `powershell.exe` with an argument array, never a shell. Tests pass a fake. */
   powershell: (args: readonly string[]) => Promise<RunResult>;
-  /** The Vault folder, or null when there isn't one (then no note, and the run says so). */
+  /** The Vault folder, or null when none is set. One that's gone gets no note, and the run says so. */
   vaultDir: () => string | null;
   now?: () => Date;
   /** How often to read the executor's progress file (#303); tests make it quick. */
@@ -238,7 +238,9 @@ export async function concludeSweep(
   const result: SweepExecuted = { planRunId, report, kept, note: null };
   if (dryRun) return result;
   const dir = deps.vaultDir();
-  if (!dir) return { ...result, noteError: 'there is no Vault folder to write the note to' };
+  // No Vault is kept: no note, and nothing missing. One that's gone is worth saying.
+  if (dir === null) return result;
+  if (!existsSync(dir)) return { ...result, noteError: `there is no Vault folder at ${dir}` };
   try {
     const note = sweepNote({ plan, report, kept, date: deps.now?.() ?? new Date() });
     const path = await writeSweepNote(dir, note);

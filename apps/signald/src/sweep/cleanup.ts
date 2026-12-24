@@ -34,7 +34,7 @@ export interface CleanupOptions {
   runs: Runs;
   /** Where the plans, id lists and reports go: `<home>/sweep`. */
   dir: string;
-  /** The Vault folder for the note, or null when there isn't one. */
+  /** The Vault folder for the note, or null when none is set. */
   vaultDir: () => string | null;
   /** How often to look at the snapshot for newly closed issues. */
   intervalMs?: number;
@@ -388,8 +388,8 @@ export async function concludeCleanup(
   // No note for branches alone: the run keeps each name, commit and restore command.
   if (onlyBranches(picks)) return { cleanup: { trigger: 'issue-closed', picks }, executed };
   const dir = deps.vaultDir();
-  if (!dir) executed.noteError = 'there is no Vault folder to write the note to';
-  else if (report.results.some((r) => r.outcome === 'done')) {
+  if (dir !== null && !existsSync(dir)) executed.noteError = `there is no Vault folder at ${dir}`;
+  else if (dir !== null && report.results.some((r) => r.outcome === 'done')) {
     try {
       const note = sweepNote({
         plan,

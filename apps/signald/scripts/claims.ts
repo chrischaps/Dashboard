@@ -9,12 +9,7 @@ import { join } from 'node:path';
 import { execa } from 'execa';
 import type { Patch } from '@signal/shared';
 import { listClaims, readHolder } from '../src/collectors/claims.js';
-import {
-  DEFAULT_LOCAL_CONFIG,
-  DEFAULT_SHARED_CONFIG_PATH,
-  mergeConfig,
-  validateConfigLayer,
-} from '../src/registry/config.js';
+import { peekRegistryConfig } from '../src/registry/config.js';
 import { scanRegistry } from '../src/registry/scan.js';
 import { run } from '../src/run.js';
 
@@ -26,9 +21,7 @@ if (process.argv.includes('--latency')) await latency();
 else await today();
 
 async function today() {
-  const shared = validateConfigLayer(JSON.parse(readFileSync(DEFAULT_SHARED_CONFIG_PATH, 'utf8')));
-  if (!shared.ok) throw new Error(shared.errors.join('\n'));
-  const { config } = mergeConfig(shared.layer, DEFAULT_LOCAL_CONFIG);
+  const { config } = peekRegistryConfig();
   const { projects } = await scanRegistry(config);
   const rows = [];
   for (const project of projects.filter((p) => !p.hidden && p.remote)) {

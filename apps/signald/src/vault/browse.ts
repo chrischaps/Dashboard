@@ -17,7 +17,7 @@ export interface VaultBrowseOptions {
   db: Database;
   query: VaultQuery;
   /** The Vault folder with `/` separators, read when asked so a config change is seen. */
-  root: () => string;
+  root: () => string | null;
 }
 
 export function vaultBrowse({ db, query, root }: VaultBrowseOptions): VaultBrowse {
@@ -27,6 +27,7 @@ export function vaultBrowse({ db, query, root }: VaultBrowseOptions): VaultBrows
       const found = query.noteBody(path);
       if (!found.ok && found.reason === 'missing') return null;
       const dir = root();
+      if (dir === null) return null;
       const { uri: obsidian, opens: obsidianOpens } = obsidianLink(
         vaultName(dir),
         vaultFile(dir, path),

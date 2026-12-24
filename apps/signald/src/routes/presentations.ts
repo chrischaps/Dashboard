@@ -4,11 +4,11 @@ import { extname, join, sep } from 'node:path';
 import type { RouteModule } from './index.js';
 
 /**
- * The presentations saved to OneDrive (#318), served so Issue focus and PR focus can open them.
+ * The presentations saved to disk (#318), served so Issue focus and PR focus can open them.
  *
  *   GET /api/presentations/:project/:file   the file under `<presentations>/<project>/`, where
  *                                           `presentations` is the registry config's folder
- *                                           (default `~/OneDrive/Documents/Presentations`).
+ *                                           (unset by default, and then there are none).
  *
  * A presentation opens in its own tab from a plain link, which can't carry the token. So this
  * GET needs none, the same as the UI's own files. Host and Origin are still checked, so another
@@ -33,6 +33,7 @@ export const presentationRoutes: RouteModule = (api, { presentationsDir }) => {
       return c.text('Not a presentation', 400, SANDBOXED);
 
     const root = presentationsDir();
+    if (root === null) return c.html(missing(project, file, null), 404, SANDBOXED);
     const path = join(root, project, file);
     let body: Buffer;
     try {
@@ -92,8 +93,13 @@ function isSegment(name: string): boolean {
   );
 }
 
-function missing(project: string, file: string, root: string): string {
+function missing(project: string, file: string, root: string | null): string {
   const esc = (s: string) => s.replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
+  const why =
+    root === null
+      ? "<p>Signal doesn't know where presentations are kept: set the folder in its settings.</p>"
+      : `<p>This presentation isn't in <code>${esc(join(root, project))}</code> on this machine.</p>
+  <p>If it was saved on another machine, it may not have synced here yet.</p>`;
   return `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
 <title>Presentation not here</title>
 <style>
@@ -108,7 +114,6 @@ function missing(project: string, file: string, root: string): string {
 </style>
 <main>
   <h1>${esc(file)}</h1>
-  <p>This presentation isn't in <code>${esc(join(root, project))}</code> on this machine.</p>
-  <p>If it was saved on another machine, OneDrive may not have synced it here yet.</p>
+  ${why}
 </main>`;
 }

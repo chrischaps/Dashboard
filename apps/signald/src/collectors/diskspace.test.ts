@@ -29,8 +29,10 @@ describe('diskCollector', () => {
     const store = Store.open({ path: ':memory:' });
     // statfs's numbers on 2026-11-05, as Flint #246 began: 0 MB free.
     let free = 0;
+    const windows = process.platform === 'win32';
+    const drive = windows ? 'C:' : '/';
     const collector = diskCollector({
-      root: 'C:\\Users\\chris\\dev',
+      root: windows ? 'C:\\Users\\you\\dev' : '/home/you/dev',
       read: () => Promise.resolve({ bavail: free, blocks: 953 * 262_144, bsize: 4096 }),
       pollMs: 5,
       log: () => {},
@@ -38,9 +40,9 @@ describe('diskCollector', () => {
     const stop = await collector.start(contextFor(store, 'disk'));
     await new Promise((r) => setTimeout(r, 15));
     const low = store.snapshot().disk!;
-    expect(low).toMatchObject({ drive: 'C:', freeBytes: 0, lowBytes: 20 * GB });
+    expect(low).toMatchObject({ drive, freeBytes: 0, lowBytes: 20 * GB });
     expect(describeEvent({ kind: 'disk.checked', disk: low }).summary).toBe(
-      'disk: 0 MB free of 953.0 GB on C: · under 20.0 GB, builds may start failing',
+      `disk: 0 MB free of 953.0 GB on ${drive} · under 20.0 GB, builds may start failing`,
     );
     free = 145 * 262_144; // the 145 GB the closed worktrees held
     await new Promise((r) => setTimeout(r, 15));

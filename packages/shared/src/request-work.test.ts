@@ -5,7 +5,7 @@ import {
   checkProposal,
   epicBody,
   filingOrder,
-  PRESENTED_LINE,
+  presentedLine,
   ticketBody,
   ticketLabels,
   type RequestProposal,
@@ -13,6 +13,8 @@ import {
 
 // The worked example in skills/request-work/examples: a new epic and three tickets, c after b
 // after a. Each test changes a copy.
+const TRAIL = { vault: '~/Notes', presentations: '~/OneDrive/Documents/Presentations' };
+
 const good = () => JSON.parse(JSON.stringify(example)) as RequestProposal;
 
 describe('checkProposal', () => {
@@ -90,6 +92,7 @@ describe('ticketBody', () => {
     const body = ticketBody(p, p.tickets[1]!, {
       numbers: { a: 120 },
       epic: '#119',
+      trail: TRAIL,
       imageMarkdown: { 'img-field-1': '![The Field at 1366×768](https://example.test/f.png)' },
     });
     expect(body).toBe(
@@ -105,7 +108,7 @@ describe('ticketBody', () => {
         '### Done when',
         '- [ ] A pinned project untouched for a month sits in the front row at full size',
         '- [ ] Reduced motion still moves it without animation',
-        `- [ ] ${PRESENTED_LINE}`,
+        '- [ ] The change is presented (a page saved to OneDrive that shows it) and a Vault note is written',
         '',
         '### Depends on',
         '#120.',
@@ -134,10 +137,28 @@ describe('ticketBody', () => {
     const p = good();
     const a = p.tickets[0]!;
     a.doneWhen.push('Presented, and a Vault note written');
-    const body = ticketBody(p, a, { numbers: { b: 121, c: 122 } });
+    const body = ticketBody(p, a, { numbers: { b: 121, c: 122 }, trail: TRAIL });
     expect(body).toContain('### Depends on\nNothing.\n\n### Related\nBlocks #121, #122.');
     expect(body).not.toContain('### Risks');
-    expect(body).not.toContain(PRESENTED_LINE);
+    expect(body).not.toContain(presentedLine(TRAIL));
+  });
+
+  it('asks only for what this machine keeps, and names no folder of its own', () => {
+    const line = (vault: string | null, presentations: string | null) =>
+      presentedLine({ vault, presentations });
+    expect(line(null, null)).toBeNull();
+    expect(line('~/Notes', null)).toBe('A Vault note is written');
+    expect(line(null, '/home/me/Presentations')).toBe(
+      'The change is presented (a saved page that shows it)',
+    );
+    const p = good();
+    const none = ticketBody(p, p.tickets[1]!, { trail: { vault: null, presentations: null } });
+    expect(none).not.toMatch(/presented|Vault/);
+    expect(ticketBody(p, p.tickets[1]!)).toBe(none);
+    const notes = ticketBody(p, p.tickets[1]!, {
+      trail: { vault: '~/Notes', presentations: null },
+    });
+    expect(notes).toContain('- [ ] A Vault note is written\n');
   });
 
   it('keeps a table cell on one line and its pipes escaped', () => {

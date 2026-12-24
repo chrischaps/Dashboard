@@ -12,7 +12,8 @@
   powershell -NoProfile -ExecutionPolicy Bypass -File inventory.ps1 -Json
 #>
 param(
-    [string]$Root = (Join-Path $env:USERPROFILE 'dev'),
+    # The folder the repos are in. Left out: ~/dev, else the first of Signal's roots that's there.
+    [string]$Root,
     [string]$Out,
     [switch]$Json,
     [int]$Throttle = 8,
@@ -32,6 +33,7 @@ param(
 )
 
 . (Join-Path $PSScriptRoot 'lib.ps1')
+if (-not $Root) { $Root = Get-DefaultRoot }
 $clock = [Diagnostics.Stopwatch]::StartNew()
 $warnings = New-Object System.Collections.ArrayList
 function Note([string]$m) { if (-not $Json) { Write-Host "  - $m" -ForegroundColor DarkGray } }

@@ -82,7 +82,7 @@ What it is, in a sentence. **Costs:** effort, risk, what it rules out later. **T
 
 ## Recommendation
 
-**<Option letter and name>.** Why, in two or three sentences. What would change your mind. The first step if Chris agrees.
+**<Option letter and name>.** Why, in two or three sentences. What would change your mind. The first step if they agree.
 ```
 
 Write each paragraph on one line: GitHub shows a line break in a comment as a break. Be plain and specific. Name the trade-off honestly, even when it argues against your recommendation. No preamble, no sign-off.
