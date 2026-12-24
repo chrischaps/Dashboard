@@ -246,7 +246,10 @@ export class Alerts {
         Math.max(sub.lastSentAt ?? 0, sub.lastTriedAt ?? 0) + this.gapMs,
         sub.notBefore ?? 0,
       );
-      if (now >= due && !this.sending.has(sub.deviceId)) void this.tell(sub, items, fresh);
+      if (now >= due && !this.sending.has(sub.deviceId))
+        void this.tell(sub, items, fresh).catch((err: unknown) =>
+          this.log(`an alert failed: ${(err as Error).message}`),
+        );
       else wake = Math.min(wake, Math.max(due, now + 1_000));
     }
     if (dirty) this.save();
@@ -282,8 +285,12 @@ export class Alerts {
       counts[item.kind] = (counts[item.kind] ?? 0) + 1;
       counted.push(item.key);
     }
-    const error = await this.push(sub, { body: alertLine(counts), seq });
-    this.sending.delete(sub.deviceId);
+    let error: string | null;
+    try {
+      error = await this.push(sub, { body: alertLine(counts), seq });
+    } finally {
+      this.sending.delete(sub.deviceId);
+    }
     // A failed send stays unsent, and is tried again after the gap.
     sub.lastTriedAt = now;
     if (error === null) {
@@ -300,11 +307,12 @@ export class Alerts {
   /** One push. Null when the service took it, else why not. A subscription it's lost is dropped. */
   private async push(sub: Subscription, payload: AlertPayload): Promise<string | null> {
     const now = this.now();
-    const body = encryptPayload(Buffer.from(JSON.stringify(payload)), sub, {
-      padTo: ALERT_PAYLOAD_BYTES,
-    });
     let error: string | null = null;
+    let body: Buffer | undefined;
     try {
+      body = encryptPayload(Buffer.from(JSON.stringify(payload)), sub, {
+        padTo: ALERT_PAYLOAD_BYTES,
+      });
       const res = await sendPush(sub, body, this.vapid, {
         fetch: this.fetch,
         now,
@@ -314,8 +322,11 @@ export class Alerts {
         topic: 'signal-alerts',
       });
       if (res.status === 404 || res.status === 410) {
-        this.subs.delete(sub.deviceId);
-        this.log(`a push subscription has ended (${res.status}), so it's removed`);
+        // The phone may have subscribed again while this was in flight: that one still works.
+        if (this.subs.get(sub.deviceId)?.endpoint === sub.endpoint) {
+          this.subs.delete(sub.deviceId);
+          this.log(`a push subscription has ended (${res.status}), so it's removed`);
+        }
         return 'The browser ended this subscription';
       }
       if (res.status === 429) {
@@ -324,14 +335,30 @@ export class Alerts {
       }
       if (!res.ok) error = `The push service answered ${res.status}`;
     } catch (err) {
-      error = `Couldn't reach the push service: ${(err as Error).message}`;
+      const why = (err as Error).message;
+      // No body means it never got as far as sending: a key saved before subscribing checked it.
+      error = body
+        ? `Couldn't reach the push service: ${why}`
+        : `Couldn't encrypt for this phone, so turn its alerts off and on again: ${why}`;
     }
     if (error !== sub.lastError && error) this.log(error);
     sub.lastError = error;
     return error;
   }
 
+  /**
+   * Never throws: timers call it, and on Windows the rename fails while another program holds the
+   * file. Each save writes everything, so the next change writes what this one couldn't.
+   */
   private save(): void {
+    try {
+      this.write();
+    } catch (err) {
+      this.log(`can't save until the next change: ${(err as Error).message}`);
+    }
+  }
+
+  private write(): void {
     mkdirSync(dirname(this.options.path), { recursive: true, mode: 0o700 });
     const tmp = `${this.options.path}.tmp`;
     const rows = [...this.subs.values()].map((s) => ({

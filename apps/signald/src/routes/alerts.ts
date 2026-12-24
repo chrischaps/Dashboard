@@ -10,12 +10,11 @@ import {
   type AlertsStatus,
   type Device,
 } from '@signal/shared';
-import { isPushEndpoint } from '../remote/webpush.js';
+import { isPushEndpoint, isPushKey } from '../remote/webpush.js';
 import { DEVICE_VAR } from '../security.js';
 import type { RouteModule } from './index.js';
 
 const under = (full: string) => full.replace(/^\/api/, '');
-const P256_POINT = /^[A-Za-z0-9_-]{87}$/;
 const AUTH_SECRET = /^[A-Za-z0-9_-]{22}$/;
 
 /** The paired device behind this request. Only the remote gate sets it. */
@@ -27,8 +26,8 @@ const deviceOf = (c: Context): string | null =>
  * UI can read that there's nothing for it here, and that's all.
  *
  *   GET  /api/alerts              `AlertsStatus`.
- *   POST /api/alerts/subscribe    a `PushSubscription`'s JSON. 400 if it isn't one, or is for
- *                                 anything but a browser's push service.
+ *   POST /api/alerts/subscribe    a `PushSubscription`'s JSON. 400 if it isn't one, its key can't
+ *                                 be used, or it's for anything but a browser's push service.
  *   POST /api/alerts/unsubscribe  turns them off.
  *   POST /api/alerts/kinds        `{ kinds }`. 409 while they're off.
  *   POST /api/alerts/dismiss      `{ through }`, from the service worker.
@@ -53,7 +52,7 @@ export const alertRoutes: RouteModule = (api, { alerts }) => {
       typeof endpoint !== 'string' ||
       !isPushEndpoint(endpoint) ||
       typeof p256dh !== 'string' ||
-      !P256_POINT.test(p256dh) ||
+      !isPushKey(p256dh) ||
       typeof auth !== 'string' ||
       !AUTH_SECRET.test(auth)
     )
