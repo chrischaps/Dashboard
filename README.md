@@ -38,7 +38,7 @@ Set or clear them whenever you like: press `Ctrl K` and choose **Set up Signal**
 Signal mostly watches. Two things it does without being asked, and both have a switch in [docs/CONFIG.md](docs/CONFIG.md#projects):
 
 - **It stops finished sessions.** A background Claude session that has sat idle for 30 minutes on a closed issue is stopped. Its conversation is kept, and you can resume it.
-- **It clears up after closed issues**, on Windows, once you've installed the Sweep skill. A worktree whose issue has closed is removed if Sweep can prove nothing in it would be lost.
+- **It clears up after closed issues**, on Windows, once you've installed the Sweep skill. A worktree whose issue has closed is removed if Sweep can prove nothing in it would be lost, and then its branch, here and on GitHub, if everything on it was merged.
 
 It merges, launches, files and deletes nothing else until you say so.
 

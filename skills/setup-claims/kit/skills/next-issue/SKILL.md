@@ -104,8 +104,8 @@ git fetch origin
 powershell -NoProfile -ExecutionPolicy Bypass -File ~/.claude/skills/sweep/scripts/check-worktree.ps1 -Path <worktree>
 ```
 
-- **Exit 0:** everything in it is merged, and the output names the pull request for each commit. Remove it from the main checkout (`git worktree remove ../<repo>-<n>`). If a tool stops to ask Chris first, put this output in the question.
-- **Exit 1:** it names what isn't merged: a commit, an uncommitted file, or a git-ignored file. Leave the worktree, and bring Chris that.
+- **Exit 0:** everything in it is merged, and the output names the pull request for each commit. Remove it from the main checkout (`git worktree remove ../<repo>-<n>`). If a tool stops to ask the user first, put this output in the question.
+- **Exit 1:** it names what isn't merged: a commit, an uncommitted file, or a git-ignored file. Leave the worktree, and bring the user that.
 - **Exit 2, or no such script:** you don't know. Leave the worktree and say so.
 
 ## 6. Present and leave a trail

@@ -57,7 +57,7 @@ Either file may hold any setting. Where both do, `config.local.json` wins, setti
 | `mergeMethod`        | `"squash"`      | How **Approve & merge** merges: `"squash"`, `"merge"` or `"rebase"`.                                                                                     |
 | `deleteBranch`       | `false`         | Delete the branch after merging.                                                                                                                         |
 | `retireAfterMinutes` | `30`            | Stop a background session once it's been idle this long on a closed issue. `"off"` leaves them.                                                          |
-| `cleanOnClose`       | `"worktrees"`   | On Windows with the Sweep skill installed, what to clear when an issue closes: `"worktrees"` that are provably safe to remove, only their build output (`"targets"`), or nothing (`"off"`). |
+| `cleanOnClose`       | `"worktrees"`   | On Windows with the Sweep skill installed, what to clear when an issue closes: `"worktrees"` that are provably safe to remove, and then their merged branches here and on GitHub; only their build output (`"targets"`), or nothing (`"off"`). |
 
 ## Environment
 
