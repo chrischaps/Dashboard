@@ -65,10 +65,17 @@ describe('signald', { timeout: 30_000 }, () => {
   });
 
   it('still exits when it fails to start', async () => {
-    // No folder there, so the store can't open.
-    const db = join(tmpdir(), 'no', 'such', 'signal.db');
-    const { stdout, exitCode } = await signald('', ['--db', db]);
+    // A folder can't be opened as the store. Its own port and the message, because a running Signal
+    // holding 4317 ends this one too, and would pass for the reason meant here.
+    const port = await freePort();
+    const { stdout, stderr, exitCode } = await signald('', [
+      '--port',
+      String(port),
+      '--db',
+      tmpdir(),
+    ]);
     expect(exitCode).toBe(1);
+    expect(stderr).toContain('unable to open database file');
     expect(stdout).not.toContain('a background task failed');
   });
 });
