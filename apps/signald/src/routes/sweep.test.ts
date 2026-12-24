@@ -721,6 +721,26 @@ describe.skipIf(process.platform !== 'win32')('execute.ps1', () => {
   }, 300_000);
 });
 
+// A failed `claude agents` is never "no sessions", and a session that went back to work is never
+// stopped (skills/sweep/scripts/sessions.test.ps1, #325).
+describe.skipIf(process.platform !== 'win32')("Sweep's read of the sessions", () => {
+  it('fails closed, and is made again right before a stop', async () => {
+    const test = join(SCRIPTS, 'sessions.test.ps1');
+    expect(existsSync(test)).toBe(true);
+    const out = await spawn('powershell.exe', [
+      '-NoProfile',
+      '-NonInteractive',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-File',
+      test,
+    ]);
+    if (out.exitCode !== 0) console.log(out.stdout, out.stderr);
+    expect(out.stdout).toMatch(/\d+ passed\s*$/);
+    expect(out.exitCode).toBe(0);
+  }, 300_000);
+});
+
 describe('review build output, on a yes (#321)', () => {
   it('is build output at review, never work, a kept item or one done by hand', () => {
     expect(sweepRunsByYes(FRESH_TARGET)).toBe(true);

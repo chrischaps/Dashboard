@@ -165,14 +165,51 @@ function Get-SessionText($Value, $Default) {
     return $Default
 }
 
-function Get-ClaudeSessions($Table) {
+# What `claude agents --json` printed, as its rows, or why it can't be believed (#325). An empty
+# list is an answer: nothing is open. A non-zero exit, or anything that isn't a JSON array of
+# objects, is not one, whatever else it printed, so it never reads as "no sessions".
+function Read-AgentRows {
+    $code = 0; $lines = @(); $thrown = $null
     $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-    if ($env:SWEEP_TEST_AGENTS) { $raw = Get-Content -LiteralPath $env:SWEEP_TEST_AGENTS -Raw }
-    else { $raw = (& claude agents --json 2>$null) -join "`n" }
+    try {
+        if ($env:SWEEP_TEST_AGENTS) { $lines = @(Get-Content -LiteralPath $env:SWEEP_TEST_AGENTS -ErrorAction Stop) }
+        else {
+            $global:LASTEXITCODE = 0
+            $lines = @(& claude agents --json 2>&1)
+            $code = $LASTEXITCODE
+        }
+    } catch { $thrown = $_.Exception.Message }
     $ErrorActionPreference = $prev
-    $list = ConvertFrom-JsonArray $raw
+    $errs = @($lines | Where-Object { $_ -is [Management.Automation.ErrorRecord] } | ForEach-Object { "$_" })
+    $text = (@($lines | Where-Object { $_ -isnot [Management.Automation.ErrorRecord] } | ForEach-Object { "$_" }) -join "`n").Trim()
+    $failure = $null; $rows = @()
+    if ($thrown) { $failure = "claude agents --json didn't run: $thrown" }
+    elseif ($code -ne 0) {
+        $said = $(if ($errs.Count) { $errs -join ' ' } else { $text })
+        $failure = "claude agents --json exited $code$(if ($said) { ": $said" })"
+    }
+    elseif (-not $text) { $failure = 'claude agents --json printed nothing.' }
+    else {
+        $parsed = $false
+        if ($text.StartsWith('[')) { try { $rows = @(ConvertFrom-JsonArray $text); $parsed = $true } catch { $rows = @() } }
+        if (-not $parsed -or @($rows | Where-Object { $_ -isnot [Management.Automation.PSCustomObject] }).Count) {
+            $rows = @()
+            $failure = "claude agents --json didn't print a list of sessions: $text"
+        }
+    }
+    return [pscustomobject]@{ Rows = $rows; Failure = $(if ($failure) { Format-ReadCause $failure } else { $null }) }
+}
+
+# Returns Sessions, and Failure: why they couldn't be read, or $null. Callers must treat a
+# failure as "unknown", as they do Get-Claims' $null, and never as no sessions (#325).
+function Get-ClaudeSessions($Table) {
+    $read = Read-AgentRows
+    return [pscustomobject]@{ Sessions = @(ConvertTo-Sessions $read.Rows $Table); Failure = $read.Failure }
+}
+
+function ConvertTo-Sessions($Rows, $Table) {
     $dir = Join-Path $env:USERPROFILE '.claude\sessions'
-    foreach ($s in $list) {
+    foreach ($s in $Rows) {
         $procId = $(if ($s.pid) { [int]$s.pid } else { $null })
         $meta = $null
         $proc = $null
@@ -567,6 +604,10 @@ function Get-ClaimNote($E) {
     return ''
 }
 
+# Why an item waits when the sessions couldn't be read (#325). The cause is in the plan's
+# warnings, so this stays the same from one failure to the next.
+$SessionsUnread = "Couldn't read Claude sessions, so one may be open in it."
+
 # The verdict rules. Order matters: anything that holds work or might be in use is
 # decided before the issue state is even looked at. A stale lock holds nothing, so the
 # rules after it decide, and a session that might be resumed is still kept by them
@@ -586,6 +627,7 @@ function Get-WorktreeVerdict($E) {
         $names = ($E.liveSessions | ForEach-Object { '"{0}" ({1})' -f $_.name, $_.status }) -join ', '
         return @('keep', "A Claude session is open in it: $names.")
     }
+    if (-not $E.sessionsKnown) { return @('review', $SessionsUnread) }
     if ($null -eq $E.claimsKnown -or -not $E.claimsKnown) { return @('review', "Couldn't reach origin to check for claim branches.") }
     if (Test-ClaimLive $E) { return @('keep', "Issue #$($E.issueNumber) has a live claim (claim/issue-$($E.issueNumber)).") }
     $claimNote = Get-ClaimNote $E
@@ -766,6 +808,7 @@ function Get-CacheOwnerHold($Owner) {
     if ($E.usedBy -and $E.usedBy.Count -gt 0) { return "$($Owner.label) is in use by $($E.usedBy -join ', ')" }
     if ($E.liveSessions -and $E.liveSessions.Count -gt 0) { return "a Claude session is open in $($Owner.label)" }
     if ($E.locked -and -not ($E.lock -and $E.lock.stale)) { return "$($Owner.label) is locked" }
+    if (-not $E.sessionsKnown) { return "couldn't check $($Owner.label) for a Claude session" }
     if (-not $E.claimsKnown) { return "couldn't check $($Owner.label) for a claim" }
     if (Test-ClaimLive $E) { return "#$($E.issueNumber) has a live claim" }
     if ($null -eq $E.issueNumber) { return "$($Owner.label) is tied to no issue" }
@@ -847,6 +890,7 @@ function Get-WorktreeTargetVerdict($E, $T) {
         if ($E.lock -and $E.lock.reason) { return @('keep', "The worktree is locked: $($E.lock.reason)") }
         return @('keep', 'The worktree is locked.')
     }
+    if (-not $E.sessionsKnown) { return @('review', $SessionsUnread) }
     if ($null -eq $E.claimsKnown -or -not $E.claimsKnown) { return @('review', "Couldn't reach origin to check for claim branches.") }
     if (Test-ClaimLive $E) { return @('keep', "Issue #$($E.issueNumber) has a live claim (claim/issue-$($E.issueNumber)).") }
     $claimNote = Get-ClaimNote $E
@@ -873,8 +917,8 @@ function Get-WorktreeTargetVerdict($E, $T) {
 # Build output held at review waits for a yes (#321): its open issue, its last day of writes or
 # an unread claim is a rebuild's cost, not a risk of loss, since what could lose something or
 # break a build is keep. So Sweep runs one when the user names it by id, never under -AllSafe,
-# and only while a live check still finds nothing that keeps it. Worktrees and sessions at
-# review hold work, and are never run.
+# and only while a live check still finds nothing that keeps it. A target/ also needs the live
+# sessions read (#325). Worktrees and sessions at review hold work, and are never run.
 $SweepByYesKinds = @('worktree-target', 'cargo-cache')
 function Test-SweepByYes($Item) {
     return $Item.verdict -eq 'review' -and -not $Item.action.manual -and $SweepByYesKinds -contains $Item.kind
