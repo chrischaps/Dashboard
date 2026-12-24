@@ -340,7 +340,7 @@
         {
           "if": { "properties": { "kind": { "const": "worktree-target" } } },
           "then": {
-            "description": "The target/ of a worktree that stays (#254). sizeBytes is on this item, and the worktree's own leaves it out.",
+            "description": "A target/ of a worktree that stays (#254): the one at its root, or one deeper in such as engine/target, each an item of its own (#349). sizeBytes is on this item, and the worktree's own leaves it out.",
             "properties": {
               "action": { "properties": { "type": { "const": "delete-dir" } } },
               "evidence": {

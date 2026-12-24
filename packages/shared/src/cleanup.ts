@@ -7,7 +7,12 @@
 // Sweep's executor, which checks each item against live state again before it removes anything.
 // Nobody has to remember to run Sweep.
 
-import { isSweepExecuted, type SweepExecuted, type SweepVerdict } from './sweep.ts';
+import {
+  isSweepExecuted,
+  type SweepExecuted,
+  type SweepResult,
+  type SweepVerdict,
+} from './sweep.ts';
 import type { Run } from './actions.ts';
 
 /**
@@ -68,6 +73,13 @@ export function isCleanupResult(result: unknown): result is CleanupResult {
 export const cleanupFreed = (r: CleanupResult): number =>
   Math.max(0, r.executed?.report.freedBytes ?? 0);
 
+/**
+ * How many worktrees these results are about: one that lost its `target/` and its `engine/target`
+ * is two results (#349). A label starts with its worktree's folder name.
+ */
+export const worktreesOf = (results: readonly Pick<SweepResult, 'id' | 'label'>[]): number =>
+  new Set(results.map((r) => (r.label ?? r.id).split('/')[0])).size;
+
 /** The cleanups that ended since a moment, and what they freed between them. */
 export function reclaimedSince(
   runs: Iterable<Run>,
@@ -87,7 +99,7 @@ export function reclaimedSince(
     if (done.length === 0) continue;
     count += 1;
     bytes += cleanupFreed(run.result);
-    worktrees += done.length;
+    worktrees += worktreesOf(done);
   }
   return { bytes, worktrees, runs: count };
 }

@@ -806,6 +806,26 @@ describe.skipIf(process.platform !== 'win32')("Sweep's read of the sessions", ()
   }, 300_000);
 });
 
+// Every target/ in a worktree is found and deleted by its own path, and clones a folder below the
+// root are listed (skills/sweep/scripts/nested-targets.test.ps1, #349).
+describe.skipIf(process.platform !== 'win32')("Sweep's nested build output", () => {
+  it('is listed in worktrees and in clones one folder down, and only it goes', async () => {
+    const test = join(SCRIPTS, 'nested-targets.test.ps1');
+    expect(existsSync(test)).toBe(true);
+    const out = await spawn('powershell.exe', [
+      '-NoProfile',
+      '-NonInteractive',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-File',
+      test,
+    ]);
+    if (out.exitCode !== 0) console.log(out.stdout, out.stderr);
+    expect(out.stdout).toMatch(/\d+ passed\s*$/);
+    expect(out.exitCode).toBe(0);
+  }, 300_000);
+});
+
 // Only a branch a pull request merged is ever deleted, and only at the commit it merged; and one
 // worktree's work is proved merged or named (skills/sweep/scripts/branches.test.ps1, #337).
 describe.skipIf(process.platform !== 'win32')("Sweep's branches", () => {
