@@ -34,6 +34,13 @@ import { launchUrl } from './security.js';
 import { Alerts } from './remote/alerts.js';
 import { Devices } from './remote/devices.js';
 
+// #330: a background task that fails with nobody to catch it is a line in the log, not the end of
+// the daemon. A failed start still exits: Node reports this module's own errors another way.
+process.on('unhandledRejection', (reason) => {
+  const why = reason instanceof Error ? (reason.stack ?? reason.message) : String(reason);
+  console.log(`signald: a background task failed: ${why}`);
+});
+
 const config = loadConfig();
 // #158: the status line calls Signal's own copy of the usage hook, so it never names a
 // checkout. Copied on each start, the copy keeps up with this one.
