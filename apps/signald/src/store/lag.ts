@@ -112,7 +112,7 @@ export class LagMeter {
         return;
       }
       case 'pr.merged':
-        this.add('pr.merged', 'chris', e.pr.mergedAt, ms);
+        this.add('pr.merged', 'you', e.pr.mergedAt, ms);
         return;
       case 'claim.taken': {
         const key = `${e.projectId}#${e.n}`;
@@ -147,7 +147,7 @@ export class LagMeter {
               ? 'request'
               : 'other'
             : kind === 'issue.closed'
-              ? 'chris'
+              ? 'you'
               : kind === 'issue.claimed'
                 ? this.where(this.holder(i.projectId, i.n, Date.parse(i.updatedAt)))
                 : 'other';

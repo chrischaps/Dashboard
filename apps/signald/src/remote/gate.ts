@@ -5,6 +5,7 @@ import {
   DEVICES_PATH,
   PAIR_PAGE_PATH,
   PEER_PATH,
+  SETUP_PATH,
   type Machine,
   type PeerAnswer,
   type PeerCounts,
@@ -72,6 +73,11 @@ export function remoteGate(options: {
       // A phone can't make or revoke devices, so a stolen one can't dig itself in.
       if (c.req.path === DEVICES_PATH || c.req.path.startsWith(`${DEVICES_PATH}/`))
         return c.text('Forbidden: devices are managed on the machine itself', 403);
+
+      // Nor choose which of this machine's folders Signal reads. It may see which they are: the
+      // launch form asks, and every project's path is in the snapshot already.
+      if (c.req.path === SETUP_PATH && !SAFE_METHODS.has(c.req.method))
+        return c.text('Forbidden: Signal is set up on the machine itself', 403);
 
       c.set(DEVICE_VAR, device);
       const socket = (c.env as { incoming?: { socket?: Connection } } | undefined)?.incoming

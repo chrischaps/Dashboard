@@ -3,19 +3,14 @@
 //   --check <path>   one repo's weekly counts beside `git rev-list --count --since --until`
 //   --latency        commit → git.updated in the store, on a throwaway repo in a temp folder
 // Run: pnpm --filter @signal/signald git [--check ~/dev/TheCapitol | --latency] [--json]
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Project } from '@signal/shared';
 import { gitCollector } from '../src/collectors/git.js';
 import { contextFor } from '../src/collectors/collector.js';
 import { readGitState, weekBounds } from '../src/git/read.js';
-import {
-  DEFAULT_LOCAL_CONFIG,
-  DEFAULT_SHARED_CONFIG_PATH,
-  mergeConfig,
-  validateConfigLayer,
-} from '../src/registry/config.js';
+import { peekRegistryConfig } from '../src/registry/config.js';
 import { scanRegistry } from '../src/registry/scan.js';
 import { run } from '../src/run.js';
 import { Store } from '../src/store/store.js';
@@ -76,9 +71,7 @@ async function compare(path: string) {
 }
 
 async function all() {
-  const shared = validateConfigLayer(JSON.parse(readFileSync(DEFAULT_SHARED_CONFIG_PATH, 'utf8')));
-  if (!shared.ok) throw new Error(shared.errors.join('\n'));
-  const { config } = mergeConfig(shared.layer, DEFAULT_LOCAL_CONFIG);
+  const { config } = peekRegistryConfig();
   const scan = await scanRegistry(config);
   const shown = scan.projects.filter((p) => !p.hidden);
   const started = performance.now();

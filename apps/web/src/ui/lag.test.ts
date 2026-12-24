@@ -11,7 +11,7 @@ const stats = (n: number, p50: number, p90: number, max: number): LagStats => ({
 const none = stats(0, 0, 0, 0);
 
 function lag(here: LagStats, chris: LagStats): GithubLag {
-  const row = (source: 'here' | 'chris', hour: LagStats, targetMs: number) => ({
+  const row = (source: 'here' | 'you', hour: LagStats, targetMs: number) => ({
     source,
     hour: hour.n ? hour : { n: 0, p50: null, p90: null, max: null },
     day: hour,
@@ -23,7 +23,7 @@ function lag(here: LagStats, chris: LagStats): GithubLag {
     since: '2026-11-05T16:40:00Z',
     hour: stats(here.n + chris.n, 40_000, 96_000, Math.max(here.max ?? 0, chris.max ?? 0)),
     day: none,
-    sources: [row('here', here, 30_000), row('chris', chris, 90_000)],
+    sources: [row('here', here, 30_000), row('you', chris, 90_000)],
     kinds: {},
   };
 }
@@ -41,7 +41,7 @@ describe('the lag on the Board (#275)', () => {
     expect(line.text).toBe('behind by ~40 s (p90 1.6 min)');
     expect(line.warn).toBe(false);
     expect(line.title).toContain('an agent here: p90 20 s of 30 s, max 25 s ✓');
-    expect(line.title).toContain('Chris (merges): p90 60 s of 1.5 min, max 70 s ✓');
+    expect(line.title).toContain('you (merges): p90 60 s of 1.5 min, max 70 s ✓');
   });
 
   it('warns when a source misses its target over the hour, and names it', () => {

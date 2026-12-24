@@ -4,6 +4,7 @@ import { useNavigate, useSearchParams } from 'react-router';
 import { issueKey, pullKey } from '@signal/shared';
 import { useSignal } from '../../store/signal';
 import { Pane } from '../../ui/Pane';
+import { waitingWords } from '../../ui/waiting';
 import { age, ciLabel } from '../field/model';
 import { projectHeader, tabCounts } from './model';
 import { ISSUE_PARAM, PR_PARAM, parseIssueParam, projectPath, type ProjectTabKey } from './route';
@@ -204,7 +205,7 @@ export function ProjectShell({
             <Body projectId={projectId} />
           </>
         ) : (
-          <Pane title={link === 'live' ? 'no such project' : 'waiting for signald…'}>
+          <Pane title={link === 'live' ? 'no such project' : waitingWords(link)}>
             <span className="label">{projectId}</span>
           </Pane>
         )}

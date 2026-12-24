@@ -10,8 +10,10 @@ import { Store } from '../store/store.js';
 import {
   BUILT_IN_CONFIG,
   DEFAULT_LOCAL_CONFIG,
-  DEFAULT_SHARED_CONFIG_PATH,
+  FORMER_SHARED_CONFIG_PATH,
+  adoptSharedConfig,
   describeSources,
+  guessRoots,
   loadRegistryConfig,
   mergeConfig,
   mergePolicyFor,
@@ -237,7 +239,7 @@ describe('diffRegistry', () => {
 
 describe('signal.config.json and config.local.json', () => {
   it('accepts the shipped shared file and the default local file', () => {
-    const shipped = JSON.parse(readFileSync(DEFAULT_SHARED_CONFIG_PATH, 'utf8'));
+    const shipped = JSON.parse(readFileSync(FORMER_SHARED_CONFIG_PATH, 'utf8'));
     expect(validateConfigLayer(shipped).ok).toBe(true);
     expect(validateConfigLayer(DEFAULT_LOCAL_CONFIG)).toEqual({
       ok: true,
@@ -259,9 +261,9 @@ describe('signal.config.json and config.local.json', () => {
       expect(result.errors).toEqual([
         'unknown key "extra"',
         'roots must name at least one folder',
-        'vault must be a folder path',
+        'vault must be a folder path, or null',
         'hidden must be an array of strings',
-        'links[0] must be a pair of repos, like ["chrischaps/soba", "Seoul"]',
+        'links[0] must be a pair of repos, like ["you/app", "you/library"]',
         'links[1] links "a" to itself',
         'projects["Modular"]: unknown key "color"',
         'projects["Modular"].name must be a non-empty string',
@@ -339,7 +341,7 @@ describe('signal.config.json and config.local.json', () => {
     expect(config).toEqual({
       roots: ['~/dev'],
       vault: BUILT_IN_CONFIG.vault,
-      presentations: '~/OneDrive/Documents/Presentations',
+      presentations: null,
       hidden: ['ardour/ardour'],
       links: [],
       projects: { [SOBA]: { name: 'Soba (laptop)', vaultPrefixes: ['Soba '] } },
@@ -371,7 +373,7 @@ describe('signal.config.json and config.local.json', () => {
     const shared = join(home, 'shared.json');
     try {
       writeFileSync(shared, JSON.stringify({ roots: ['D:/code'], hidden: ['x/y'] }));
-      const first = loadRegistryConfig(home, shared);
+      const first = loadRegistryConfig(home, shared, home);
       expect(JSON.parse(readFileSync(join(home, 'config.local.json'), 'utf8'))).toEqual(
         DEFAULT_LOCAL_CONFIG,
       );
@@ -380,7 +382,7 @@ describe('signal.config.json and config.local.json', () => {
       expect(first.config.hidden).toEqual(['x/y']);
       expect(describeSources(first).split('\n')).toEqual([
         `roots    ← ${join(home, 'config.local.json')}`,
-        `vault    ← ${join(home, 'config.local.json')}`,
+        'vault    ← built-in default',
         'presentations ← built-in default',
         `hidden   ← ${shared}`,
         'links    ← built-in default',
@@ -401,6 +403,82 @@ describe('signal.config.json and config.local.json', () => {
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
+  });
+});
+
+describe('a machine that is nobody in particular', () => {
+  const homes: string[] = [];
+  const temp = () => {
+    const home = mkdtempSync(join(tmpdir(), 'signal-home-'));
+    homes.push(home);
+    return home;
+  };
+  const repo = (home: string, path: string) =>
+    mkdirSync(join(home, path, '.git'), { recursive: true });
+  afterAll(() => homes.forEach((h) => rmSync(h, { recursive: true, force: true })));
+
+  it('has no Vault and no presentations until one is chosen', () => {
+    const home = temp();
+    const { config, problems } = loadRegistryConfig(join(home, '.signal'), undefined, home);
+    expect(config).toMatchObject({ vault: null, presentations: null, hidden: [], projects: {} });
+    expect(problems).toEqual([]);
+  });
+
+  it('scans the usual folders that hold repos, and only those', () => {
+    const home = temp();
+    expect(guessRoots(home)).toEqual(['~/dev']);
+    repo(home, 'code/app');
+    repo(home, 'Documents/GitHub/site');
+    mkdirSync(join(home, 'projects', 'not-a-repo'), { recursive: true });
+    expect(guessRoots(home)).toEqual(['~/code', '~/Documents/GitHub']);
+    const { config } = loadRegistryConfig(join(home, '.signal'), undefined, home);
+    expect(config.roots).toEqual(['~/code', '~/Documents/GitHub']);
+  });
+
+  it('takes null for a folder nobody keeps, and presentations only in a Presentations folder', () => {
+    expect(validateConfigLayer({ vault: null, presentations: null }).ok).toBe(true);
+    expect(validateConfigLayer({ presentations: '~/x/Presentations/' }).ok).toBe(true);
+    expect(validateConfigLayer({ presentations: '~/x/Slides' })).toEqual({
+      ok: false,
+      errors: ['presentations must be a path to a folder called Presentations, or null'],
+    });
+  });
+
+  it('says so when a shared file named by hand is missing, but not the one it might have', () => {
+    const home = temp();
+    expect(loadRegistryConfig(home, undefined, home).problems).toEqual([]);
+    expect(loadRegistryConfig(home, join(home, 'synced.json'), home).problems).toHaveLength(1);
+  });
+});
+
+describe('moving the shared config out of the repo', () => {
+  const setup = (files: Record<string, string>) => {
+    const dir = mkdtempSync(join(tmpdir(), 'signal-adopt-'));
+    const home = join(dir, 'home');
+    mkdirSync(home);
+    writeFileSync(join(dir, 'signal.config.json'), '{ "hidden": ["x/y"] }');
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(home, name), text);
+    return { home, from: join(dir, 'signal.config.json'), to: join(home, 'signal.config.json') };
+  };
+
+  it('copies it once for an install that ran before, which then reads the same settings', () => {
+    const { home, from, to } = setup({ 'config.local.json': '{ "roots": ["~/dev"] }' });
+    expect(adoptSharedConfig(home, from)).toBe(to);
+    expect(loadRegistryConfig(home).config.hidden).toEqual(['x/y']);
+    writeFileSync(to, '{ "hidden": [] }');
+    expect(adoptSharedConfig(home, from)).toBeNull();
+    expect(loadRegistryConfig(home).config.hidden).toEqual([]);
+  });
+
+  it("never gives a fresh clone the settings that came with it, nor fails when they're gone", () => {
+    const fresh = setup({});
+    expect(adoptSharedConfig(fresh.home, fresh.from)).toBeNull();
+    // Nor on its second start, when it has run before.
+    loadRegistryConfig(fresh.home);
+    expect(adoptSharedConfig(fresh.home, fresh.from)).toBeNull();
+    expect(loadRegistryConfig(fresh.home).config.hidden).toEqual([]);
+    const later = setup({ 'config.local.json': '{}' });
+    expect(adoptSharedConfig(later.home, join(later.home, 'nope.json'))).toBeNull();
   });
 });
 

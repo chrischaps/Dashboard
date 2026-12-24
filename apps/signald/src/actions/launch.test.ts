@@ -42,7 +42,7 @@ import {
   CLOUD_TAB,
   bgArgs,
   checkBody,
-  cloudTerminalArgs,
+  cloudTerminal,
   findAgent,
   finishEndedRuns,
   findStarted,
@@ -253,6 +253,41 @@ describe('what Signal says to claude', () => {
     );
   });
 
+  it('asks for what this machine keeps, and for nothing where it keeps nothing', () => {
+    const say = (vault: string | null, presentations: string | null, present = true) =>
+      launchPrompt({ brief: '', present }, { id: CAP }, [557], titles, SKILL, null, {
+        vault,
+        presentations,
+      });
+    expect(say(null, null)).toBe('/next-issue 557');
+    expect(say(null, null, false)).toBe('/next-issue 557');
+    expect(say('~/Notes', null)).toBe(
+      "/next-issue 557 When you're done, write a Vault note about it in ~/Notes, the way CLAUDE.md asks if it says how.",
+    );
+    expect(say('~/Notes', null, false)).toBe('/next-issue 557 Skip the Vault note this time.');
+    expect(say(null, '~/Presentations')).toContain('saved in a folder for the project under');
+    expect(say(null, '~/Presentations')).not.toContain('Vault');
+    // Both kept: the words there were before either could be off.
+    expect(say('~/Notes', '~/Presentations')).toBe(
+      "/next-issue 557 When you're done, write a Vault note and make a presentation of the change, as CLAUDE.md asks.",
+    );
+  });
+
+  it("tells a cloud session only about what's kept here", () => {
+    const say = (vault: string | null, presentations: string | null) =>
+      launchPrompt({ brief: '', present: true }, { id: CAP }, [557], titles, null, new Map(), {
+        vault,
+        presentations,
+      });
+    expect(say('~/Notes', null)).toContain('"## Vault note"');
+    expect(say('~/Notes', null)).not.toContain('presentation');
+    expect(say(null, '~/Presentations')).not.toContain('Vault');
+    expect(say(null, null)).not.toMatch(/Vault|presentation/);
+    expect(say('~/Notes', '~/Presentations')).toContain(
+      "When you're done, two things my own CLAUDE.md would ask for, which this cloud machine doesn't have. A Vault note: my Obsidian Vault",
+    );
+  });
+
   it("puts an epic sub-issue's base after the brief, with a skill or without (#200)", () => {
     const base = epicBaseBrief(600, 'master');
     expect(
@@ -313,7 +348,15 @@ describe('what Signal says to claude', () => {
   });
 
   it('passes only plain paths through Windows Terminal; the prompt goes by file', () => {
-    const args = cloudTerminalArgs('#1 "a";b\nc', 'C:/r', 'C:/t/p.prompt', 'C:/t/log', 'node');
+    const { file, args } = cloudTerminal(
+      '#1 "a";b\nc',
+      'C:/r',
+      'C:/t/p.prompt',
+      'C:/t/log',
+      'node',
+      'win32',
+    );
+    expect(file).toBe('wt.exe');
     expect(args).toEqual([
       '-w',
       'new',
@@ -563,7 +606,7 @@ describe('launcher', () => {
       url: 'https://claude.ai/code/session_01abc',
       target: 'cloud',
     });
-    expect(spawned.map((s) => s.file)).toEqual(['git', 'git', 'wt.exe']);
+    expect(spawned.map((s) => s.file)).toEqual(['git', 'git', cloudTerminal('', '', '', '').file]);
     expect(spawned.some((s) => s.args.includes('push'))).toBe(false);
     // The prompt went to a file, and only its path to the terminal.
     expect(written[0]![1]).toContain('Issue #557');

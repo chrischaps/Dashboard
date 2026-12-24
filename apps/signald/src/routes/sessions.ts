@@ -1,12 +1,13 @@
 import type { Context } from 'hono';
 import type { Run, Session, SessionActionResult, SessionVerb } from '@signal/shared';
 import { run, type RunResult } from '../run.js';
+import { openCommand, terminalCommand, type Spawnable } from '../terminal.js';
 import type { RouteDeps, RouteModule } from './index.js';
 
 /**
  * Session control (#23, DESIGN.md §8), built on #21's findings (`docs/spikes/claude-bg.md` §4–5):
  *
- *   POST /api/sessions/:sessionId/attach    a Windows Terminal tab running `claude attach <id>`
+ *   POST /api/sessions/:sessionId/attach    a terminal running `claude attach <id>`
  *   POST /api/sessions/:sessionId/desktop   `claude stop <id>`, then `claude://resume?session=…`
  *   POST /api/sessions/:sessionId/stop      `claude stop <id>`
  *   POST /api/sessions/:sessionId/remove    `claude rm <id>`; body `{ discard }` passes back the
@@ -15,7 +16,7 @@ import type { RouteDeps, RouteModule } from './index.js';
  * Every one needs the token, acts only on a `background` session the store holds (an
  * interactive one belongs to the Claude app or its terminal: 409), and is recorded as a run of
  * kind `action`, so it shows in the Stream. Nothing goes through a shell: claude through
- * `deps.actions.claude`, Windows Terminal and the deep link through `run()`, all argument arrays.
+ * `deps.actions.claude`, the terminal and the deep link through `run()`, all argument arrays.
  */
 export const sessionRoutes: RouteModule = (api, deps) => {
   for (const verb of SESSION_VERBS)
@@ -31,13 +32,15 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
  * (`vi.spyOn(openers, 'terminal')`) without a Windows Terminal or a Claude app.
  */
 export const openers = {
-  /** `wt.exe -w new new-tab --title <t> claude attach <id>`: never attach without a terminal. */
+  /** A terminal running `claude attach <id>`: never attach without one. */
   terminal: (title: string, bgId: string): Promise<RunResult> =>
-    run('wt.exe', ['-w', 'new', 'new-tab', '--title', title, 'claude', 'attach', bgId]),
+    spawn(terminalCommand({ title, argv: ['claude', 'attach', bgId] })),
   /** Opens the conversation in the desktop app. The uuid is checked before it gets here. */
   desktop: (uuid: string): Promise<RunResult> =>
-    run('cmd.exe', ['/d', '/c', 'start', '', `claude://resume?session=${uuid}`]),
+    spawn(openCommand(`claude://resume?session=${uuid}`)),
 };
+
+const spawn = ({ file, args }: Spawnable) => run(file, args);
 
 /** The `--discard-unpushed` value each kept rm printed, by session: only these are passed back. */
 const discards = new Map<string, string>();

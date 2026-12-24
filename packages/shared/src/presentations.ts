@@ -2,28 +2,29 @@
 // comments, the PR that closed it, or the Vault note written about it. Signal finds those links
 // and lists them in Issue focus. A page is one of two kinds:
 //
-//   - a file in OneDrive, `~/OneDrive/Documents/Presentations/<project>/<date> - <title>.html`
-//     (#318). New pages go here. OneDrive keeps every one and syncs it to each machine, and
-//     signald serves it at `/api/presentations/<project>/<file>`.
+//   - a file in a folder called `Presentations` somewhere under home, as
+//     `…/Presentations/<project>/<date> - <title>.html` (#318). Put it in a synced folder and every
+//     machine has it. signald serves it at `/api/presentations/<project>/<file>`.
 //   - a claude.ai Artifact. Pages went here until the account hit its 1,000-artifact limit
 //     on 2026-11-20. claude.ai won't be framed by another site, so it opens in its own tab.
 
 /** A claude.ai Artifact link: `claude.ai/artifact/<id>` or `claude.ai/code/artifact/<uuid>`. */
 const ARTIFACT_URL = /https:\/\/claude\.ai\/(?:code\/)?artifact\/[A-Za-z0-9-]+/g;
 
-/** Where signald serves the presentations saved to OneDrive (#318). */
+/** Where signald serves the presentations saved to disk (#318). */
 export const PRESENTATIONS_PATH = '/api/presentations';
 
 /**
- * A presentation saved to OneDrive, however its path was written: `~/OneDrive/…`,
- * `C:\Users\<u>\OneDrive\…` with either slash, Git Bash's `/c/Users/<u>/…`, or a `file:///` URL.
+ * A presentation saved to disk, however its path was written: `~/…`, `C:\Users\<u>\…` with either
+ * slash, Git Bash's `/c/Users/<u>/…`, macOS's `/Users/<u>/…`, Linux's `/home/<u>/…`, or a
+ * `file:///` URL, and whatever folders lie between home and `Presentations`.
  * Group 1 is the project's folder and group 2 the file. A name may hold spaces, so a backtick, a
  * quote, an angle bracket or the end of the line ends one, and the file ends at its first `.html`.
  */
 const LOCAL_PATH =
-  /(?:file:\/\/\/)?(?:~|\$HOME|%USERPROFILE%|[A-Za-z]:[\\/]Users[\\/][^\\/\s`"'<>|]+|\/[A-Za-z]\/Users\/[^\\/\s`"'<>|]+)[\\/]OneDrive[\\/]Documents[\\/]Presentations[\\/]([^\\/\r\n`"<>|*?]+)[\\/]([^\\/\r\n`"<>|*?]+?\.html?)(?!\w)/gi;
+  /(?:file:\/\/\/)?(?:~|\$HOME|%USERPROFILE%|[A-Za-z]:[\\/]Users[\\/][^\\/\s`"'<>|]+|(?:\/[A-Za-z])?\/Users\/[^\\/\s`"'<>|]+|\/?home\/[^\\/\s`"'<>|]+)(?:[\\/][^\\/\r\n`"<>|*?]+){0,8}?[\\/]Presentations[\\/]([^\\/\r\n`"<>|*?]+)[\\/]([^\\/\r\n`"<>|*?]+?\.html?)(?!\w)/gi;
 
-/** A OneDrive presentation's project folder and file, from its served URL; null for any other. */
+/** A saved presentation's project folder and file, from its served URL; null for any other. */
 export function localPresentation(url: string): { project: string; file: string } | null {
   if (!url.startsWith(`${PRESENTATIONS_PATH}/`)) return null;
   const [project, file, ...rest] = url.slice(PRESENTATIONS_PATH.length + 1).split('/');
@@ -41,12 +42,12 @@ export function presentationUrl(project: string, file: string): string {
 }
 
 /**
- * Where a presentation lives, said briefly so two can be told apart: `OneDrive · Dashboard` for
+ * Where a presentation lives, said briefly so two can be told apart: `saved · Dashboard` for
  * a saved file, `artifact WNQLSxp3` for a claude.ai Artifact.
  */
 export function presentationPlace(url: string): string {
   const local = localPresentation(url);
-  if (local) return `OneDrive · ${local.project}`;
+  if (local) return `saved · ${local.project}`;
   return `artifact ${(url.split('/').pop() ?? '').slice(0, 8)}`;
 }
 
@@ -157,7 +158,12 @@ function aboutIssue(line: string, issue: number | readonly number[]): boolean {
 /** The text of the `[text](url)` or `[text](<path>)` a link sits in, when it says more than "page". */
 function linkText(line: string, at: number): string | null {
   const text = line.slice(0, at).match(/\[([^\]]+)\]\(<?$/)?.[1];
-  if (!text || GENERIC.test(plain(text)) || text.includes('claude.ai') || /OneDrive/i.test(text))
+  if (
+    !text ||
+    GENERIC.test(plain(text)) ||
+    text.includes('claude.ai') ||
+    /[\\/]Presentations[\\/]/i.test(text)
+  )
     return null;
   return plain(text);
 }

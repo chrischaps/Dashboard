@@ -22,7 +22,9 @@ const flag = (name: string) => {
 const json = process.argv.includes('--json');
 const hydrate = process.argv.includes('--hydrate');
 const home = process.env.SIGNAL_HOME ?? join(homedir(), '.signal');
-const dir = expandRoot(flag('--dir') ?? loadRegistryConfig(home).config.vault);
+const folder = flag('--dir') ?? loadRegistryConfig(home).config.vault;
+if (!folder) throw new Error('no Vault is set: pass --dir <path>');
+const dir = expandRoot(folder);
 
 const attributeMs: number[] = [];
 const timedAttributes = async (d: string) => {

@@ -100,8 +100,8 @@ export function NotePreview({ projectId, path }: { projectId: string; path: stri
             ░░░░░░░░░░░░░░░░░░░░░░░░
           </span>
           <p>
-            <strong>In the cloud, not downloaded.</strong> OneDrive keeps this note online only, so
-            Signal lists it by its title and never opens it: reading it would download it.
+            <strong>In the cloud, not downloaded.</strong> Your sync app keeps this note online
+            only, so Signal lists it by its title and never opens it: reading it would download it.
           </p>
           <p className="vault-quiet">Open it in Obsidian to bring it down and read it there.</p>
         </div>

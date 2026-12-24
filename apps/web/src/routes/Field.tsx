@@ -15,6 +15,9 @@ import { FIELD_SIDE } from './field/seams';
 import { HiddenList, HideTab } from './field/Hidden';
 import { UsageMeter } from './field/UsageMeter';
 import { GithubMeter } from './field/GithubMeter';
+import { FirstRun } from '../actions/setup/SetupPanel';
+import { waitingWords } from '../ui/waiting';
+import { onLoopback } from '../actions/devices/devices';
 import { isTyping } from '../keys/typing';
 import './Field.css';
 
@@ -79,6 +82,8 @@ export function Field() {
   const counts = useMemo(() => fieldCounts(state), [state]);
 
   const list = narrow || view === 'list';
+  // Nothing found yet, on the machine itself: the form that says where to look, and no alarms.
+  const firstRun = link === 'live' && Object.keys(state.projects).length === 0 && onLoopback();
 
   return (
     <div className="field-view" ref={root}>
@@ -90,8 +95,8 @@ export function Field() {
         <BuildNotice where="field" />
         <DiskNotice now={now} />
         <span className="field-bar-gap" />
-        <UsageMeter now={now} />
-        <GithubMeter now={now} />
+        {!firstRun && <UsageMeter now={now} />}
+        {!firstRun && <GithubMeter now={now} />}
         <span className="field-stat" data-tone="live">
           ● {counts.working} working
         </span>
@@ -107,7 +112,7 @@ export function Field() {
         </span>
         {/* #154: the projects hidden here, and the way back. */}
         <HiddenList />
-        {!narrow && (
+        {!narrow && !firstRun && (
           <>
             {!list && Object.keys(pins).length > 0 && (
               <Chip onClick={() => setPins(() => (savePins({}), {}))}>reset layout</Chip>
@@ -120,13 +125,15 @@ export function Field() {
       </div>
 
       {/* #31: a source that's failing or behind, and its fix; nothing while all is current. */}
-      <SourceBar />
+      {!firstRun && <SourceBar />}
 
       <div className="field-layout">
-        {projects.length === 0 ? (
+        {firstRun ? (
+          <FirstRun />
+        ) : projects.length === 0 ? (
           <p className="field-empty label">
             {link !== 'live'
-              ? 'waiting for signald…'
+              ? waitingWords(link)
               : Object.keys(state.projects).length > 0
                 ? 'every project is hidden · bring one back from ◌ hidden'
                 : 'no projects found yet'}
@@ -136,7 +143,7 @@ export function Field() {
         ) : (
           <Stage projects={projects} pins={pins} onPin={pin} />
         )}
-        {FIELD_SIDE.length > 0 && (
+        {FIELD_SIDE.length > 0 && !firstRun && (
           <aside className="field-side">
             {FIELD_SIDE.map(({ key, Pane }) => (
               // No box of its own at desktop widths. On a phone it's what orders the page (#249).

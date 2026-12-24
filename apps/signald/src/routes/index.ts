@@ -37,6 +37,7 @@ import { sweepRoutes, type SweepDeps } from './sweep.js';
 import { threadRoutes } from './threads.js';
 import { uploadRoutes } from './uploads.js';
 import type { Uploads } from '../uploads/uploads.js';
+import { setupRoutes, type SetupDeps } from './setup.js';
 import { vaultRoutes } from './vault.js';
 import { worktreeRoutes } from './worktrees.js';
 
@@ -70,8 +71,8 @@ export interface RouteDeps {
   sizes?: { requestSizes(projectId: string): number };
   /** The Vault index (#18), read-only. Always present; empty until the collector fills it. */
   vault: VaultQuery;
-  /** #318: the folder presentations are saved in, read per request so a config edit takes. */
-  presentationsDir: () => string;
+  /** #318: the folder presentations are saved in, or null; read per request, so an edit takes. */
+  presentationsDir: () => string | null;
   /**
    * M4's actions (#24's seam): `claude` without a shell (`actions/claude.ts`) and the `run`
    * rows (`actions/runs.ts`). Launch (#22), session control (#23) and skill runs (#26) use
@@ -128,6 +129,8 @@ export interface RouteDeps {
    * Unset: the real ones (`bash` is Git Bash's `bash.exe` on Windows). Tests stub the push or PR.
    */
   claimsKit?: Partial<KitIO>;
+  /** Setup's programs and home folder, when a test wants its own. */
+  setup?: SetupDeps;
 }
 
 export type RouteModule = (api: Hono, deps: RouteDeps) => void;
@@ -141,7 +144,7 @@ export const ROUTES: RouteModule[] = [
   machineRoutes,
   /** #275: GET /api/github/lag, how far Signal trails GitHub, per source. */
   githubLagRoutes,
-  /** #318: GET /api/presentations/:project/:file, a presentation saved to OneDrive. */
+  /** #318: GET /api/presentations/:project/:file, a presentation saved to disk. */
   presentationRoutes,
   /** #17: GET /api/issue/:owner/:repo/:n, one issue's body and comment count. */
   issueRoutes,
@@ -182,6 +185,8 @@ export const ROUTES: RouteModule[] = [
   requestRoutes,
   /** #154: POST /api/projects/hidden, hide a project from the UI or bring it back. */
   hiddenRoutes,
+  /** GET and POST /api/setup, GET /api/setup/tools: this machine's folders and programs. */
+  setupRoutes,
   /** #158: GET /api/statusline, POST /api/statusline/{wire,unwire}, from the empty usage meter. */
   statusLineRoutes,
   /**

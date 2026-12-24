@@ -76,6 +76,8 @@ export * from './cleanup.ts';
 export * from './request-work.ts';
 // Request Work (#107): the pane's status and install routes.
 export * from './request-pane.ts';
+// Setting Signal up: the folders it reads and the programs it runs.
+export * from './setup.ts';
 // #156: the skills Signal carries in skills/, installed from where a feature needs one.
 export * from './carried-skills.ts';
 // #216: a repo's vendored claims kit against Signal's, said on its Board.

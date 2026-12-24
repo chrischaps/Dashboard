@@ -18,6 +18,8 @@ export interface CarriedSkillDeps {
   source: string;
   /** `~/.claude/skills`, where Claude Code (and the skills collector) finds global skills. */
   skillsDir: string;
+  /** The system, for tests: Sweep is offered only on Windows. */
+  platform?: NodeJS.Platform;
 }
 
 /** How long one `gh auth status` answer stands: the pane asks each time it opens. */
@@ -47,6 +49,7 @@ const isEval = (rel: string) => /^eval([\\/]|$)/.test(rel);
  * and the feature that needed it finds the skill there.
  */
 export const requestWorkRoutes: RouteModule = (api, { gh, requireToken, carried }) => {
+  const platform = carried.platform ?? process.platform;
   let ghCache: { at: number; status: Pick<RequestWorkStatus, 'gh' | 'ghSaid'> } | null = null;
 
   const ghStatus = async () => {
@@ -90,7 +93,12 @@ export const requestWorkRoutes: RouteModule = (api, { gh, requireToken, carried 
   });
 
   api.get('/skills/carried', requireToken, async (c) =>
-    c.json<CarriedSkillStatus[]>(await Promise.all(CARRIED_SKILLS.map(statusOf))),
+    c.json<CarriedSkillStatus[]>(
+      // Sweep is written in PowerShell for Windows; elsewhere it isn't offered.
+      await Promise.all(
+        CARRIED_SKILLS.filter((n) => n !== 'sweep' || platform === 'win32').map(statusOf),
+      ),
+    ),
   );
 
   api.get('/request-work/status', requireToken, async (c) => {
