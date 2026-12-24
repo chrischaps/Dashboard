@@ -75,7 +75,7 @@ function Add-Read([string]$What) {
 }
 # The reads that cost time, each counted where it's made.
 function Read-ProcessTable { Add-Read 'processTables'; return Get-ProcessTable }
-function Read-Sessions($Table) { Add-Read 'sessionLists'; return @(Get-ClaudeSessions $Table) }
+function Read-Sessions($Table) { Add-Read 'sessionLists'; return Get-ClaudeSessions $Table }
 function Read-Claims([string]$RepoPath) { Add-Read 'claims'; return Get-Claims $RepoPath }
 function Read-WorktreeList([string]$RepoPath) { Add-Read 'worktreeLists'; return @(Get-Worktrees $RepoPath) }
 function Read-WorktreeGit($Wt, $Info) { Add-Read 'worktreeGit'; return Get-WorktreeGit $Wt $Info.defaultRef $Info.path -ForVerdict }
@@ -160,7 +160,7 @@ Phase 're-check'
 $diskBefore = Get-DiskInfo $planObj.root
 Start-SweepPhase 'checking' $wanted.Count
 $table = Read-ProcessTable
-$sessions = @(Read-Sessions $table)
+$sessionRead = Read-Sessions $table
 $repoCache = @{}; $claimCache = @{}; $issueCache = @{}; $wtCache = @{}
 
 function Get-Fresh([string]$RepoPath) {
@@ -241,11 +241,12 @@ function Get-LiveWorktreeFacts([string]$K, $Wt, [switch]$Fresh) {
     $issue = Get-LiveIssue $K $info $n
     $merged = Get-LiveMergedPr $K $info $git $issue
     $liveTable = Read-ProcessTable
-    if ($Fresh) { $script:sessions = @(Read-Sessions $liveTable) }
+    if ($Fresh) { $script:sessionRead = Read-Sessions $liveTable }
     return [pscustomobject]@{
         locked = $Wt.locked; lock = (Get-WorktreeLock $Wt $liveTable); prunable = $Wt.prunable; git = $git; issueNumber = $n; issue = $issue
         claimsKnown = ($null -ne $claims); claim = $(if ($claims -and $n -and $claims.ContainsKey($n)) { $claims[$n] } else { $null })
-        liveSessions = @(Get-SessionsIn $Wt.path $script:sessions); defaultRef = $info.defaultRef
+        sessionsKnown = (-not $script:sessionRead.Failure)
+        liveSessions = @(Get-SessionsIn $Wt.path $script:sessionRead.Sessions); defaultRef = $info.defaultRef
         usedBy = @(Get-ProcessesUsing $liveTable $Wt.path)
         mergedPr = $merged.pr; mergedPrKnown = $merged.known
     }
@@ -335,6 +336,8 @@ function Test-WorktreeTargetStillSafe($Item, [switch]$Quick, [switch]$ByYes) {
     $e = Get-LiveWorktreeFacts $k $wt -Fresh:$Quick
     $e | Add-Member -NotePropertyName worktreeSafe -NotePropertyValue ((Get-WorktreeVerdict $e)[0] -eq 'safe')
     $vr = Get-WorktreeTargetVerdict $e $t
+    # A yes accepts a rebuild's cost (#321), not a delete under a build nobody could look for (#325).
+    if ($vr[0] -ne 'keep' -and -not $e.sessionsKnown) { return "Now review: $SessionsUnread" }
     if (-not (Test-LiveVerdictRuns $vr[0] -ByYes:$ByYes)) { return "Now $($vr[0]): $($vr[1])" }
     # Only the lock the plan showed, and called dead, is passed over (#256).
     if ($wt.locked -and $wt.lockReason -cne $ev.lockReason) { return "It was locked since the plan: $($wt.lockReason)" }
@@ -390,9 +393,11 @@ function Get-Leftovers([string]$Dir) {
     return " Still in it: $(($names | Select-Object -First 5) -join ', ')$more.$orphan"
 }
 
-function Test-SessionStillSafe($Item) {
+# $Read is what Read-Sessions gave: phase 1's, and one read right before the stop (#325).
+function Test-SessionStillSafe($Item, $Read) {
     if (-not $Item.evidence.sessionId) { return 'The plan holds no id for this session.' }
-    $s = $sessions | Where-Object { $_.sessionId -eq $Item.evidence.sessionId } | Select-Object -First 1
+    if ($Read.Failure) { return "Couldn't read Claude sessions, so it is left running: $($Read.Failure)" }
+    $s = $Read.Sessions | Where-Object { $_.sessionId -eq $Item.evidence.sessionId } | Select-Object -First 1
     if (-not $s) { return 'The session has already ended.' }
     # Only a session known to be idle and known to be a background one is ever stopped (#241).
     if ($s.status -eq 'unknown') { return 'Its status is unknown, so it is left running.' }
@@ -415,16 +420,18 @@ foreach ($i in $wanted) {
         'worktree'    { Test-WorktreeStillSafe $i }
         'worktree-target' { Test-WorktreeTargetStillSafe $i -ByYes:$byYes }
         'cargo-cache' { Test-CacheStillSafe $i -ByYes:$byYes }
-        'session'     { Test-SessionStillSafe $i }
+        'session'     { Test-SessionStillSafe $i $sessionRead }
         default       { "Sweep doesn't execute $($i.kind) items." }
     })
     if ($why) { Add-Result $i 'skipped' $why; Say "  skip  $($i.label): $why" 'Yellow' }
     else { [void]$approved.Add($i) }
 }
+if ($sessionRead.Failure) { Say "  ! couldn't read Claude sessions, so nothing one may be using is touched: $($sessionRead.Failure)" 'Red' }
 Say ("  {0} still safe, {1} manual, {2} dropped" -f $approved.Count, @($results | Where-Object { $_.outcome -eq 'manual' }).Count, @($results | Where-Object { $_.outcome -ne 'manual' }).Count)
 
-# Only ids and status are wanted here, so no process table (and no RAM figures).
-function Find-Live([string]$SessionId) { @(Read-Sessions @{ ById = @{} }) | Where-Object { $_.sessionId -eq $SessionId } | Select-Object -First 1 }
+# Only ids, kind and status are wanted here, so no process table (and no RAM figures).
+function Read-SessionsNow { return Read-Sessions @{ ById = @{} } }
+function Find-Session($Read, [string]$SessionId) { $Read.Sessions | Where-Object { $_.sessionId -eq $SessionId } | Select-Object -First 1 }
 
 if ($DryRun) {
     Phase 'dry run'
@@ -432,7 +439,7 @@ if ($DryRun) {
         $cmd = @($i.action.command)
         # A session stops by the live short id (phase 4), whatever a plan from before #170 holds:
         # the dry run names what would run, not the full uuid that failed (#205).
-        if ($i.kind -eq 'session') { $live = Find-Live $i.evidence.sessionId; if ($live -and $live.stopId) { $cmd = @('claude', 'stop', $live.stopId) } }
+        if ($i.kind -eq 'session') { $live = Find-Session $sessionRead $i.evidence.sessionId; if ($live -and $live.stopId) { $cmd = @('claude', 'stop', $live.stopId) } }
         # A folder is deleted without a command (#326), whatever a plan from before that holds.
         if ($i.action.type -eq 'delete-dir') { Add-Result $i 'would-run' "delete $($i.path)"; continue }
         $unlock = $(if ($i.kind -eq 'worktree' -and $i.evidence.locked) { "git -C '$($i.evidence.repoPath)' worktree unlock '$($i.path)', then " } else { '' })
@@ -589,7 +596,9 @@ else {
     Phase 'sessions'
     # `claude stop` takes the short id, never the full uuid (#170). It comes from the live
     # list, so a plan made before the fix, whose command still holds the uuid, stops too.
-    # A session can end on its own between the re-check and here: that's skipped, not failed.
+    # The deletions above can take minutes, so each session goes through the whole check again on
+    # a row read right before its stop (#325): one that went back to work, or that can't be read,
+    # is left running. One can also end on its own by then: that's skipped, not failed.
     $claude = $(if ($env:SWEEP_TEST_CLAUDE) { $env:SWEEP_TEST_CLAUDE } else { 'claude' })
     $stops = @($approved | Where-Object { $_.kind -eq 'session' })
     Start-SweepPhase 'sessions' $stops.Count
@@ -597,15 +606,20 @@ else {
     foreach ($i in $stops) {
         Step-SweepProgress ($stepN++) $i.label
         $sw = [Diagnostics.Stopwatch]::StartNew()
-        $live = Find-Live $i.evidence.sessionId
-        if (-not $live) { Add-Result $i 'skipped' 'The session had already ended.' $sw.ElapsedMilliseconds; Say "  skip  $($i.label): already ended" 'Yellow'; continue }
+        $now = Read-SessionsNow
+        $why = Test-SessionStillSafe $i $now
+        $checkMs = $sw.ElapsedMilliseconds
+        if ($why) { Add-Result $i 'skipped' $why $sw.ElapsedMilliseconds $checkMs; Say "  skip  $($i.label): $why" 'Yellow'; continue }
+        $live = Find-Session $now $i.evidence.sessionId
         $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
         $msg = (& $claude stop $live.stopId 2>&1 | ForEach-Object { "$_" }) -join ' '
         $code = $LASTEXITCODE
         $ErrorActionPreference = $prev
-        if ($code -eq 0) { Add-Result $i 'done' "claude stop $($live.stopId)" $sw.ElapsedMilliseconds; Say "  stopped $($i.label)" 'Green' }
-        elseif (-not (Find-Live $i.evidence.sessionId)) { Add-Result $i 'skipped' 'The session had already ended.' $sw.ElapsedMilliseconds; Say "  skip  $($i.label): already ended" 'Yellow' }
-        else { Add-Result $i 'failed' "claude stop $($live.stopId): $msg" $sw.ElapsedMilliseconds; Say "  FAILED  $($i.label): $msg" 'Red' }
+        if ($code -eq 0) { Add-Result $i 'done' "claude stop $($live.stopId)" $sw.ElapsedMilliseconds $checkMs; Say "  stopped $($i.label)" 'Green'; continue }
+        # Only a list that was read, and doesn't have it, says it ended.
+        $after = Read-SessionsNow
+        if (-not $after.Failure -and -not (Find-Session $after $i.evidence.sessionId)) { Add-Result $i 'skipped' 'The session has already ended.' $sw.ElapsedMilliseconds $checkMs; Say "  skip  $($i.label): already ended" 'Yellow' }
+        else { Add-Result $i 'failed' "claude stop $($live.stopId): $msg" $sw.ElapsedMilliseconds $checkMs; Say "  FAILED  $($i.label): $msg" 'Red' }
     }
 }
 

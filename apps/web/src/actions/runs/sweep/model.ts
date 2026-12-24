@@ -217,6 +217,7 @@ export function chipsFor(item: SweepItem): EvidenceChip[] {
     else if (e.claimsKnown === false) out.push({ text: 'claims unread', tone: 'warn' });
     const live = Array.isArray(e.liveSessions) ? e.liveSessions.length : 0;
     if (live) out.push({ text: many(live, 'session') + ' in it', tone: 'plain' });
+    else if (e.sessionsKnown === false) out.push({ text: 'sessions unread', tone: 'warn' });
     const used = Array.isArray(e.usedBy) ? e.usedBy.length : 0;
     if (used) out.push({ text: many(used, 'process', 'processes') + ' in it', tone: 'plain' });
     if (!issue && e.issueNumber == null) out.push({ text: 'no issue', tone: 'plain' });
@@ -235,6 +236,7 @@ export function chipsFor(item: SweepItem): EvidenceChip[] {
     else if (e.claimsKnown === false) out.push({ text: 'claims unread', tone: 'warn' });
     const live = Array.isArray(e.liveSessions) ? e.liveSessions.length : 0;
     if (live) out.push({ text: many(live, 'session') + ' in it', tone: 'plain' });
+    else if (e.sessionsKnown === false) out.push({ text: 'sessions unread', tone: 'warn' });
     const used = Array.isArray(e.usedBy) ? e.usedBy.length : 0;
     if (used) out.push({ text: many(used, 'process', 'processes') + ' in it', tone: 'plain' });
     out.push({ text: 'worktree stays', tone: 'plain' });

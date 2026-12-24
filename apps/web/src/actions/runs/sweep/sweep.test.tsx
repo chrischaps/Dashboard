@@ -259,6 +259,20 @@ describe('the Sweep panel (#28)', () => {
     expect(locked({ lockPid: null, lockPidAlive: null })).toContain('plain:locked');
   });
 
+  // #325: no sessions listed because nobody could look is not the same as none there.
+  it('says when the sessions could not be read', () => {
+    const text = (i: SweepItem) => chipsFor(i).map((c) => `${c.tone}:${c.text}`);
+    expect(text(wt('app-1', 'review', GB, { sessionsKnown: false }))).toContain(
+      'warn:sessions unread',
+    );
+    expect(text(tg('app-1', 'review', GB, { sessionsKnown: false }))).toContain(
+      'warn:sessions unread',
+    );
+    expect(text(wt('app-1', 'safe', GB, { sessionsKnown: true }))).not.toContain(
+      'warn:sessions unread',
+    );
+  });
+
   it('orders rows safe, review, keep, the biggest first in each', () => {
     expect(rowsOf(plan).map((r) => r.verdict + ':' + r.label)).toEqual([
       'safe:TheCapitol-469',

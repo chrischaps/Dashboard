@@ -130,6 +130,7 @@ describe('checkSchema', () => {
       claimsKnown: true,
       claim: null,
       usedBy: [],
+      sessionsKnown: true,
       liveSessions: [],
     };
     const worktree = (e: Record<string, unknown>, verdict = 'safe') => ({
@@ -191,6 +192,7 @@ describe('checkSchema', () => {
       ['a lock naming a live pid', { locked: true, lockPid: 57312, lockPidAlive: true }],
       ['a lock it could not check', { locked: true, lockPid: 57312, lockPidAlive: null }],
       ['a process in it', { usedBy: ['rustc (4242)'] }],
+      ['sessions it could not read', { sessionsKnown: false }],
       ['a session in it', { liveSessions: [{ name: '#469' }] }],
       ['a claim, though its folder is gone', { exists: false, claim: 'c0ffee' }],
     ])('refuses safe with %s', (_, e) => {

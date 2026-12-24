@@ -1031,7 +1031,7 @@ if ($env:SWEEP_TEST_HOOK_REOPEN) {
     $i67 = Item (WtId 67)
     Check ($i67.verdict -eq 'review' -and $null -eq $i67.evidence.ignoredCount) "a worktree git can't read is held: $($i67.verdict), $($i67.reason)"
     $facts = [pscustomobject]@{
-        locked = $false; lock = $null; usedBy = @(); liveSessions = @(); claimsKnown = $true; claim = $null; prunable = $false
+        locked = $false; lock = $null; usedBy = @(); liveSessions = @(); sessionsKnown = $true; claimsKnown = $true; claim = $null; prunable = $false
         issueNumber = 1; issue = [pscustomobject]@{ closed = $true; state = 'CLOSED' }; mergedPr = $null; mergedPrKnown = $null; defaultRef = 'origin/main'
         git = [pscustomobject]@{ exists = $true; head = 'a'; dirtyCount = 0; ignoredCount = $null; ignoredSample = @(); unmergedCount = 0 }
     }

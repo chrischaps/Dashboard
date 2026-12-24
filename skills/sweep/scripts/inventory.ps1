@@ -47,7 +47,11 @@ function Phase([string]$Name, [string]$Detail) {
 Phase 'disk, processes and sessions'
 $disk = Get-DiskInfo $Root
 $table = Get-ProcessTable
-$sessions = @(Get-ClaudeSessions $table)
+$sessionRead = Get-ClaudeSessions $table
+$sessions = @($sessionRead.Sessions)
+if ($sessionRead.Failure) {
+    [void]$warnings.Add("Couldn't read Claude sessions, so none are listed, and nothing one may be using can be called safe: $($sessionRead.Failure)")
+}
 
 Phase 'repos and worktrees'
 $repos = @{}
@@ -242,7 +246,7 @@ foreach ($w in $worktrees) {
     $e = [pscustomobject]@{
         locked = $w.wt.locked; lock = $lock; prunable = $w.wt.prunable; git = $w.git; issueNumber = $w.issueNumber; issue = $issue
         claimsKnown = ($null -ne $claims); claim = $(if ($claims -and $w.issueNumber -and $claims.ContainsKey($w.issueNumber)) { $claims[$w.issueNumber] } else { $null })
-        liveSessions = $live; defaultRef = $w.repo.defaultRef; usedBy = @(Get-ProcessesUsing $table $w.wt.path)
+        sessionsKnown = (-not $sessionRead.Failure); liveSessions = $live; defaultRef = $w.repo.defaultRef; usedBy = @(Get-ProcessesUsing $table $w.wt.path)
         mergedPr = $mergedPr; mergedPrKnown = $(if ($merged) { -not $merged.Failure } else { $null })
     }
     $factsByPath[(ConvertTo-NormPath $w.wt.path)] = $e
@@ -274,6 +278,7 @@ foreach ($w in $worktrees) {
             aheadCount = $w.git.aheadCount; unmergedCount = $w.git.unmergedCount; onDefault = $w.git.onDefault
             claimsKnown = $e.claimsKnown; claim = $e.claim; claimLive = (Test-ClaimLive $e); usedBy = $e.usedBy
             mergedPr = $mergedPr
+            sessionsKnown = $e.sessionsKnown
             liveSessions = @($live | ForEach-Object { [ordered]@{ sessionId = $_.sessionId; name = $_.name; status = $_.status } })
             lastCommitAt = $w.git.lastCommitAt; lastIndexWriteAt = $w.git.lastIndexWriteAt; files = (FilesOf $w.wt.path); targetBytes = $targetBytes
         }
@@ -295,6 +300,7 @@ foreach ($w in $worktrees) {
                 locked = $w.wt.locked; lockReason = $lock.reason; lockPid = $lock.pid; lockPidAlive = $lock.pidAlive
                 issueClosed = [bool]($issue -and $issue.closed)
                 claimsKnown = $e.claimsKnown; claim = $e.claim; claimLive = (Test-ClaimLive $e); usedBy = $e.usedBy
+                sessionsKnown = $e.sessionsKnown
                 liveSessions = @($live | ForEach-Object { [ordered]@{ sessionId = $_.sessionId; name = $_.name; status = $_.status } })
                 files = $(if (-not $target.isLink) { FilesOf $target.path } else { $null })
             }
