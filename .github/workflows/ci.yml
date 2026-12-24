@@ -7,7 +7,12 @@ on:
 
 jobs:
   check:
-    runs-on: windows-latest
+    strategy:
+      # Signal is used on Windows every day; the others are kept working here.
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
