@@ -11,6 +11,10 @@ import { run } from '../run.js';
  * process table: from the root's pid and the time it started, each process whose parent is in
  * the tree and that started after that parent did. A pid that was reused is told by its start
  * time, so nobody else's process is touched.
+ *
+ * Unix is different in one way that matters: a process whose parent dies is handed to init, and
+ * nothing says whose it was. So there a tree is found whole only while its root still runs, and
+ * what claude left behind when it exited or was killed stays running.
  */
 
 /** One row of the process table. */

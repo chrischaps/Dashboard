@@ -610,7 +610,8 @@ describe('launcher', () => {
     expect(spawned.some((s) => s.args.includes('push'))).toBe(false);
     // The prompt went to a file, and only its path to the terminal.
     expect(written[0]![1]).toContain('Issue #557');
-    expect(spawned[2]!.args).toContain(written[0]![0]);
+    // On a Mac it's inside the one line Terminal is given.
+    expect(spawned[2]!.args.join(' ')).toContain(written[0]![0]);
     store.close();
   });
 

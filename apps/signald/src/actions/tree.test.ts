@@ -239,7 +239,8 @@ else {
     return { store, post };
   };
 
-  it(
+  // Windows only: elsewhere an orphan's parent becomes init, so it can't be found (tree.ts).
+  it.runIf(windows)(
     'after a restart mid-sweep, no inventory.ps1 is left, and the error still says why',
     { timeout: 90_000 },
     async () => {
@@ -299,7 +300,7 @@ else {
     store.close();
   });
 
-  it(
+  it.runIf(windows)(
     'when claude answers and exits, what it left running ends with the run',
     { timeout: 90_000 },
     async () => {
