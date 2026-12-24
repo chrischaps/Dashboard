@@ -258,6 +258,20 @@ function Get-StopId($Session) {
 
 # ---------------------------------------------------------------- repos and issues
 
+# ~/dev when it's there; else the first of the roots in Signal's config.local.json that is.
+function Get-DefaultRoot {
+    $dev = Join-Path $env:USERPROFILE 'dev'
+    if (Test-Path -LiteralPath $dev -PathType Container) { return $dev }
+    $signal = if ($env:SIGNAL_HOME) { $env:SIGNAL_HOME } else { Join-Path $env:USERPROFILE '.signal' }
+    try { $roots = @((Get-Content -LiteralPath (Join-Path $signal 'config.local.json') -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json).roots) }
+    catch { $roots = @() }
+    foreach ($r in $roots) {
+        $path = "$r" -replace '^~(?=$|[\\/])', $env:USERPROFILE.Replace('$', '$$') -replace '/', '\'
+        if ($path -and (Test-Path -LiteralPath $path -PathType Container)) { return $path }
+    }
+    $dev
+}
+
 # The main checkouts under the root, and the ones a folder deeper, as in closeout-1984/SkiMountain
 # (#349). Only a plain folder is looked into: what is inside a repo or a worktree (a `.git` folder
 # or file) belongs to it, and a link would list a repo from elsewhere a second time.

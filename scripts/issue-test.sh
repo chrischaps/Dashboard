@@ -85,11 +85,11 @@ expect 1 "--override without a reason is refused" bash "$SCRIPT" claim 11 --stea
 expect 1 "--override with a blank reason is refused" bash "$SCRIPT" claim 11 --steal --override "  " --no-worktree
 expect 1 "--override without --steal is refused" bash "$SCRIPT" claim 11 --override "gone" --no-worktree
 expect 0 "--steal --override takes a young claim" \
-  env CLAIM_AGENT_ID=taker bash "$SCRIPT" claim 11 --steal --override "Chris closed that session" --no-worktree
-grep -q "by override: Chris closed that session" "$TMP/out" && ok "the output gives the reason" || bad "the output gives the reason"
+  env CLAIM_AGENT_ID=taker bash "$SCRIPT" claim 11 --steal --override "I closed that session" --no-worktree
+grep -q "by override: I closed that session" "$TMP/out" && ok "the output gives the reason" || bad "the output gives the reason"
 body=$(git log -1 --format=%B "$(git ls-remote origin refs/heads/claim/issue-11 | cut -f1)")
 grep -q "^agent: taker$" <<<"$body" && grep -q "^stolen-from: holder$" <<<"$body" \
-  && grep -q "^override: Chris closed that session$" <<<"$body" \
+  && grep -q "^override: I closed that session$" <<<"$body" \
   && ok "the claim commit records holder and reason" || bad "the claim commit records holder and reason"
 expect 0 "the new holder can release it" env CLAIM_AGENT_ID=taker bash "$SCRIPT" release 11
 

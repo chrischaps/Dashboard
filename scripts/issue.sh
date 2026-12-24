@@ -427,7 +427,7 @@ cmd_claim() {
     case $1 in
       --steal) steal=--steal ;;
       --override)
-        [ $# -ge 2 ] && [ -n "${2// /}" ] && [ "${2#-}" = "$2" ] || die "--override needs a reason, e.g. --override \"Chris closed that session\""
+        [ $# -ge 2 ] && [ -n "${2// /}" ] && [ "${2#-}" = "$2" ] || die "--override needs a reason, e.g. --override \"I closed that session\""
         override=$2; shift ;;
       --no-worktree) make_wt="" ;;
       --here) make_wt="" here=1 ;;
