@@ -1219,7 +1219,10 @@ export function launcher(deps: LauncherDeps): Launcher {
         const place = queuedPlace(run)!;
         const project = run.projectId ? projects[run.projectId] : undefined;
         if (!project) {
-          runs.finish(run.id, 'failed', { error: `${run.projectId} is no longer a project here` });
+          runs.finish(run.id, 'failed', {
+            error: `${run.projectId} is no longer a project here`,
+            ...epicField(run),
+          });
           continue;
         }
         if (place.resume) {
@@ -1302,7 +1305,10 @@ export function launcher(deps: LauncherDeps): Launcher {
         const place = queuedPlace(r)!;
         if (place.at === keys[i]) return;
         const next = runs.update(r.id, {
-          result: { queued: { ...place, at: keys[i]!, joined: joinedAt(place) } },
+          result: {
+            queued: { ...place, at: keys[i]!, joined: joinedAt(place) },
+            ...epicField(r),
+          },
         });
         if (r.id === runId) moved = next;
       });
