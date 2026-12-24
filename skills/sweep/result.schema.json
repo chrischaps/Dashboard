@@ -209,6 +209,7 @@
                   "claimsKnown",
                   "claim",
                   "usedBy",
+                  "sessionsKnown",
                   "liveSessions"
                 ],
                 "properties": {
@@ -252,6 +253,10 @@
                       "mergedAt": { "type": ["string", "null"] }
                     }
                   },
+                  "sessionsKnown": {
+                    "type": "boolean",
+                    "description": "Whether `claude agents --json` could be read. False means liveSessions is empty because nobody could look, not because nothing is there (#325)."
+                  },
                   "liveSessions": { "type": "array", "items": { "type": "object" } }
                 }
               }
@@ -269,6 +274,7 @@
                 "properties": {
                   "claimsKnown": { "const": true },
                   "usedBy": { "maxItems": 0 },
+                  "sessionsKnown": { "const": true },
                   "liveSessions": { "maxItems": 0 }
                 },
                 "allOf": [
@@ -337,12 +343,17 @@
                   "claimsKnown",
                   "claim",
                   "usedBy",
+                  "sessionsKnown",
                   "liveSessions"
                 ],
                 "properties": {
                   "worktreeVerdict": { "enum": ["safe", "review", "keep"] },
                   "trackedCount": { "type": ["integer", "null"] },
                   "hoursSinceWrite": { "type": ["number", "null"] },
+                  "sessionsKnown": {
+                    "type": "boolean",
+                    "description": "Whether `claude agents --json` could be read. False means liveSessions is empty because nobody could look, not because nothing is there (#325)."
+                  },
                   "liveSessions": { "type": "array", "items": { "type": "object" } }
                 }
               }
@@ -396,6 +407,7 @@
                   "trackedCount": { "const": 0 },
                   "claimsKnown": { "const": true },
                   "usedBy": { "maxItems": 0 },
+                  "sessionsKnown": { "const": true },
                   "liveSessions": { "maxItems": 0 }
                 }
               }
