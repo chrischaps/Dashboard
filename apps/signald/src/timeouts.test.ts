@@ -26,6 +26,8 @@ const KEPT = { ...LIMITS };
 const PATH = process.env.PATH;
 /** The hung read's limit. A read that answers gets the real one, however slow the machine. */
 const SHORT = 700;
+/** For a test whose other reads answer meanwhile: CI's runners take over a second for a git. */
+const ROOMY = 6_000;
 const WAIT = { timeout: 40_000, interval: 50 };
 
 let dir: string;
@@ -62,14 +64,14 @@ function start(collector: Collector): void {
   const started = Promise.resolve(collector.start(contextFor(store, collector.name)));
   stops.push(async () => (await started)());
 }
-const hangs = (source: SourceName, command: string) =>
+const hangs = (source: SourceName, command: string, after = `${SHORT} ms`) =>
   vi.waitFor(
     () =>
       expect(health(source)).toMatchObject({
         state: 'error',
         problem: {
           code: 'timeout',
-          message: expect.stringContaining(`${command} timed out after ${SHORT} ms`),
+          message: expect.stringContaining(`${command} timed out after ${after}`),
         },
       }),
     WAIT,
@@ -81,8 +83,8 @@ function answersAgain(name: 'git' | 'gh' | 'claude') {
   fakes.release(name);
 }
 
-function repoAt(name: string): Project {
-  const path = `${dir}/roots/${name}`;
+function repoAt(name: string, root = 'roots'): Project {
+  const path = `${dir}/${root}/${name}`;
   mkdirSync(path, { recursive: true });
   const git = (...args: string[]) => execaSync('git', ['-C', path, ...args], { env: REAL });
   git('init', '-q', '-b', 'main');
@@ -266,24 +268,24 @@ describe('a source whose command hangs', { timeout: 90_000 }, () => {
   });
 
   it('projects: says so, and removes nothing it could not read', async () => {
-    const project = repoAt('kept');
+    const project = repoAt('kept', 'alone');
     const config = { home: dir, userHome: dir, log: () => {}, rescanMs: 300 };
     const collector = registryCollector({
       ...config,
-      config: { ...BUILT_IN_CONFIG, roots: [`${dir}/roots`] },
+      config: { ...BUILT_IN_CONFIG, roots: [`${dir}/alone`] },
     });
     start(collector);
     await vi.waitFor(() => expect(store.snapshot().projects[project.id]).toBeDefined(), WAIT);
     const before = store.snapshot();
-    LIMITS.read = SHORT;
-    fakes.hang('git', 'roots/kept');
-    await hangs('registry', 'git worktree list');
-    expect(health('registry')?.problem?.message).toContain('roots/kept: ');
+    LIMITS.read = ROOMY;
+    fakes.hang('git', 'alone/kept');
+    await hangs('registry', 'git worktree list', '6 s');
+    expect(health('registry')?.problem?.message).toContain('alone/kept: ');
     expect(store.snapshot().projects).toEqual(before.projects);
     expect(store.snapshot().worktrees).toEqual(before.worktrees);
     // The remote alone hanging mustn't turn `t/kept` into a project named by its folder.
-    fakes.hang('git', 'roots/kept config');
-    await hangs('registry', 'git config');
+    fakes.hang('git', 'alone/kept config');
+    await hangs('registry', 'git config', '6 s');
     expect(Object.keys(store.snapshot().projects)).toEqual(Object.keys(before.projects));
     answersAgain('git');
     await reads('registry');
@@ -292,10 +294,10 @@ describe('a source whose command hangs', { timeout: 90_000 }, () => {
   it('git: names the repo, keeps what it had, and reads it again', async () => {
     const project = repoAt('watched');
     store.publish({ kind: 'project.upserted', project });
-    LIMITS.read = SHORT;
+    LIMITS.read = ROOMY;
     fakes.hang('git', 'status --porcelain');
     start(gitCollector({ debounceMs: 20, syncMs: 200, retryMs: 300, log: () => {} }));
-    await hangs('git', 't/watched: git status');
+    await hangs('git', 't/watched: git status', '6 s');
     answersAgain('git');
     await reads('git');
     expect(store.snapshot().git[project.id]?.lastCommitSubject).toBe('watched');
