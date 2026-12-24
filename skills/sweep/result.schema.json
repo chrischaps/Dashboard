@@ -157,7 +157,7 @@
       "properties": {
         "id": {
           "type": "string",
-          "pattern": "^(session|worktree|worktree-target|cache|branch|repo-target|claude-data):"
+          "pattern": "^(session|worktree|worktree-target|cache|project-cache|branch|repo-target|claude-data):"
         },
         "kind": {
           "enum": [
@@ -165,6 +165,7 @@
             "worktree",
             "worktree-target",
             "cargo-cache",
+            "project-cache",
             "branch",
             "repo-target",
             "claude-data"
@@ -544,6 +545,74 @@
           }
         },
         {
+          "if": { "properties": { "kind": { "const": "project-cache" } } },
+          "then": {
+            "description": "A Unity project's Library or an installed node_modules that nobody has written to for 60 days (#353). Never safe: Sweep deletes one only when the user names it.",
+            "properties": {
+              "id": { "pattern": "^project-cache:" },
+              "verdict": { "enum": ["keep", "review"] },
+              "action": { "properties": { "type": { "const": "delete-dir" } } },
+              "evidence": {
+                "required": [
+                  "cache",
+                  "projectPath",
+                  "lastWriteAt",
+                  "hoursSinceWrite",
+                  "editorOpen",
+                  "usedBy",
+                  "sessionsKnown",
+                  "liveSessions"
+                ],
+                "properties": {
+                  "cache": { "enum": ["unity-library", "node-modules"] },
+                  "projectPath": { "type": "string" },
+                  "repoPath": {
+                    "type": ["string", "null"],
+                    "description": "The repo or worktree the project is in; null when it is in none."
+                  },
+                  "hoursSinceWrite": { "type": "number", "minimum": 1440 },
+                  "unityVersion": {
+                    "type": ["string", "null"],
+                    "description": "The editor ProjectSettings/ProjectVersion.txt names."
+                  },
+                  "lockfile": { "type": ["string", "null"] },
+                  "install": {
+                    "type": ["string", "null"],
+                    "description": "The command that installs the packages again."
+                  },
+                  "pnpm": {
+                    "type": "boolean",
+                    "description": "Whether pnpm made it, whose files are hard links to its store, so deleting may free less than sizeBytes."
+                  },
+                  "editorOpen": {
+                    "type": "boolean",
+                    "description": "Whether something holds the project's Temp/UnityLockfile. A file a crash left behind isn't held."
+                  },
+                  "sessionsKnown": { "type": "boolean" },
+                  "liveSessions": { "type": "array", "items": { "type": "object" } }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "kind": { "const": "project-cache" }, "verdict": { "const": "review" } }
+          },
+          "then": {
+            "description": "The invariant: nothing is using one that is offered.",
+            "properties": {
+              "evidence": {
+                "properties": {
+                  "editorOpen": { "const": false },
+                  "usedBy": { "maxItems": 0 },
+                  "liveSessions": { "maxItems": 0 }
+                }
+              }
+            }
+          }
+        },
+        {
           "if": { "properties": { "kind": { "const": "branch" } } },
           "then": {
             "description": "One branch, in a clone or on origin (#337). path is the clone; origin's branches are listed once however many clones there are, and only in a repo the signed-in account owns.",
@@ -764,6 +833,7 @@
             "checking",
             "caches",
             "targets",
+            "projects",
             "worktrees",
             "branches",
             "sessions",

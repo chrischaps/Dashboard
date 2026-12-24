@@ -1033,7 +1033,7 @@ if ($env:SWEEP_TEST_HOOK_REOPEN) {
     Check ((Test-Path -LiteralPath (Join-Path $wt[58] 'late.txt')) -and $o.outcome -eq 'skipped' -and $o.reason -match 'uncommitted') "a file written in a worktree after phase 1 keeps it: $($o.outcome), $($o.reason)"
     $phases302 = @($report302.phases | ForEach-Object { $_ })
     $p3 = $phases302 | Where-Object { $_.name -eq 'worktrees' } | Select-Object -First 1
-    Check ((@($phases302 | ForEach-Object { $_.name }) -join ',') -eq 'plan,re-check,caches,worktree targets,worktrees,branches,sessions,report') "the report times each phase: $(@($phases302 | ForEach-Object { '{0} {1} ms' -f $_.name, $_.ms }) -join ', ')"
+    Check ((@($phases302 | ForEach-Object { $_.name }) -join ',') -eq 'plan,re-check,caches,worktree targets,project caches,worktrees,branches,sessions,report') "the report times each phase: $(@($phases302 | ForEach-Object { '{0} {1} ms' -f $_.name, $_.ms }) -join ', ')"
     Check ($p3.reads.claims -eq 1 -and $p3.reads.issueReads -eq 1) "phase 3 read the repo's claims and issue states once for three worktrees: claims $($p3.reads.claims), issue reads $($p3.reads.issueReads)"
     Check ($p3.reads.worktreeLists -eq 3 -and $p3.reads.processTables -eq 3 -and $p3.reads.sessionLists -eq 3 -and $p3.reads.worktreeGit -eq 3) "  ...and each worktree's HEAD and lock, git state, processes and sessions once each: $(($p3.reads.PSObject.Properties | ForEach-Object { "$($_.Name) $($_.Value)" }) -join ', ')"
     Check (@($res302 | Where-Object { $null -eq $_.checkMs -or $_.checkMs -gt $_.ms }).Count -eq 0 -and $report302.repoTtlSeconds -eq 600) "  ...and each result says how long its re-check took: $(@($res302 | ForEach-Object { "$($_.checkMs) of $($_.ms) ms" }) -join ', ')"

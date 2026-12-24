@@ -785,6 +785,24 @@ describe.skipIf(process.platform !== 'win32')('execute.ps1', () => {
     expect(out.exitCode).toBe(0);
   }, 300_000);
 
+  // A cold Unity Library or node_modules is offered, never safe, and goes only when it is named
+  // (skills/sweep/scripts/project-caches.test.ps1, #353).
+  it('takes a Unity Library or node_modules only when it is named', async () => {
+    const test = join(SCRIPTS, 'project-caches.test.ps1');
+    expect(existsSync(test)).toBe(true);
+    const out = await spawn('powershell.exe', [
+      '-NoProfile',
+      '-NonInteractive',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-File',
+      test,
+    ]);
+    if (out.exitCode !== 0) console.log(out.stdout, out.stderr);
+    expect(out.stdout).toMatch(/\d+ passed\s*$/);
+    expect(out.exitCode).toBe(0);
+  }, 300_000);
+
   // A failed issue-state read names its cause, retries, and never makes a worktree safe
   // (skills/sweep/scripts/issue-states.test.ps1, #257).
   it('says why it could not read an issue state, and retries', async () => {
@@ -950,6 +968,36 @@ describe('merged branches (#337)', () => {
     expect(note.markdown).toContain('## Merged branches deleted: 1');
     expect(note.markdown).toContain(`| origin/done | \`${restore}\` |`);
     expect(note.markdown).not.toContain('## Removed');
+  });
+});
+
+describe('a cold Unity Library or node_modules (#353)', () => {
+  const cold = item({
+    id: 'project-cache:c:/dev/stillwater/library',
+    kind: 'project-cache',
+    verdict: 'review',
+    reason: "A Unity project's imported assets, last written 316 days ago. Unity 6000.2.14f1…",
+    label: 'Stillwater/Library',
+    sizeBytes: 2 * GB,
+    action: { type: 'delete-dir', manual: false, command: [], note: '' },
+  });
+
+  it('runs on a yes, and never by itself', () => {
+    expect(sweepRunsByYes(cold)).toBe(true);
+    expect(sweepRuns(cold)).toBe(false);
+    expect(SWEEP_EXECUTES).toContain('project-cache');
+  });
+
+  it('is grouped by what it is: not work, not a day old, and no open issue', () => {
+    const why = (reason: string, verdict: SweepItem['verdict'] = 'review') =>
+      sweepKept(planOf([{ ...cold, reason, verdict }])).map((k) => [k.holdsWork, k.why]);
+    expect(why(cold.reason)).toEqual([[false, 'a cold Unity Library']]);
+    expect(why('Installed packages, last written 97 days ago. `npm ci` brings…')).toEqual([
+      [false, 'a cold node_modules'],
+    ]);
+    expect(why('Its project is open in the Unity editor.', 'keep')).toEqual([
+      [false, 'open in the Unity editor'],
+    ]);
   });
 });
 

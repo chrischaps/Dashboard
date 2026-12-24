@@ -21,6 +21,8 @@ export type SweepKind =
    */
   | 'worktree-target'
   | 'cargo-cache'
+  /** A Unity Library or a node_modules nobody has written to for 60 days; never safe (#353). */
+  | 'project-cache'
   /** A branch, in one clone or on origin; safe once a merged pull request proves it (#337). */
   | 'branch'
   | 'repo-target'
@@ -89,9 +91,14 @@ export const sweepRuns = (i: Pick<SweepItem, 'verdict' | 'action'>): boolean =>
  * The kinds whose review verdict is a rebuild's cost, not a risk of loss (#321): what could lose
  * something or break a build (a link, tracked files, a process or session, a live lock or
  * claim) is `keep`, and what's left at review is an open issue, a day's writes or an unread
- * claim. Sweep runs one when the user ticks it, never by default.
+ * claim. Sweep runs one when the user ticks it, never by default. A cold Unity Library or
+ * node_modules (#353) costs a reimport or an install, and is only ever offered this way.
  */
-export const SWEEP_BY_YES: readonly SweepKind[] = ['worktree-target', 'cargo-cache'];
+export const SWEEP_BY_YES: readonly SweepKind[] = [
+  'worktree-target',
+  'cargo-cache',
+  'project-cache',
+];
 
 /** Review build output Sweep runs once the user names it: never ticked to begin with. */
 export const sweepRunsByYes = (i: Pick<SweepItem, 'verdict' | 'action' | 'kind'>): boolean =>
@@ -102,6 +109,7 @@ export const SWEEP_EXECUTES: readonly SweepKind[] = [
   'worktree',
   'worktree-target',
   'cargo-cache',
+  'project-cache',
   'session',
   'branch',
 ];
@@ -219,6 +227,10 @@ const WHY: [RegExp, string][] = [
   [/^A claim branch/, 'a claim branch'],
   [/after the head that pull request/, 'commits after the merge'],
   [/^Pull request #\d+ merged it into/, 'merged into another branch'],
+  // Project caches (#353), before the words "is open" and "written ... ago" below.
+  [/^Its project is open in the Unity editor/, 'open in the Unity editor'],
+  [/^A Unity project's imported assets/, 'a cold Unity Library'],
+  [/^Installed packages, last written/, 'a cold node_modules'],
   [/uncommitted/i, 'uncommitted files'],
   [/not in origin|commit\(s\) not in|unmerged/i, 'commits not merged'],
   [/live claim/i, 'a live claim'],
@@ -288,12 +300,20 @@ export const workKept = (kept: readonly SweepKept[]): number =>
 
 /** The executor's phases, in the order it runs them. */
 export type SweepPhase =
-  'checking' | 'caches' | 'targets' | 'worktrees' | 'branches' | 'sessions' | 'reporting';
+  | 'checking'
+  | 'caches'
+  | 'targets'
+  | 'projects'
+  | 'worktrees'
+  | 'branches'
+  | 'sessions'
+  | 'reporting';
 
 export const SWEEP_PHASE_LABEL: Record<SweepPhase, string> = {
   checking: 're-checking against live state',
   caches: 'deleting build caches',
   targets: 'clearing kept worktrees’ target/',
+  projects: 'deleting cold Library and node_modules folders',
   worktrees: 'removing worktrees',
   branches: 'deleting merged branches',
   sessions: 'stopping background sessions',

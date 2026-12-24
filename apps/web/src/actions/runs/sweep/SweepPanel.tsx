@@ -41,10 +41,10 @@ import './sweep.css';
  * drawn. The drive as one bar, now and after; the reclaimable bytes as strips by kind; the RAM
  * each session holds; and the plan, a row per item with the evidence behind its verdict. Safe
  * items start ticked; review items are amber, and the build output among them (a target/ or a
- * cargo cache, whose only cost is a rebuild) can be ticked but starts unticked (#321), while a
- * review worktree or session can't be ticked at all (it holds work); kept items are greyed with
- * their reason. Ticking moves the "after" on the drive bar and lights the
- * item's strip.
+ * cargo cache, whose only cost is a rebuild) can be ticked but starts unticked (#321), as can a
+ * cold Unity Library or node_modules (#353), while a review worktree or session can't be ticked
+ * at all (it holds work); kept items are greyed with their reason. Ticking moves the "after" on
+ * the drive bar and lights the item's strip.
  *
  * Merged branches (#337) have a group of their own, a line per repo, since they cost attention
  * and not space, and there can be hundreds. They start unticked, and a repo's are ticked at once,
@@ -263,6 +263,8 @@ function Go({
               <span className="label">
                 {sel.review > 0 &&
                   `${sel.review} of them held at review: the next build there starts cold · `}
+                {sel.projects > 0 &&
+                  `${sel.projects} of them a cold Library or node_modules: the project needs a reimport or an install before it runs again · `}
                 {sel.branches > 0 &&
                   `${sel.branches} of them ${sel.branches === 1 ? 'a merged branch' : 'merged branches'}, ${sel.onOrigin} on GitHub: the report keeps each one’s commit · `}
                 each is checked again first; anything that changed since the plan is skipped
@@ -846,7 +848,7 @@ function Row({
     item.verdict === 'review' && (item.kind === 'worktree' || item.kind === 'session')
       ? 'Holds work, so Sweep never removes it. You decide.'
       : item.verdict === 'review' && can
-        ? `${item.reason} Tick it and Sweep deletes it; a rebuild is the cost.`
+        ? `${item.reason} Tick it and Sweep deletes it${item.kind === 'project-cache' ? '.' : '; a rebuild is the cost.'}`
         : item.verdict === 'review'
           ? item.reason
           : item.action.manual

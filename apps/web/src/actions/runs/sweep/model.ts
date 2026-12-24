@@ -24,7 +24,8 @@ export const asPlan = asSweepPlan;
 
 /**
  * An item Sweep itself can run: safe and not one the user does by hand (a desktop session), or
- * build output held at review, whose only cost is a rebuild (#321). A review worktree or session
+ * build output or a cold project cache held at review, whose only cost is a rebuild, a reimport
+ * or an install (#321, #353). A review worktree or session
  * holds work, so Sweep never offers it (skills/sweep/SKILL.md, step 3); its row shows the
  * evidence and the command for the user to run themselves. signald refuses the same.
  */
@@ -50,17 +51,20 @@ export interface Selection {
   ramBytes: number;
   /** Of `count`, the build output held at review that the user ticked (#321). */
   review: number;
+  /** Of `count`, the cold Unity Library and node_modules folders, always at review (#353). */
+  projects: number;
   /** Of `count`, the branches, and of those the ones on origin (#337). */
   branches: number;
   onOrigin: number;
 }
 
 export function selectionOf(plan: SweepPlan, ticked: ReadonlySet<string>): Selection {
-  const out = { count: 0, bytes: 0, ramBytes: 0, review: 0, branches: 0, onOrigin: 0 };
+  const out = { count: 0, bytes: 0, ramBytes: 0, review: 0, projects: 0, branches: 0, onOrigin: 0 };
   for (const i of plan.items) {
     if (!ticked.has(i.id) || !tickable(i)) continue;
     out.count++;
-    if (i.verdict === 'review') out.review++;
+    if (i.kind === 'project-cache') out.projects++;
+    else if (i.verdict === 'review') out.review++;
     if (i.kind === 'branch') {
       out.branches++;
       if (i.evidence.where === 'origin') out.onOrigin++;
@@ -107,6 +111,7 @@ export const KIND_LABEL: Record<Kind, string> = {
   worktree: 'Worktrees',
   'worktree-target': 'Worktree target/ dirs',
   'cargo-cache': 'Cargo caches',
+  'project-cache': 'Unity and node caches',
   session: 'Sessions',
   branch: 'Branches',
   'repo-target': 'Repo target/ dirs',
@@ -306,6 +311,22 @@ export function chipsFor(item: SweepItem): EvidenceChip[] {
     const used = Array.isArray(e.usedBy) ? e.usedBy.length : 0;
     if (used) out.push({ text: many(used, 'process', 'processes') + ' using it', tone: 'plain' });
     else out.push({ text: 'rebuildable', tone: 'plain' });
+  } else if (item.kind === 'project-cache') {
+    if (e.cache === 'unity-library')
+      out.push({
+        text: `Unity ${typeof e.unityVersion === 'string' ? e.unityVersion : '?'}`,
+        tone: 'plain',
+      });
+    else if (typeof e.lockfile === 'string') out.push({ text: e.lockfile, tone: 'plain' });
+    const h = num(e.hoursSinceWrite);
+    if (h !== null) out.push({ text: ageText(h), tone: 'plain' });
+    if (e.pnpm === true) out.push({ text: 'may free less', tone: 'warn' });
+    if (e.editorOpen === true) out.push({ text: 'open in Unity', tone: 'plain' });
+    const live = Array.isArray(e.liveSessions) ? e.liveSessions.length : 0;
+    if (live) out.push({ text: many(live, 'session') + ' in it', tone: 'plain' });
+    else if (e.sessionsKnown === false) out.push({ text: 'sessions unread', tone: 'warn' });
+    const used = Array.isArray(e.usedBy) ? e.usedBy.length : 0;
+    if (used) out.push({ text: many(used, 'process', 'processes') + ' using it', tone: 'plain' });
   } else if (item.kind === 'session') {
     const status = typeof e.status === 'string' ? e.status : 'unknown';
     const idle = num(e.idleHours);
