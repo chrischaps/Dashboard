@@ -1,12 +1,19 @@
+// @vitest-environment jsdom
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   CarriedSkillStatus,
   Run,
+  Skill,
   SweepExecuted,
   SweepProgress,
   SweepReport,
 } from '@signal/shared';
+import { useSignal } from '../../../store/signal';
+import { SkillRunSlot } from '../SkillRunSlot';
+import { useSkillRunStore } from '../skillRun';
 import { executionsOf, stepLine, summaryOf } from './execute';
 import { SweepPanel, SweepView } from './SweepPanel';
 import {
@@ -969,5 +976,145 @@ describe('sweeping from the panel (#29)', () => {
       expect(html).not.toContain('behind Signal’s');
       expect(html).not.toContain('update from Signal’s copy');
     }
+  });
+});
+
+// #316: run a9ee13e2 stopped at the 20-minute limit on 2026-11-19 because the installed copy was
+// 11 days old, and the note that says so showed only beside a finished plan.
+describe('the run overlay, with an installed copy that is behind (#316)', () => {
+  const skill: Skill = {
+    id: 'global:sweep',
+    name: 'sweep',
+    source: 'global',
+    projectId: null,
+    path: '/home/.claude/skills/sweep/SKILL.md',
+    description: null,
+    dashboard: {
+      label: 'Sweep',
+      scope: 'global',
+      icon: 'broom',
+      inputs: [],
+      result: 'json',
+      schema: '/home/.claude/skills/sweep/result.schema.json',
+    },
+  };
+  const timedOut = {
+    id: 'a9ee13e2',
+    kind: 'skill',
+    args: [],
+    status: 'failed',
+    startedAt: '2026-11-19T09:00:00.000Z',
+    endedAt: '2026-11-19T09:20:00.000Z',
+    sessionId: null,
+    result: { error: 'stopped at the 20-minute limit' },
+    target: null,
+    url: null,
+    projectId: null,
+    issueN: null,
+    skillId: skill.id,
+  } as Run;
+  const behind = { installed: 'behind', behind: ['scripts/inventory.ps1', 'scripts/lib.ps1'] };
+  const current = { installed: 'current', behind: [] as string[] };
+
+  let host: HTMLDivElement;
+  let root: Root;
+  let copy: { installed: string; behind: string[] };
+  let posts: string[];
+  let carried: () => Promise<Response>;
+  const before = useSignal.getState().state;
+
+  beforeEach(() => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    posts = [];
+    carried = async () => Response.json([{ name: 'sweep', installable: false, ...copy }]);
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      if (init?.method !== 'POST') return carried();
+      posts.push(url);
+      if (!url.endsWith('/install')) return Response.json({ run: { id: 'started' } });
+      copy = current;
+      return Response.json({ path: '/skills/sweep', keptAt: '/skill-backups/sweep-1' });
+    });
+    useSignal.setState({ state: { ...before, skills: { [skill.id]: skill }, runs: {} } });
+    host = document.createElement('div');
+    root = createRoot(host);
+  });
+  afterEach(() => {
+    act(() => root.unmount());
+    useSkillRunStore.getState().close();
+    useSignal.setState({ state: before });
+    vi.unstubAllGlobals();
+  });
+
+  const settle = () => act(async () => await new Promise((r) => setTimeout(r, 0)));
+  const open = async (run?: Run) => {
+    if (run) useSignal.setState((s) => ({ state: { ...s.state, runs: { [run.id]: run } } }));
+    useSkillRunStore.setState({
+      open: { skillId: skill.id, projectId: null, runId: run?.id ?? null },
+    });
+    act(() => root.render(<SkillRunSlot />));
+    await settle();
+  };
+  const button = (label: string) =>
+    [...host.querySelectorAll('button')].find((b) => b.textContent === label);
+  const press = async (label: string) => {
+    act(() => button(label)!.click());
+    await settle();
+  };
+  const NOTE = 'The installed sweep skill is behind Signal’s';
+
+  it('says so beside a run that timed out, with the update', async () => {
+    copy = behind;
+    await open(timedOut);
+    expect(host.textContent).toContain('stopped at the 20-minute limit');
+    expect(host.textContent).toContain(NOTE);
+    expect(host.textContent).toContain('scripts/inventory.ps1, scripts/lib.ps1');
+    await press('update from Signal’s copy');
+    expect(posts).toEqual(['/api/skills/carried/sweep/install']);
+    expect(host.textContent).not.toContain(NOTE);
+    expect(host.textContent).toContain('the old copy is kept at /skill-backups/sweep-1');
+  });
+
+  it('says so before a run starts, which waits for a press, the update’s not counting', async () => {
+    copy = behind;
+    await open();
+    expect(host.textContent).toContain(NOTE);
+    expect(button('run the installed copy anyway')).toBeDefined();
+    expect(posts).toEqual([]);
+
+    await press('update from Signal’s copy');
+    expect(host.textContent).not.toContain(NOTE);
+    expect(posts).toEqual(['/api/skills/carried/sweep/install']);
+    await press('run /sweep');
+    expect(posts.slice(1)).toEqual(['/api/skills/run']);
+  });
+
+  it('never forces the update: the older copy still runs when asked', async () => {
+    copy = behind;
+    await open();
+    await press('run the installed copy anyway');
+    expect(posts).toEqual(['/api/skills/run']);
+  });
+
+  it('with a current copy, says nothing and runs on the click, as it did', async () => {
+    copy = current;
+    await open();
+    expect(posts).toEqual(['/api/skills/run']);
+    expect(host.textContent).not.toContain(NOTE);
+    await open(timedOut);
+    expect(host.textContent).toContain('stopped at the 20-minute limit');
+    expect(host.textContent).not.toContain(NOTE);
+  });
+
+  it('runs all the same when signald can’t say how the copy stands', async () => {
+    carried = async () => new Response('{}', { status: 500 });
+    await open();
+    expect(posts).toEqual(['/api/skills/run']);
+  });
+
+  it('says so above an answer that is no plan', async () => {
+    copy = behind;
+    await open({ ...timedOut, status: 'done', result: { title: 'a haiku' } });
+    expect(host.textContent).toContain(NOTE);
+    expect(host.textContent).toContain('a haiku');
   });
 });

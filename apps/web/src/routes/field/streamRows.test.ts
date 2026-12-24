@@ -43,6 +43,12 @@ describe('streamRows', () => {
     expect(rows[0]!.id).toBeGreaterThan(rows[1]!.id);
   });
 
+  it('shows a stale installed skill, for you to act on (#316)', () => {
+    const said = 'the installed sweep skill differs from this checkout’s: scripts/lib.ps1';
+    const rows = streamRows(log(entry('skill.behind', 'skill:sweep', said, null)));
+    expect(rows.map((r) => [r.kind, r.tone, r.text])).toEqual([['skill', 'attention', said]]);
+  });
+
   it('shows a session only when its state changes, not when it is re-sent for memory', () => {
     const rows = streamRows(
       log(

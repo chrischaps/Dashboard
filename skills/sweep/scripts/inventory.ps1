@@ -11,6 +11,9 @@
   powershell -NoProfile -ExecutionPolicy Bypass -File inventory.ps1 -Out plan.json
   powershell -NoProfile -ExecutionPolicy Bypass -File inventory.ps1 -Json
 #>
+# Strict (#316): a flag this copy doesn't know is an error, not dropped. Signal runs the installed
+# copy, and an older one that dropped -SkipClaudeData spent 15 minutes on what it was told to skip.
+[CmdletBinding()]
 param(
     # The folder the repos are in. Left out: ~/dev, else the first of Signal's roots that's there.
     [string]$Root,

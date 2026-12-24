@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import {
   DEFAULT_CLEAN_ON_CLOSE,
@@ -16,11 +16,12 @@ import {
   type SweepReport,
   type Worktree,
 } from '@signal/shared';
-import type { Collector } from '../collectors/collector.js';
+import type { Collector, CollectorContext } from '../collectors/collector.js';
 import type { Runs } from '../actions/runs.js';
 import { loadRegistryConfig, projectConfigFor } from '../registry/config.js';
 import { key } from '../registry/scan.js';
 import type { RunResult } from '../run.js';
+import { carriedCopy } from '../skills/carried.js';
 import { sweepPlanHash } from './hash.js';
 import { sweepNote, writeSweepNote } from './note.js';
 import { withProgress } from './progress.js';
@@ -34,6 +35,8 @@ export interface CleanupOptions {
   runs: Runs;
   /** Where the plans, id lists and reports go: `<home>/sweep`. */
   dir: string;
+  /** Signal's own `skills/`: what the installed sweep is compared with before it runs (#316). */
+  carriedSource: string;
   /** The Vault folder for the note, or null when none is set. */
   vaultDir: () => string | null;
   /** How often to look at the snapshot for newly closed issues. */
@@ -85,6 +88,10 @@ const RETRY_MS = 30 * 60_000;
  * asks Sweep about that branch alone, here and on origin. Only `worktrees` mode takes branches. A
  * restart forgets the ones still waiting; a sweep from the panel finds those.
  *
+ * It runs the installed copy of Sweep, which a merged fix doesn't reach (#205). So before each
+ * pass that copy is compared with this checkout's, and when it differs one line in the Stream
+ * names the files (#316). The pass still runs: updating is offered, never done here.
+ *
  * Whatever Sweep holds back is named, with Sweep's reason, in the run's result and the Stream,
  * and looked at again after `retryMs`: a session the retirer stops, say, frees its worktree. A
  * run that removed anything leaves a note in the Vault, as a sweep from the panel does. One that
@@ -124,6 +131,7 @@ export function cleanupOnClose(options: CleanupOptions): Collector {
             for (const b of branches) seen.set(branchKey(b), looked);
             return;
           }
+          await sayIfBehind(options, ctx, log);
           try {
             if (due.length) await clean(due, script);
           } finally {
@@ -283,7 +291,7 @@ export function cleanupOnClose(options: CleanupOptions): Collector {
           projectId: single(picks.map((p) => p.projectId)),
           issueN: single(picks.map((p) => p.issueN)),
         };
-        const skill = Object.values(ctx.snapshot().skills).find((s) => s.name === 'sweep');
+        const skill = sweepSkill(ctx.snapshot());
         if (ids.length === 0) {
           const run = options.runs.create({
             kind: 'action',
@@ -449,14 +457,45 @@ interface Scripts {
   execute: string;
 }
 
+const sweepSkill = (state: Snapshot) => Object.values(state.skills).find((s) => s.name === 'sweep');
+
 /** The installed sweep skill's two scripts, or null when it isn't there or predates #277. */
 function sweepScripts(state: Snapshot): Scripts | null {
-  const skill = Object.values(state.skills).find((s) => s.name === 'sweep');
+  const skill = sweepSkill(state);
   if (!skill) return null;
   const dir = join(dirname(skill.path), 'scripts');
   const inventory = join(dir, 'inventory.ps1');
   const execute = join(dir, 'execute.ps1');
   return existsSync(inventory) && existsSync(execute) ? { inventory, execute } : null;
+}
+
+/**
+ * One Stream line when the installed sweep differs from this checkout's, naming the files (#316).
+ * What was last said is kept in a file, so a restart doesn't say it again: only a list that
+ * changed does. Never throws: a comparison that fails mustn't stop a cleanup.
+ */
+async function sayIfBehind(
+  options: Pick<CleanupOptions, 'dir' | 'carriedSource'>,
+  ctx: Pick<CollectorContext, 'snapshot' | 'publish'>,
+  log: (message: string) => void,
+): Promise<void> {
+  try {
+    const skill = sweepSkill(ctx.snapshot());
+    // A project's own copy isn't Signal's to update, and the panel says nothing of it either.
+    if (skill?.source !== 'global') return;
+    const { behind } = await carriedCopy(join(options.carriedSource, 'sweep'), dirname(skill.path));
+    const saidPath = join(options.dir, 'skill-behind.txt');
+    const now = behind.join('\n');
+    if (now === (await readFile(saidPath, 'utf8').catch(() => ''))) return;
+    if (behind.length) {
+      ctx.publish({ kind: 'skill.behind', name: 'sweep', behind });
+      log(`the installed sweep skill differs from this checkout's: ${behind.join(', ')}`);
+    }
+    await mkdir(options.dir, { recursive: true });
+    await writeFile(saidPath, now, 'utf8');
+  } catch (e) {
+    log(`couldn't compare the installed sweep skill: ${(e as Error).message}`);
+  }
 }
 
 /**

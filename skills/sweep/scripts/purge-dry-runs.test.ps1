@@ -29,9 +29,10 @@ Write-Host "SWEEP purge dry-runs test in $root" -ForegroundColor Cyan
 $path = $env:PATH
 try {
     # A second, the way the real `claude purge --dry-run` takes two or three.
+    # -w: where a firewall drops loopback pings, each one would wait out ping's 4 s timeout.
     $fake = @(
         '@echo off'
-        'ping -n 2 127.0.0.1 >nul'
+        'ping -n 2 -w 500 127.0.0.1 >nul'
         'echo Purge plan for %~2:'
         'echo   config: projects["%~2"]'
         'echo shell-snapshots/ are not project-scoped 1>&2'

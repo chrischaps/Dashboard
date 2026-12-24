@@ -47,6 +47,8 @@
   powershell -NoProfile -ExecutionPolicy Bypass -File execute.ps1 -Plan plan.json -PlanHash sha256:... -Ids 'cache:c:/users/chris/dev/target-45' -DryRun
   powershell -NoProfile -ExecutionPolicy Bypass -File execute.ps1 -Plan plan.json -PlanHash sha256:... -IdsFile ids.txt -Report report.json -Progress progress.json
 #>
+# Strict, as inventory.ps1 is (#316).
+[CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$Plan,
     [Parameter(Mandatory = $true)][string]$PlanHash,

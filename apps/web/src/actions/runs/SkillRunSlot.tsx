@@ -19,6 +19,7 @@ import { Pane } from '../../ui/Pane';
 import { Button } from '../../ui/primitives';
 import { JsonPanel } from '../JsonPanel';
 import { skillPanelFor } from '../seams';
+import { SkillCopyNote, useSkillCopy } from '../skills/InstallSkill';
 import { openSkillRun, runTime, runsOf, trayOf, useSkillRunStore } from './skillRun';
 import { FullRunOf } from './ResultPending';
 import './runs.css';
@@ -37,6 +38,11 @@ const MODELS = [
  * (straight to the run when it has none), then the run as it goes, then its answer in the
  * panel registered for it (`skillPanelFor`, `JsonPanel` when there's none). An answer that
  * broke its schema is shown as invalid, with the reasons, next to what came back.
+ *
+ * A skill Signal carries runs its installed copy, which a merged fix doesn't reach (#205). When
+ * that copy is behind, the overlay says so with the update beside it (#316): before a run, which
+ * then waits for a press even when there's nothing to fill in, and on a run that failed. A run
+ * that is done has its panel to say it.
  * Mounted once at the app's root, beside the launch slot.
  */
 export function SkillRunSlot() {
@@ -128,6 +134,12 @@ function SkillRunDialog({ skill }: { skill: Skill | null }) {
   const dialog = useRef<HTMLDivElement>(null);
   useEffect(() => dialog.current?.focus(), []);
 
+  const failed = !!run && !isRunLive(run) && run.status !== 'done';
+  const copy = useSkillCopy(skill, open?.runId ? failed : true);
+  // Once behind, it waits for a press, even after the update: that press was for the update.
+  const [held, setHeld] = useState(false);
+  if (copy.behind && !open?.runId && !held) setHeld(true);
+
   const go = () => {
     if (!open || !skill || busy || waiting) return;
     void start({
@@ -138,10 +150,11 @@ function SkillRunDialog({ skill }: { skill: Skill | null }) {
     });
   };
 
-  // No inputs to ask for: a click on the skill is the run.
+  // No inputs to ask for: a click on the skill is the run, unless its copy is behind (#316).
   const asked = useRef(false);
   useEffect(() => {
     if (asked.current || !open || open.runId || !skill || inputs.length > 0) return;
+    if (copy.pending || held) return;
     asked.current = true;
     go();
   });
@@ -167,6 +180,7 @@ function SkillRunDialog({ skill }: { skill: Skill | null }) {
 
   const title = skill ? skillLabel(skill) : (open?.skillId ?? 'Skill');
   const showForm = !run && inputs.length > 0;
+  const waits = held && !open?.runId && !showForm && !busy;
   const againLabel = inputs.length > 0 ? 'change inputs…' : 'run again';
 
   return (
@@ -207,6 +221,8 @@ function SkillRunDialog({ skill }: { skill: Skill | null }) {
 
         {!skill && <p className="act-problem">This skill is no longer in the registry.</p>}
 
+        {!open?.runId && <SkillCopyNote copy={copy} />}
+
         {skill && showForm && (
           <form className="run-form" onSubmit={submit}>
             {inputs.map((input) => (
@@ -229,9 +245,22 @@ function SkillRunDialog({ skill }: { skill: Skill | null }) {
         )}
 
         {error && <p className="act-problem run-error">Not started: {error}</p>}
-        {!run && !showForm && !error && <p className="run-status label">starting…</p>}
+        {!run && !showForm && !error && !waits && (
+          <p className="run-status label">
+            {copy.pending ? 'checking the installed copy…' : 'starting…'}
+          </p>
+        )}
+        {skill && waits && (
+          <div className="run-again">
+            <ModelPick value={model} onChange={setModel} />
+            <Button variant={copy.behind ? 'ghost' : undefined} onClick={go}>
+              {copy.behind ? 'run the installed copy anyway' : `run ${skillCommand(skill)}`}
+            </Button>
+          </div>
+        )}
 
         {run && <RunView run={run} skill={skill} again={againLabel} />}
+        {failed && <SkillCopyNote copy={copy} />}
 
         {skill && run && !isRunLive(run) && (
           <div className="run-again">

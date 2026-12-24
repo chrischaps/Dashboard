@@ -4,6 +4,7 @@ import {
   CARRIED_SKILLS_PATH,
   carriedSkillCommand,
   carriedSkillInstallPath,
+  isCarriedSkill,
   type CarriedSkillInstalled,
   type CarriedSkillName,
   type CarriedSkillStatus,
@@ -142,6 +143,65 @@ export function CarriedSkillNote({
   ) : null;
 }
 
+/** `SkillBehind` where the skill is run: what running that copy means, and what the update does. */
+export function RunsBehindCopy(props: {
+  name: CarriedSkillName;
+  status: Omit<CarriedSkillStatus, 'name'>;
+  onInstalled: (said: string) => void;
+}) {
+  return (
+    <SkillBehind {...props}>
+      It differs from this checkout’s skills/{props.name}, and a run uses that copy, so a fix merged
+      here hasn’t reached it. Update, and the next run uses this checkout’s; the old copy is kept.
+    </SkillBehind>
+  );
+}
+
+/**
+ * The copy a run of `skill` would use, when it's the global copy of a skill Signal carries
+ * (#316): `behind` when it differs from Signal's, `pending` until signald first answers, and
+ * what an update said, which outlives the note that offered it. Asked only while `ask` is true.
+ */
+export function useSkillCopy(
+  skill: Pick<Skill, 'id' | 'name' | 'source'> | null,
+  ask = true,
+): SkillCopy {
+  const name = skill?.source === 'global' && isCarriedSkill(skill.name) ? skill.name : null;
+  const asking = ask && name !== null;
+  const carried = useCarriedSkills(asking, skill?.id ?? null);
+  const [said, setSaid] = useState<string | null>(null);
+  const status = name ? carried.value?.[name] : undefined;
+  return {
+    pending: asking && !carried.answered,
+    behind: status?.installed === 'behind' ? status : null,
+    said,
+    onInstalled: (line) => {
+      setSaid(line);
+      carried.refresh();
+    },
+  };
+}
+
+export interface SkillCopy {
+  pending: boolean;
+  behind: CarriedSkillStatus | null;
+  said: string | null;
+  onInstalled: (said: string) => void;
+}
+
+/** What `useSkillCopy` found: the note while the copy is behind, then what the update said. */
+export function SkillCopyNote({ copy }: { copy: SkillCopy }) {
+  if (copy.behind)
+    return (
+      <RunsBehindCopy name={copy.behind.name} status={copy.behind} onInstalled={copy.onInstalled} />
+    );
+  return copy.said ? (
+    <p className="label act-install-said" role="status">
+      {copy.said}
+    </p>
+  ) : null;
+}
+
 /** `POST /api/skills/carried/:name/install`, and what came of it in a line. */
 export function useInstall(
   name: CarriedSkillName,
@@ -179,12 +239,14 @@ export function useInstall(
 
 /**
  * `GET /api/skills/carried`, by name: asked while `ask` is true (something is missing), again
- * whenever `key` changes and after an install. Null while asked, or if signald can't say.
+ * whenever `key` changes and after an install. Null while asked, or if signald can't say;
+ * `answered` tells the two apart.
  */
 export function useCarriedSkills(ask: boolean, key: unknown = null) {
   const [value, setValue] = useState<Partial<Record<CarriedSkillName, CarriedSkillStatus>> | null>(
     null,
   );
+  const [answered, setAnswered] = useState(false);
   const [asked, setAsked] = useState(0);
   useEffect(() => {
     if (!ask) return;
@@ -192,12 +254,13 @@ export function useCarriedSkills(ask: boolean, key: unknown = null) {
     signalFetch(CARRIED_SKILLS_PATH)
       .then((r) => (r.ok ? (r.json() as Promise<CarriedSkillStatus[]>) : null))
       .then((all) => live && setValue(all && Object.fromEntries(all.map((s) => [s.name, s]))))
-      .catch(() => live && setValue(null));
+      .catch(() => live && setValue(null))
+      .finally(() => live && setAnswered(true));
     return () => {
       live = false;
     };
   }, [ask, key, asked]);
-  return { value, refresh: () => setAsked((n) => n + 1) };
+  return { value, answered, refresh: () => setAsked((n) => n + 1) };
 }
 
 /** A command Signal leaves to you (a skill it can't copy, a repo's claims kit, #216), one click to the clipboard. */

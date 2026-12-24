@@ -106,6 +106,15 @@ export function describe(e: SignalEvent): Description {
       if (e.removed.length > 0) parts.push(`${e.removed.length} removed`);
       return { projectId: null, ref: 'skills', summary: `skills: ${parts.join(', ')}` };
     }
+    // A stale installed skill (#316): what differs, and where the update is.
+    case 'skill.behind':
+      return {
+        projectId: null,
+        ref: `skill:${e.name}`,
+        summary:
+          `the installed ${e.name} skill differs from this checkout’s: ${e.behind.join(', ')} · ` +
+          `cleanup on close runs that copy; update it from the Field’s Skills pane`,
+      };
     case 'run.updated': {
       const r = e.run;
       const what = r.skillId ?? (r.issueN !== null ? `#${r.issueN}` : r.kind);

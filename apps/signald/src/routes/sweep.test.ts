@@ -765,6 +765,35 @@ describe('progressState (#303)', () => {
   });
 });
 
+// A flag the script doesn't know is an error, never dropped (#316): signald runs the installed
+// copy, and an older one that ignored -SkipClaudeData did the work it was told to skip.
+describe.skipIf(process.platform !== 'win32')('strict parameters', () => {
+  it.each([
+    ['inventory.ps1', []],
+    ['execute.ps1', ['-Plan', 'none.json', '-PlanHash', 'sha256:0']],
+  ])(
+    '%s refuses a flag it does not know',
+    async (script, args) => {
+      const out = await spawn('powershell.exe', [
+        '-NoProfile',
+        '-NonInteractive',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-File',
+        join(SCRIPTS, script),
+        ...args,
+        '-NoSuchFlag',
+      ]);
+      expect(out.exitCode).not.toBe(0);
+      // The words before the name wrap wherever the path's length puts them.
+      expect(out.stderr.replace(/\s+/g, ' ')).toContain('A parameter cannot be found');
+      expect(out.stderr).toContain("'NoSuchFlag'");
+      expect(staleSkillHint(out.stderr)).toContain('has no -NoSuchFlag');
+    },
+    60_000,
+  );
+});
+
 // The executor itself, end to end, against a throwaway repo: a dirty worktree, an unmerged
 // commit, a live claim and a busy session are never removed, even from a plan forged to call
 // them safe (skills/sweep/scripts/execute.test.ps1). Windows only: Sweep is.

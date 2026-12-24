@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { cp, mkdir, readdir, readFile, rename } from 'node:fs/promises';
+import { cp, mkdir, rename } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 import {
   CARRIED_SKILLS,
@@ -10,6 +10,7 @@ import {
   type RequestWorkStatus,
 } from '@signal/shared';
 import type { RunResult } from '../run.js';
+import { carriedCopy, isEval } from '../skills/carried.js';
 import type { RouteModule } from './index.js';
 
 /** Where carried skills come from and go to. Tests point both at temp folders. */
@@ -24,9 +25,6 @@ export interface CarriedSkillDeps {
 
 /** How long one `gh auth status` answer stands: the pane asks each time it opens. */
 const GH_FRESH_MS = 60_000;
-
-/** The eval and its fixtures stay with the repo: never installed, never compared. */
-const isEval = (rel: string) => /^eval([\\/]|$)/.test(rel);
 
 /**
  * Installing the skills Signal carries (#156), and the Request Work pane's two questions
@@ -76,15 +74,7 @@ export const requestWorkRoutes: RouteModule = (api, { gh, requireToken, carried 
   const target = (name: CarriedSkillName) => join(carried.skillsDir, name);
   const hasSource = (name: CarriedSkillName) => existsSync(join(source(name), 'SKILL.md'));
 
-  /** The installed copy against Signal's. Files only the installed copy has don't count. */
-  const installed = async (
-    name: CarriedSkillName,
-  ): Promise<Pick<CarriedSkillStatus, 'installed' | 'behind'>> => {
-    if (!existsSync(target(name))) return { installed: 'none', behind: [] };
-    if (!hasSource(name)) return { installed: 'unknown', behind: [] };
-    const behind = await differing(source(name), target(name));
-    return { installed: behind.length ? 'behind' : 'current', behind };
-  };
+  const installed = (name: CarriedSkillName) => carriedCopy(source(name), target(name));
 
   const statusOf = async (name: CarriedSkillName): Promise<CarriedSkillStatus> => ({
     name,
@@ -146,21 +136,6 @@ export const requestWorkRoutes: RouteModule = (api, { gh, requireToken, carried 
     );
   });
 };
-
-/** Each file under `source` (not its eval) that `copy` lacks or holds different bytes for. */
-async function differing(source: string, copy: string): Promise<string[]> {
-  const files = (await readdir(source, { recursive: true, withFileTypes: true }))
-    .filter((d) => d.isFile())
-    .map((d) => relative(source, join(d.parentPath, d.name)))
-    .filter((rel) => !isEval(rel))
-    .sort();
-  const out: string[] = [];
-  for (const rel of files) {
-    const theirs = await readFile(join(copy, rel)).catch(() => null);
-    if (!theirs?.equals(await readFile(join(source, rel)))) out.push(slashes(rel));
-  }
-  return out;
-}
 
 const slashes = (p: string) => p.replaceAll('\\', '/');
 

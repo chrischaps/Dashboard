@@ -9,6 +9,7 @@ import { endOrphanedSkillRuns, runsOf } from './actions/runs.js';
 import { configuredVault, createApp } from './app.js';
 import { diskCollector } from './collectors/diskspace.js';
 import { run } from './run.js';
+import { CARRIED_SOURCE } from './skills/carried.js';
 import { cleanModes, cleanupOnClose } from './sweep/cleanup.js';
 import { buildCollector } from './collectors/build.js';
 import { claimsCollector } from './collectors/claims.js';
@@ -169,6 +170,7 @@ const collectors: Collector[] = config.fake
               powershell: (args) => run('powershell.exe', args, { input: '' }),
               runs: runsOf(store),
               dir: join(config.home, 'sweep'),
+              carriedSource: CARRIED_SOURCE,
               vaultDir: () => configuredVault(config),
               progress: (runId, p) => store.reportProgress(runId, p),
             }),
