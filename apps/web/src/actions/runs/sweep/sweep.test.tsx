@@ -728,6 +728,7 @@ describe('sweeping from the panel (#29)', () => {
     );
     expect(html).toContain('The sweep failed');
     expect(html).toContain('execute.ps1 wrote no report');
+    expect(html).toContain('Sweep 3 items'); // on offer again (#327)
   });
 
   // #303: on 2026-11-09 a sweep said `running` and nothing else for 17 minutes and more.

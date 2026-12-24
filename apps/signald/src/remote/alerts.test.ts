@@ -1,6 +1,6 @@
 import { createDecipheriv, createECDH, hkdfSync, randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, readFileSync, statSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -18,11 +18,18 @@ import { loadConfig } from '../config.js';
 import { Store } from '../store/store.js';
 import { Alerts } from './alerts.js';
 import { Devices } from './devices.js';
-import { encryptPayload, isPushEndpoint, VapidKeys } from './webpush.js';
+import { encryptPayload, isPushEndpoint, isPushKey, VapidKeys } from './webpush.js';
 
 // A phone's alerts (#250). The clock is a variable, so holds and gaps pass without waiting.
 
 const b64 = (b: Buffer) => b.toString('base64url');
+
+/** A key of the right shape that's no point on the curve (#330). */
+function offCurve(p256dh: string): string {
+  const key = Buffer.from(p256dh, 'base64url');
+  key[64]! ^= 1;
+  return b64(key);
+}
 
 /** A browser's half of the exchange, which can read what signald seals for it. */
 function browser() {
@@ -121,7 +128,8 @@ function rig() {
   };
   const phone = browser();
   const sent: { url: string; init: RequestInit; text: string; size: number }[] = [];
-  const answers: (Response | Error)[] = [];
+  const answers: (Response | Error | Promise<Response>)[] = [];
+  const logged: string[] = [];
   const paired = new Set(['pixel']);
   const options = {
     path: join(home, 'alerts.json'),
@@ -129,7 +137,7 @@ function rig() {
     snapshot: () => state,
     deviceIds: () => [...paired],
     now: () => clock,
-    log: () => {},
+    log: (message: string) => void logged.push(message),
     fetch: async (url: string, init: RequestInit) => {
       const body = Buffer.from(init.body as Uint8Array);
       sent.push({ url, init, text: phone.open(body).text, size: body.length });
@@ -147,7 +155,7 @@ function rig() {
     clock += ms;
     await look();
   };
-  return { alerts, state, phone, sent, answers, paired, home, options, look, pass };
+  return { alerts, state, phone, sent, answers, logged, paired, home, options, look, pass };
 }
 
 const bodyOf = (s: { text: string }) => (JSON.parse(s.text) as { body: string }).body;
@@ -405,6 +413,65 @@ describe('what a phone hears', () => {
     expect(r.sent).toHaveLength(1);
   });
 
+  it('keeps a new subscription when a late 410 answers for the old one (#330)', async () => {
+    const r = rig();
+    r.alerts.subscribe('pixel', r.phone.target);
+    r.state.sessions = { a: session('a') };
+    let answer!: (res: Response) => void;
+    r.answers.push(new Promise((resolve) => (answer = resolve)));
+    await r.look();
+    const inFlight = r.pass(15_000);
+    // The browser swaps its subscription while the push to the old one is still out.
+    const endpoint = 'https://fcm.googleapis.com/fcm/send/new';
+    r.alerts.subscribe('pixel', { ...r.phone.target, endpoint });
+    answer(new Response(null, { status: 410 }));
+    await inFlight;
+    expect(r.alerts.status('pixel').subscribed).toBe(true);
+    expect(JSON.parse(readFileSync(r.options.path, 'utf8'))).toMatchObject([{ endpoint }]);
+    await r.pass(60_000);
+    expect(r.sent.map((s) => s.url)).toEqual([r.phone.target.endpoint, endpoint]);
+  });
+
+  it("outlives a saved key it can't use, and says so (#330)", async () => {
+    const r = rig();
+    r.alerts.subscribe('pixel', { ...r.phone.target, p256dh: offCurve(r.phone.target.p256dh) });
+    r.state.sessions = { a: session('a') };
+    await r.look();
+    await r.pass(15_000);
+    expect(r.sent).toHaveLength(0);
+    expect(r.logged).toEqual([expect.stringMatching(/^Couldn't encrypt for this phone/)]);
+    expect(r.alerts.status('pixel').lastError).toBe(r.logged[0]);
+    // Nothing is stuck: with a good key, the alert that couldn't go goes.
+    r.alerts.subscribe('pixel', r.phone.target);
+    await r.pass(45_000);
+    expect(r.sent).toHaveLength(1);
+  });
+
+  it("outlives an alerts.json it can't replace, and saves at the next change (#330)", async () => {
+    const r = rig();
+    r.alerts.subscribe('pixel', r.phone.target);
+    // A folder in the file's place fails the rename on every OS, as a held file does on Windows.
+    rmSync(r.options.path);
+    mkdirSync(r.options.path);
+    r.state.sessions = { a: session('a') };
+    await r.look();
+    await r.pass(15_000);
+    expect(r.sent).toHaveLength(1);
+    expect(r.logged).toEqual([expect.stringMatching(/^can't save until the next change: /)]);
+    // look() saves too, from a timer: here, on forgetting a session that stopped waiting.
+    r.state.sessions = {};
+    expect(() => r.alerts.look()).not.toThrow();
+    await r.pass(121_000);
+    expect(r.logged).toHaveLength(2);
+
+    rmSync(r.options.path, { recursive: true });
+    r.alerts.dismiss('pixel', 1);
+    expect(JSON.parse(readFileSync(r.options.path, 'utf8'))).toMatchObject([
+      { deviceId: 'pixel', seq: 1, dismissedThrough: 1, told: {} },
+    ]);
+    expect(r.logged).toHaveLength(2);
+  });
+
   it('sends nothing to a device no longer paired, and forgets its subscription', async () => {
     const r = rig();
     r.alerts.subscribe('pixel', r.phone.target);
@@ -539,6 +606,18 @@ describe('the routes', () => {
     expect(res.status).toBe(400);
   });
 
+  it("refuses a key that's no point on the curve, and keeps nothing (#330)", async () => {
+    const s = server();
+    const cookie = await s.pair();
+    const good = subscription();
+    const res = await s.remote(
+      '/api/alerts/subscribe',
+      json(cookie, { ...good, keys: { ...good.keys, p256dh: offCurve(good.keys.p256dh) } }),
+    );
+    expect(res.status).toBe(400);
+    expect(s.alerts.status(s.devices.list()[0]!.id).subscribed).toBe(false);
+  });
+
   it('refuses a cross-site request, even with the cookie', async () => {
     const s = server();
     const cookie = await s.pair();
@@ -574,6 +653,25 @@ describe('the routes', () => {
     expect(res.status).toBe(200);
     expect(s.alerts.status(id).subscribed).toBe(false);
   });
+});
+
+describe('isPushKey', () => {
+  const good = browser().target.p256dh;
+  const starting = (byte: number) => {
+    const key = Buffer.from(good, 'base64url');
+    key[0] = byte;
+    return b64(key);
+  };
+  it('takes what a browser gives', () => expect(isPushKey(good)).toBe(true));
+  it.each([
+    ['a point off the curve', offCurve(good)],
+    ['all zeros', b64(Buffer.alloc(65))],
+    ['a compressed point', b64(Buffer.from(starting(2), 'base64url').subarray(0, 33))],
+    // OpenSSL reads this form, but no browser writes it.
+    ['a hybrid point', starting(6 + (Buffer.from(good, 'base64url')[64]! & 1))],
+    ['padding', `${good}=`],
+    ['nothing', ''],
+  ])('refuses %s', (_what, key) => expect(isPushKey(key)).toBe(false));
 });
 
 describe('isPushEndpoint', () => {

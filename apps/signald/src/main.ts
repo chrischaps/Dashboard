@@ -1,6 +1,8 @@
 import { serve } from '@hono/node-server';
 import { basename, join } from 'node:path';
 import { claudeCli } from './actions/claude.js';
+import { endInterruptedActions } from './actions/interrupted.js';
+import { runReconciler } from './actions/reconcile.js';
 import { retireMinutes, retirer } from './actions/retire.js';
 import { runProcesses } from './actions/run-processes.js';
 import { endOrphanedSkillRuns, runsOf } from './actions/runs.js';
@@ -32,6 +34,13 @@ import { launchUrl } from './security.js';
 import { Alerts } from './remote/alerts.js';
 import { Devices } from './remote/devices.js';
 
+// #330: a background task that fails with nobody to catch it is a line in the log, not the end of
+// the daemon. A failed start still exits: Node reports this module's own errors another way.
+process.on('unhandledRejection', (reason) => {
+  const why = reason instanceof Error ? (reason.stack ?? reason.message) : String(reason);
+  console.log(`signald: a background task failed: ${why}`);
+});
+
 const config = loadConfig();
 // #158: the status line calls Signal's own copy of the usage hook, so it never names a
 // checkout. Copied on each start, the copy keeps up with this one.
@@ -51,6 +60,14 @@ const processes = runProcesses(store.db);
 const orphans = await endOrphanedSkillRuns(store, runsOf(store), processes);
 if (orphans.length > 0)
   console.log(`runs: ended ${orphans.length} skill run(s) the last signald left running`);
+// #327: and its one-shot actions (a sweep, a filing, a merge), which nothing here will finish.
+const interrupted = await endInterruptedActions({
+  store,
+  runs: runsOf(store),
+  vaultDir: () => configuredVault(config),
+});
+if (interrupted.length > 0)
+  console.log(`runs: ended ${interrupted.length} action(s) the last signald left running`);
 // Worktrees (#16): one collector, shared with the API so the Worktrees tab can ask for sizes.
 const worktrees = worktreesCollector();
 // The Vault (#18): the collector writes the index, the routes read it.
@@ -121,6 +138,8 @@ const collectors: Collector[] = config.fake
       }),
       skillsCollector(),
       usageCollector(),
+      // #327: ends or links the agent runs a restart or a missed session end left live.
+      runReconciler({ claude: claudeCli(), runs: runsOf(store), ready }),
       // Opt-in per project, read at startup like hydrateVault.
       retirer({
         after: (projectId) => retireAfter(projectId),

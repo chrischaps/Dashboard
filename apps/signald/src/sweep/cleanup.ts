@@ -13,6 +13,7 @@ import {
   type SweepItem,
   type SweepPlan,
   type SweepProgress,
+  type SweepReport,
   type Worktree,
 } from '@signal/shared';
 import type { Collector } from '../collectors/collector.js';
@@ -312,6 +313,8 @@ export function cleanupOnClose(options: CleanupOptions): Collector {
           args,
           status: 'running',
           skillId: skill?.id ?? null,
+          // What it's for, for a restart that has to finish this run from its files (#327).
+          result: { cleanup: { trigger: 'issue-closed', picks } },
           ...where,
         });
         try {
@@ -331,43 +334,13 @@ export function cleanupOnClose(options: CleanupOptions): Collector {
               const p = picks.find((x) => itemIds(plan, x).includes(r.id));
               if (p) seen.set(seenKey(p), { at, said: `skipped|${r.reason}`, finished: false });
             }
-          const mine = new Set(picks.map((p) => key(p.path)));
-          const kept = sweepKept({
-            // A plan of branches holds only the ones asked about.
-            items: plan.items.filter(
-              (i) => i.kind === 'branch' || mine.has(key(worktreeOf(i) ?? '')),
-            ),
-          });
-          const executed: SweepExecuted = { planRunId: run.id, report, kept, note: null };
-          const dir = options.vaultDir();
-          const onlyBranches = picks.every((p) => p.branch);
-          if (onlyBranches) {
-            // No note: the run keeps each name, commit and restore command.
-          } else if (!dir) executed.noteError = 'there is no Vault folder to write the note to';
-          else if (report.results.some((r) => r.outcome === 'done')) {
-            try {
-              const note = sweepNote({
-                plan,
-                report,
-                kept,
-                date: now(),
-                heading: 'Sweep on close',
-                why: whyLines(picks),
-              });
-              const path = (await writeSweepNote(dir, note)).replace(/\\/g, '/');
-              executed.note = {
-                title: note.title,
-                path,
-                obsidian: `obsidian://open?path=${encodeURIComponent(path)}`,
-              };
-            } catch (e) {
-              executed.noteError = e instanceof Error ? e.message : String(e);
-            }
-          }
-          const result: CleanupResult = { cleanup: { trigger: 'issue-closed', picks }, executed };
-          options.runs.finish(run.id, 'done', result);
+          options.runs.finish(
+            run.id,
+            'done',
+            await concludeCleanup({ vaultDir: options.vaultDir, now }, run.id, plan, picks, report),
+          );
           log(
-            (onlyBranches
+            (onlyBranches(picks)
               ? 'branches: '
               : `freed ${Math.round(Math.max(0, report.freedBytes) / 1024 ** 2)} MB: `) +
               report.results.map((r) => `${r.label ?? r.id} ${r.outcome}`).join(', '),
@@ -388,6 +361,51 @@ export function cleanupOnClose(options: CleanupOptions): Collector {
       return () => clearInterval(interval);
     },
   };
+}
+
+/**
+ * A cleanup's result from its executor's report: what stayed of the closed issues' worktrees,
+ * and a note in the Vault when anything but a branch went. Also how a restart finishes a cleanup whose report
+ * outlived signald (#327).
+ */
+export async function concludeCleanup(
+  deps: { vaultDir: () => string | null; now: () => Date },
+  runId: string,
+  plan: SweepPlan,
+  picks: CleanupPick[],
+  report: SweepReport,
+): Promise<CleanupResult> {
+  const mine = new Set(picks.map((p) => key(p.path)));
+  const kept = sweepKept({
+    // A plan of branches holds only the ones asked about (#337).
+    items: plan.items.filter((i) => i.kind === 'branch' || mine.has(key(worktreeOf(i) ?? ''))),
+  });
+  const executed: SweepExecuted = { planRunId: runId, report, kept, note: null };
+  // No note for branches alone: the run keeps each name, commit and restore command.
+  if (onlyBranches(picks)) return { cleanup: { trigger: 'issue-closed', picks }, executed };
+  const dir = deps.vaultDir();
+  if (!dir) executed.noteError = 'there is no Vault folder to write the note to';
+  else if (report.results.some((r) => r.outcome === 'done')) {
+    try {
+      const note = sweepNote({
+        plan,
+        report,
+        kept,
+        date: deps.now(),
+        heading: 'Sweep on close',
+        why: whyLines(picks),
+      });
+      const path = (await writeSweepNote(dir, note)).replace(/\\/g, '/');
+      executed.note = {
+        title: note.title,
+        path,
+        obsidian: `obsidian://open?path=${encodeURIComponent(path)}`,
+      };
+    } catch (e) {
+      executed.noteError = e instanceof Error ? e.message : String(e);
+    }
+  }
+  return { cleanup: { trigger: 'issue-closed', picks }, executed };
 }
 
 /**
@@ -464,6 +482,9 @@ const branchKey = (b: Pick<IssueBranch, 'projectId' | 'branch'>) =>
 /** What a pick is remembered by: its worktree's path, or its branch. */
 const seenKey = (p: CleanupPick) =>
   p.branch ? branchKey({ projectId: p.projectId, branch: p.branch }) : key(p.path);
+
+/** Whether a pass was about branches and no worktree (#337). */
+const onlyBranches = (picks: CleanupPick[]) => picks.length > 0 && picks.every((p) => p.branch);
 
 /** Notes the branch of every worktree tied to an issue, for when the worktree is gone (#337). */
 export function rememberBranches(state: Snapshot, known: Map<string, IssueBranch>): void {

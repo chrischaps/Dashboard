@@ -70,9 +70,16 @@ export function PrFocus({
   const diffBox = useRef<HTMLDivElement>(null);
   const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(new Set());
   const [current, setCurrent] = useState(-1);
-  const [picked, setPicked] = useState<Pick | null>(null);
+  // The rows a line comment is open on, and the patch they index into.
+  const [picking, setPicking] = useState<{ pick: Pick; patch: string | null } | null>(null);
   const [sinceReview, setSinceReview] = useState(false);
   const drafts = useDrafts(projectId, pr, detail?.headSha ?? null);
+
+  // A push that changes the file's diff moves its rows, so the open comment closes rather than
+  // land on another line (#329). One that leaves the file's diff alone leaves the comment be.
+  const patchOf = (path: string) => detail?.files.find((f) => f.path === path)?.patch ?? null;
+  if (picking && picking.patch !== patchOf(picking.pick.path)) setPicking(null);
+  const picked = picking?.pick ?? null;
 
   // The change since the last request for changes, once a commit landed after it.
   const review = known?.review ?? null;
@@ -103,15 +110,17 @@ export function PrFocus({
         ? {
             drafts: drafts.drafts,
             picked,
-            pick: (path, lines, index, extend) =>
-              setPicked((was) => pickRow(was, path, lines, index, extend)),
+            pick: (path, lines, index, extend) => {
+              const pick = pickRow(picked, path, lines, index, extend);
+              setPicking(pick && { pick, patch: patchOf(pick.path) });
+            },
             save: (body) => {
               const file = layout.find((f) => f.file.path === picked?.path);
               const spot = file && picked ? pickSpot(file.lines, picked) : null;
               if (spot) drafts.add(spot, body.trim());
-              setPicked(null);
+              setPicking(null);
             },
-            cancel: () => setPicked(null),
+            cancel: () => setPicking(null),
             edit: drafts.edit,
             remove: drafts.remove,
           }

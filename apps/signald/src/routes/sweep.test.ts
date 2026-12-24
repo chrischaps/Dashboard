@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } fro
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import {
   SWEEP_EXECUTES,
   isSweepExecuted,
@@ -20,6 +20,12 @@ import {
   type SweepPlan,
   type SweepReport,
 } from '@signal/shared';
+import {
+  INTERRUPTED_DRY_RUN,
+  INTERRUPTED_SWEEP,
+  endInterruptedActions,
+} from '../actions/interrupted.js';
+import { runsOf } from '../actions/runs.js';
 import { createApp } from '../app.js';
 import { staleSkillHint } from './sweep.js';
 import { loadConfig } from '../config.js';
@@ -472,6 +478,62 @@ describe('POST /api/sweep/execute', () => {
     expect(readFileSync(join(vault, `${result.note.title}.md`), 'utf8')).toContain(
       '## Kept, and why',
     );
+  });
+
+  describe('a restart mid-sweep (#327)', () => {
+    // The executor is a process of its own: signald goes down waiting on it, and it carries on.
+    // Let go after each test, so no reader of its progress outlives it to slow the ones below.
+    const hung: (() => void)[] = [];
+    afterEach(() => hung.splice(0).forEach((release) => release()));
+    const cutOff = async (o: { report?: string; dryRun?: boolean } = {}) => {
+      const t = setup({
+        during: (at) => {
+          if (o.report !== undefined) writeFileSync(at('-Report'), o.report, 'utf8');
+          return new Promise<void>((release) => hung.push(release));
+        },
+      });
+      const ask = { runId: 'plan-run', planHash: t.plan.planHash, ids: SAFE, dryRun: o.dryRun };
+      const { run } = (await (await t.post(ask)).json()) as { run: Run };
+      expect(t.store.run(run.id)!.status).toBe('running');
+      const deps = {
+        store: t.store,
+        runs: runsOf(t.store),
+        vaultDir: () => t.vault,
+        now: () => new Date(2026, 9, 29, 10, 5),
+      };
+      expect((await endInterruptedActions(deps)).map((r) => r.id)).toEqual([run.id]);
+      expect(await endInterruptedActions(deps)).toEqual([]);
+      return { ...t, run: t.store.run(run.id)! };
+    };
+
+    it('reads the report the executor wrote, and ends as the sweep would have', async () => {
+      const { run, vault } = await cutOff({ report: JSON.stringify(REPORT(planOf().planHash)) });
+      expect(run.status).toBe('done');
+      expect(isSweepExecuted(run.result)).toBe(true);
+      expect(run.result).toMatchObject({ planRunId: 'plan-run', report: { freedBytes: 9.2 * GB } });
+      expect(readdirSync(vault)).toEqual([
+        'Sweep - reclaimed 9.2 GB, kept 2 with work in them - 2026-10-29.md',
+      ]);
+    });
+
+    it.each([
+      ['no report', undefined],
+      ['half a report', '{"schema":"signal.sweep.re'],
+      ["another plan's report", JSON.stringify(REPORT('sha256:other'))],
+    ])(
+      'with %s, unlocks the panel and says the executor may have carried on',
+      async (_, report) => {
+        const { run, vault } = await cutOff({ report });
+        expect(run).toMatchObject({ status: 'failed', result: { error: INTERRUPTED_SWEEP } });
+        expect(INTERRUPTED_SWEEP).toContain('may have carried on');
+        expect(readdirSync(vault)).toEqual([]);
+      },
+    );
+
+    it('says a dry run removed nothing', async () => {
+      const { run } = await cutOff({ dryRun: true });
+      expect(run).toMatchObject({ status: 'failed', result: { error: INTERRUPTED_DRY_RUN } });
+    });
   });
 
   it('writes no note on a dry run', async () => {

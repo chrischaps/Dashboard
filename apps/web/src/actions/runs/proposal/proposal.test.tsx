@@ -278,4 +278,37 @@ describe('the panel', () => {
     expect(html).not.toContain('File epic + 3');
     expect(html).not.toContain('Ask again');
   });
+
+  it('locks while filing, and offers the rest when signald restarted under it (#327)', () => {
+    const hash = `sha256:${'1'.repeat(64)}`;
+    const soFar = {
+      repo: 'me/repo',
+      hash,
+      done: false,
+      epic: { key: 'epic', n: 200, title: 'Pinned projects', url: 'https://x/200' },
+      tickets: [{ key: 'a', n: 201, title: four.tickets[0]!.title, url: 'https://x/201' }],
+      links: { subIssues: 0, blockedBy: 0 },
+      assets: null,
+      createdLabels: [],
+      warnings: [],
+    };
+    const filing = (over: Partial<Run>) =>
+      view({
+        runs: {
+          'run-2': run({
+            id: 'run-2',
+            kind: 'action',
+            skillId: null,
+            args: ['request-work', 'file', 'me/repo', hash],
+            result: soFar,
+            ...over,
+          } as Partial<Run>),
+        },
+      });
+    expect(filing({ status: 'running' })).not.toContain('File the rest');
+    const error = 'signald restarted while it was being filed';
+    const html = filing({ status: 'failed', result: { ...soFar, error } });
+    expect(html).toContain(`Filing stopped after 2 of 4: ${error}. Filing again`);
+    expect(html).toContain('File the rest');
+  });
 });
