@@ -8,6 +8,7 @@ import {
   type SweepPhase,
   type SweepProgress,
   type SweepReport,
+  worktreesOf,
 } from '@signal/shared';
 import { signalFetch } from '../../../token';
 
@@ -91,8 +92,11 @@ export interface ReportSummary {
   ramFreedBytes: number;
   /** Bytes the dry run would free, from the plan's sizes. */
   wouldFreeBytes: number;
-  /** The worktrees that stayed and lost only their target/ (#254), or would on a dry run. */
-  targets: { count: number; bytes: number };
+  /**
+   * The target/ folders cleared from worktrees that stayed (#254), or that would be on a dry run,
+   * and how many worktrees they were in: one can have several (#349).
+   */
+  targets: { count: number; worktrees: number; bytes: number };
   /** The merged branches deleted, or that would be, and how many of them on origin (#337). */
   branches: { count: number; onOrigin: number };
 }
@@ -118,6 +122,7 @@ export function summaryOf(report: SweepReport): ReportSummary {
       .reduce((s, r) => s + (r.sizeBytes ?? 0), 0),
     targets: {
       count: targets.length,
+      worktrees: worktreesOf(targets),
       bytes: targets.reduce((s, r) => s + (r.sizeBytes ?? 0), 0),
     },
     branches: {

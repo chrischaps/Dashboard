@@ -470,8 +470,19 @@ Measured on 2026-11-05, with 128 GB free on C:, the inventory found 69 such fold
 - **Two questions to git.** `check-ignore -q target` says no for a folder that isn't ignored or that holds a tracked file. `ls-files -- target` tells those apart, so the plan can say which it was.
 - **A running process is read from its image too.** `cargo run` starts `target\debug\game.exe` by a relative path, so no command line names the worktree. `Get-ProcessesUsing` now also reads `ExecutablePath`, which makes every kind's check stricter.
 - **Bytes are counted once.** The worktree's `sizeBytes` leaves out a `target/` that has its own item (`evidence.targetBytes` says how much), so the drive bar, the totals and the kept groups still add up. A `safe` worktree has no such item: its `target/` goes with it, and its size is whole.
-- **Execution reuses phase 2's remover**, in its parallel pool. Each item is re-checked once a slot is free, so sessions, processes, claims and the lock are read as its delete starts, not when it was queued. Its path has to be the `target/` directly inside a linked worktree that git lists for its repo, so a plan forged to name a main checkout, or any other folder, deletes nothing. Its HEAD must not have moved since the plan.
+- **Execution reuses phase 2's remover**, in its parallel pool. Each item is re-checked once a slot is free, so sessions, processes, claims and the lock are read as its delete starts, not when it was queued. Its path has to be a `target/` that the inventory's own search finds in a linked worktree git lists for its repo, so a plan forged to name a main checkout, or any other folder, deletes nothing. Its HEAD must not have moved since the plan.
 - **The panel and the note show these apart.** They have their own strip group and kind filter (`Worktree target/ dirs`), and a line in the report. The note lists them under *Build output cleared, worktrees kept*, not under *Removed*.
+
+### Every build folder (#349)
+
+Sweep can't offer what it doesn't list. On 2026-12-24 a game repo's worktrees held 55 GB in `engine/target`, which counted as part of the worktree, so an open issue kept all of it. Another 17 GB was in `closeout-1984/SkiMountain` and `closeout-1818/SkiMountain`, clones one folder below `~/dev` that no plan mentioned.
+
+- **A worktree is searched as a main checkout is.** `Get-RepoTargets` finds the root `target/` and any git-ignored one beside a tracked `Cargo.toml` (#255), and now runs on worktrees too. Each is a `worktree-target` item, with its own id, size and verdict, and the worktree's `sizeBytes` leaves them all out.
+- **The executor searches again.** An item's path has to be one that search finds, live, in a linked worktree git lists. A link anywhere between the worktree and the folder keeps it.
+- **One worktree can have several items**, so cleanup on close hands over every `safe` one. It names no `review` one, since the executor takes that as a yes (#321). Counts of worktrees count worktrees, not items (`worktreesOf`).
+- **`Get-MainRepos` looks one folder further**, into plain folders only: a repo's or worktree's insides are its own, and a link would list a repo twice. A clone found there is named by its path from the root. Its worktrees and branches follow the same rules, and a branch on origin that it has checked out is now held.
+
+`nested-targets.test.ps1` proves each of these against a throwaway repo.
 
 ### Only cargo's folders, and only the one named (#326)
 

@@ -76,8 +76,9 @@ const RETRY_MS = 30 * 60_000;
  * decides what is safe: Sweep's do, in skills/sweep/scripts/lib.ps1.
  *
  * - `worktrees` (the default): the whole worktree when Sweep calls it safe (closed, clean, every
- *   commit merged, no claim, session, process or lock), else its `target/` when that is safe.
- * - `targets`: only the `target/`, which the inventory is asked to list on its own.
+ *   commit merged, no claim, session, process or lock), else each `target/` in it that is safe:
+ *   a game's worktree builds in `engine/target` as well (#349).
+ * - `targets`: only the `target/` folders, which the inventory is asked to list on their own.
  *
  * Then the branch (#337). While a worktree has it checked out Sweep keeps it, so signald remembers
  * which branch each issue's worktree was on, and once the worktree is gone, whoever removed it,
@@ -267,8 +268,11 @@ export function cleanupOnClose(options: CleanupOptions): Collector {
           const said = `${p.took ?? 'kept'}|${p.reason}`;
           if (seen.get(k)?.said !== said) changed.push(p);
           // A branch may have gone from one place and stayed in the other, so it's asked about
-          // again until the inventory finds nothing left of it.
-          seen.set(k, { at, said, finished: p.took !== null && !p.branch });
+          // again until the inventory finds nothing left of it. So is a worktree whose one target/
+          // went and whose other was held (#349): next time the held one is what's left to name.
+          const heldOne =
+            p.took === 'target' && targetsIn(plan, key(p.path)).some((i) => !isSafe(i));
+          seen.set(k, { at, said, finished: p.took !== null && !p.branch && !heldOne });
         }
         const ids = idsFor(plan, picks);
         // Held back for the same reason as last time: nothing new to say.
@@ -575,16 +579,15 @@ function worktreeOf(i: SweepItem): string | null {
 
 /**
  * What to take from each candidate's worktree, by Sweep's verdicts alone: the worktree if it's
- * safe and the project allows it, else its `target/` if that's safe, else nothing, with the
- * reason the plan gave for keeping it.
+ * safe and the project allows it, else every `target/` in it that's safe (#349), else nothing,
+ * with the reason the plan gave for keeping it.
  */
 export function pick(plan: Pick<SweepPlan, 'items'>, due: Candidate[]): CleanupPick[] {
   return due.map((c) => {
     const at = key(c.worktree.path);
     const wt = plan.items.find((i) => i.kind === 'worktree' && key(i.path) === at);
-    const tg = plan.items.find(
-      (i) => i.kind === 'worktree-target' && key(worktreeOf(i) ?? '') === at,
-    );
+    const targets = targetsIn(plan, at);
+    const safe = targets.filter(isSafe);
     const base = {
       path: c.worktree.path,
       label: wt?.label ?? c.worktree.path.split(/[\\/]/).pop() ?? c.worktree.path,
@@ -608,25 +611,36 @@ export function pick(plan: Pick<SweepPlan, 'items'>, due: Candidate[]): CleanupP
         reason: wt.reason,
         sizeBytes: (wt.sizeBytes ?? 0) + (num(wt.evidence.targetBytes) ?? 0),
       };
-    if (tg?.verdict === 'safe' && !tg.action.manual)
+    if (safe.length)
       return {
         ...base,
         took: 'target',
         verdict: 'safe',
-        reason: tg.reason,
-        sizeBytes: tg.sizeBytes ?? null,
+        reason: safe[0]!.reason,
+        sizeBytes: safe.some((i) => i.sizeBytes != null)
+          ? safe.reduce((n, i) => n + (i.sizeBytes ?? 0), 0)
+          : null,
       };
     // Held back: the target/'s reason when it has one (it's what would have gone), else the worktree's.
-    const why = tg ?? wt;
+    const why = targets[0] ?? wt;
     const reason =
-      !tg && wt.verdict === 'safe'
+      !targets.length && wt.verdict === 'safe'
         ? 'It has no target/ to clean, and its project keeps the worktree.'
         : why.reason;
     return { ...base, took: null, verdict: why.verdict, reason, sizeBytes: null };
   });
 }
 
-/** The plan items a pick hands to the executor. */
+/** Every `target/` item of the worktree at `at`, a `key` (#349). */
+const targetsIn = (plan: Pick<SweepPlan, 'items'>, at: string): SweepItem[] =>
+  plan.items.filter((i) => i.kind === 'worktree-target' && key(worktreeOf(i) ?? '') === at);
+
+const isSafe = (i: SweepItem) => i.verdict === 'safe' && !i.action.manual;
+
+/**
+ * The plan items a pick hands to the executor. Only safe ones: it takes a `target/` at review
+ * when it's named by id (#321), and nobody said yes to that here.
+ */
 function itemIds(plan: Pick<SweepPlan, 'items'>, p: CleanupPick): string[] {
   const at = key(p.path);
   if (p.took === 'branch')
@@ -636,8 +650,8 @@ function itemIds(plan: Pick<SweepPlan, 'items'>, p: CleanupPick): string[] {
   if (p.took === 'worktree')
     return plan.items.filter((i) => i.kind === 'worktree' && key(i.path) === at).map((i) => i.id);
   if (p.took === 'target')
-    return plan.items
-      .filter((i) => i.kind === 'worktree-target' && key(worktreeOf(i) ?? '') === at)
+    return targetsIn(plan, at)
+      .filter(isSafe)
       .map((i) => i.id);
   return [];
 }

@@ -400,7 +400,7 @@ describe("a kept worktree's target/ (#254)", () => {
     };
     const sum = summaryOf(report);
     expect(sum.done).toBe(3);
-    expect(sum.targets).toEqual({ count: 2, bytes: 20 * GB });
+    expect(sum.targets).toEqual({ count: 2, worktrees: 2, bytes: 20 * GB });
     const executed: SweepExecuted = { planRunId: 'plan', report, kept: [], note: null };
     const run = {
       id: 'x',
@@ -414,6 +414,20 @@ describe("a kept worktree's target/ (#254)", () => {
       <SweepView plan={withTargets} run={run} executions={[run]} />,
     );
     expect(html).toContain('cleared the target/ of 2 worktrees · 20.0 GB');
+
+    // A game's worktree has two (#349): two folders, one worktree.
+    const both: SweepReport = {
+      ...report,
+      results: [
+        { ...results[1]!, label: 'signal-86-1ee2/target' },
+        { ...results[3]!, label: 'signal-86-1ee2/engine/target' },
+      ],
+    };
+    expect(summaryOf(both).targets).toEqual({ count: 2, worktrees: 1, bytes: 20 * GB });
+    const again = { ...run, result: { ...executed, report: both } } as unknown as Run;
+    expect(
+      renderToStaticMarkup(<SweepView plan={withTargets} run={again} executions={[again]} />),
+    ).toContain('cleared 2 target/ folders in 1 worktree · 20.0 GB');
   });
 });
 

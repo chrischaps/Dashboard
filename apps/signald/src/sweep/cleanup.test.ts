@@ -108,6 +108,13 @@ function item(
   };
 }
 
+/** The same worktree's `engine/target`, which a game repo builds in too (#349). */
+function engineItem(n: number, verdict: SweepItem['verdict'], reason: string, bytes: number) {
+  const t = item('worktree-target', n, verdict, reason, bytes);
+  const at = (s: string) => s.replace(/target$/, 'engine/target');
+  return { ...t, id: at(t.id), label: at(t.label), path: at(t.path) };
+}
+
 /** A branch item as inventory.ps1 writes one (#337). */
 function branchItem(
   where: 'local' | 'origin',
@@ -297,6 +304,36 @@ describe('pick', () => {
     expect(idsFor(plan, picks)).toEqual([plan.items[1]!.id]);
   });
 
+  it('takes every safe target/ in a worktree, and none held at review (#349)', () => {
+    const plan = {
+      items: [
+        item('worktree', 218, 'review', '3 uncommitted file(s).', GB),
+        item('worktree-target', 218, 'safe', '#218 is closed…', 2 * GB),
+        engineItem(218, 'safe', '#218 is closed…', 11 * GB),
+        // The first is a link, and the engine's is the one to take.
+        item('worktree', 219, 'review', '1 commit(s) not in origin/main.', GB),
+        item('worktree-target', 219, 'keep', 'Its target/ is a link…', 0),
+        engineItem(219, 'safe', '#219 is closed…', 7 * GB),
+        // The executor takes review build output by name (#321), so it mustn't be named.
+        item('worktree', 220, 'review', '1 commit(s) not in origin/main.', GB),
+        item('worktree-target', 220, 'safe', '#220 is closed…', GB),
+        engineItem(220, 'review', "Couldn't read the state of #220.", 5 * GB),
+        // Both held: nothing goes.
+        item('worktree', 221, 'keep', 'A Claude session is open in it.', GB),
+        item('worktree-target', 221, 'keep', 'A Claude session is open in it.', GB),
+        engineItem(221, 'keep', 'A Claude session is open in it.', 5 * GB),
+      ],
+    };
+    const picks = pick(plan, due('worktrees', 218, 219, 220, 221));
+    expect(picks.map((p) => [p.issueN, p.took, p.sizeBytes])).toEqual([
+      [218, 'target', 13 * GB],
+      [219, 'target', 7 * GB],
+      [220, 'target', GB],
+      [221, null, null],
+    ]);
+    expect(idsFor(plan, picks)).toEqual([1, 2, 5, 7].map((i) => plan.items[i]!.id));
+  });
+
   it('keeps a worktree the inventory never listed', () => {
     const [p] = pick({ items: [] }, due('worktrees', 218));
     expect(p).toMatchObject({ took: null, verdict: null });
@@ -389,6 +426,61 @@ describe('cleanupOnClose', () => {
     await new Promise((r) => setTimeout(r, ms));
     await stop();
   }
+
+  it("clears a worktree's target/ and its engine/target, and comes back for one held (#349)", async () => {
+    const store = Store.open({ path: ':memory:' });
+    const state = fixture({ 218: 'closed', 219: 'closed' });
+    const items = [
+      item('worktree', 218, 'review', '1 commit(s) not in origin/main.', GB),
+      item('worktree-target', 218, 'safe', '#218 is closed.', 2 * GB),
+      engineItem(218, 'safe', '#218 is closed.', 11 * GB),
+      item('worktree', 219, 'review', '1 commit(s) not in origin/main.', GB),
+      item('worktree-target', 219, 'keep', 'Its target/ holds 1 file(s) git tracks.', GB),
+      engineItem(219, 'safe', '#219 is closed.', 5 * GB),
+    ];
+    const { calls, powershell } = setup(items, state);
+    let clock = new Date('2026-11-05T21:00:00').getTime();
+    const stop = await cleanupOnClose({
+      mode: flint,
+      powershell: async (args) => {
+        const out = await powershell(args);
+        // What the executor deleted is gone from the next plan.
+        if (calls.at(-1)!.script === 'execute.ps1') for (const i of [5, 2, 1]) items.splice(i, 1);
+        return out;
+      },
+      runs: runsOf(store),
+      dir: join(dir, 'sweep'),
+      vaultDir: () => null,
+      intervalMs: 20,
+      now: () => new Date(clock),
+      log: () => {},
+    }).start({ ...contextFor(store, 'cleanup'), snapshot: () => state });
+    const runs = () => Object.values(store.snapshot().runs).filter((r) => r.status === 'done');
+    await vi.waitFor(() => expect(runs()).toHaveLength(1), 10_000);
+
+    const executed = calls.find((c) => c.script === 'execute.ps1')!;
+    const ids = readFileSync(executed.args[executed.args.indexOf('-IdsFile') + 1]!, 'utf8');
+    expect(ids.split('\n')).toEqual([
+      'worktree-target:' + `${WT}/signal-218-ab12/target`.toLowerCase(),
+      'worktree-target:' + `${WT}/signal-218-ab12/engine/target`.toLowerCase(),
+      'worktree-target:' + `${WT}/signal-219-ab12/engine/target`.toLowerCase(),
+    ]);
+    expect(cleanupLine(runs()[0]!.result)).toContain(
+      'signal-218-ab12/target, signal-218-ab12/engine/target, signal-219-ab12/engine/target',
+    );
+    // Three folders, two worktrees.
+    expect(reclaimedSince(runs(), new Date(0)).worktrees).toBe(2);
+
+    // Half an hour on, 218 is done with; 219's other folder is named as kept.
+    clock += 31 * 60_000;
+    await vi.waitFor(() => expect(runs()).toHaveLength(2), 10_000);
+    await stop();
+    const later = runs().find((r) => (r.result as CleanupResult).executed === null)!;
+    expect((later.result as CleanupResult).cleanup.picks).toMatchObject([
+      { issueN: 219, took: null, reason: 'Its target/ holds 1 file(s) git tracks.' },
+    ]);
+    store.close();
+  });
 
   it('a cleanup signald restarted under is finished from its report (#327)', async () => {
     const store = Store.open({ path: ':memory:' });

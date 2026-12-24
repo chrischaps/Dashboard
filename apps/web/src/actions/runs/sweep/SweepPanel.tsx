@@ -434,9 +434,12 @@ function Swept({ executed, dryRun }: { executed: SweepExecuted; dryRun: boolean 
       </p>
       {sum.targets.count > 0 && (
         <p className="label sweep-noted">
-          {dryRun ? 'would clear' : 'cleared'} the target/ of {sum.targets.count}{' '}
-          {sum.targets.count === 1 ? 'worktree' : 'worktrees'} · {formatBytes(sum.targets.bytes)} ·
-          each worktree, its branch and its files stay
+          {dryRun ? 'would clear' : 'cleared'}{' '}
+          {sum.targets.count === sum.targets.worktrees
+            ? 'the target/ of'
+            : `${sum.targets.count} target/ folders in`}{' '}
+          {sum.targets.worktrees} {sum.targets.worktrees === 1 ? 'worktree' : 'worktrees'} ·{' '}
+          {formatBytes(sum.targets.bytes)} · each worktree, its branch and its files stay
         </p>
       )}
       {sum.branches.count > 0 && (
