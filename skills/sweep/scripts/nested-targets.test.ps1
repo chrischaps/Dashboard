@@ -182,7 +182,7 @@ try {
     Check ($r.verdict -eq 'safe') "  ...but not the target/ beside it: $($r.verdict), $($r.reason)"
 
     $o = Item 'repo-target' "$clone\engine\target"
-    Check ($o -and $o.verdict -eq 'keep' -and $o.sizeBytes -eq 2500 -and $o.label -ceq 'closeout-1/app/engine/target') "a clone one folder down is listed with its engine/target, by where it is: $($o.label), $($o.sizeBytes) bytes"
+    Check ($o -and $o.verdict -eq 'review' -and $o.sizeBytes -eq 2500 -and $o.label -ceq 'closeout-1/app/engine/target') "a clone one folder down is listed with its engine/target, by where it is: $($o.label), $($o.sizeBytes) bytes"
     Check ((Item 'repo-target' "$repo\engine\target").label -ceq 'app/engine/target') "  ...and a clone at the root is named as before: $((Item 'repo-target' "$repo\engine\target").label)"
     $o = Item 'worktree-target' "$($wt[8])\engine\target"
     Check ((Item 'worktree' $wt[8]).verdict -eq 'review' -and $o.verdict -eq 'safe') "  ...and its worktrees follow the same rules: $($o.verdict), $($o.reason)"

@@ -6,14 +6,15 @@
 .DESCRIPTION
   An item runs only if the plan marked it safe, its action isn't manual, and a fresh
   check right now still says safe with the same HEAD. The one exception is build output the
-  plan held at review (#321), a worktree's target/ or a cargo cache, whose only cost is a
+  plan held at review (#321), a checkout's target/ or a cargo cache, whose only cost is a
   rebuild: it runs when named in -Ids or -IdsFile, never under -AllSafe, and only while the
-  fresh check finds nothing that keeps it (a process, a session, a live lock or claim). Worktrees go through
+  fresh check finds nothing that keeps it (a process, a session, a live lock). Worktrees go through
   `git worktree remove` (never --force, never rm -rf) and `git worktree prune`, after the
   git-ignored folder links inside (pnpm's junctions) are unlinked, since git follows them.
   Cargo caches, and each git-ignored target/ inside a worktree being removed, are
-  deleted in parallel. So is each target/ of a worktree that stays (#254, #349), each after one more
-  look at sessions and processes as it starts; the worktree itself is never touched. Any of these
+  deleted in parallel. So is each target/ of a checkout that stays, a worktree (#254, #349) or a main
+  one (#350), each after one more look at sessions, processes and its last write as it starts; the
+  checkout itself is never touched. Any of these
   folders that holds a file cargo didn't make (#348) stays, looked for again right before each delete.
   A cold Unity Library or node_modules (#353) is deleted the same way, after its own check. It is
   never safe, so only a name in -Ids or -IdsFile takes it. Desktop sessions are never touched; they're listed for the
@@ -328,19 +329,22 @@ function Test-CacheStillSafe($Item, [switch]$ByYes) {
         $place = Get-LiveCachePlaces | Where-Object { $_.kind -eq 'worktree' -and (ConvertTo-NormPath $_.path) -eq (ConvertTo-NormPath $o.path) } | Select-Object -First 1
         $o.facts = Get-LiveWorktreeFacts $place.key $place.wt
     }
-    $e = [pscustomobject]@{ usedBy = @(Get-ProcessesUsing (Read-ProcessTable) $p); hoursSinceWrite = ((Get-Date) - (Get-LastWrite $p)).TotalHours; owners = $owners; foreign = (Get-ForeignFiles $p) }
+    $e = [pscustomobject]@{ usedBy = @(Get-ProcessesUsing (Read-ProcessTable) $p); hoursSinceWrite = ((Get-Date) - (Get-BuildLastWrite $p)).TotalHours; owners = $owners; foreign = (Get-ForeignFiles $p) }
     $vr = Get-CacheVerdict $e
     if (-not (Test-LiveVerdictRuns $vr[0] -ByYes:$ByYes)) { return "Now $($vr[0]): $($vr[1])" }
     return $null
 }
 
-# A target/ of a worktree that stays (#254). Whatever the plan's path and evidence say, it must
-# be one that the inventory's own search finds, live, in a linked worktree that git lists for this
-# repo: the target/ at its root, or a git-ignored one beside a tracked Cargo.toml (#349). So a
-# forged plan can't aim the deletion at a main checkout or anywhere else.
-function Test-WorktreeTargetStillSafe($Item, [switch]$Quick, [switch]$ByYes) {
+# A target/ of a checkout that stays, a worktree's (#254) or a main one's (#350). Whatever the plan's
+# path and evidence say, it must be one that the inventory's own search finds, live: the target/ at
+# the checkout's root, or a git-ignored one beside a tracked Cargo.toml (#349). The checkout must be
+# one too: a linked worktree that git lists for this repo, or a main checkout under the root. And an
+# item is only ever tried as its own kind, so a forged plan can't pass a main checkout's off as a
+# worktree's, nor aim the deletion anywhere else.
+function Test-TargetStillSafe($Item, [switch]$Quick, [switch]$ByYes) {
     $ev = $Item.evidence
     if (-not $ev.repoPath -or (Split-Path -Leaf $Item.path) -ne 'target') { return 'Not a target/ folder; refusing.' }
+    if ($Item.kind -eq 'repo-target') { return Test-MainTargetStillSafe $Item -ByYes:$ByYes }
     $k = Get-Fresh $ev.repoPath
     if ($Quick) {
         Update-RepoReads $k $ev.repoPath
@@ -349,22 +353,58 @@ function Test-WorktreeTargetStillSafe($Item, [switch]$Quick, [switch]$ByYes) {
     # The worktree that holds it: the deepest, should one be inside another.
     $wt = $wtCache[$k] | Where-Object { Test-PathWithin $Item.path $_.path } | Sort-Object { (ConvertTo-NormPath $_.path).Length } -Descending | Select-Object -First 1
     if (-not $wt) { return 'Not a target/ of a linked worktree of its repo; refusing.' }
-    if (-not (Test-Path -LiteralPath $Item.path)) { return 'Already gone.' }
-    $found = @(Get-RepoTargets $wt.path | Where-Object { (ConvertTo-NormPath $_.path) -eq (ConvertTo-NormPath $Item.path) }) | Select-Object -First 1
-    if (-not $found) { return "Not a target/ that git ignores beside a Cargo.toml it tracks in $(Split-Path -Leaf $wt.path); refusing." }
-    $t = Get-WorktreeTargetFacts $wt.path $found
-    if (-not $t) { return 'Already gone.' }
+    $found = Find-LiveTarget $Item $wt.path
+    if ($found.why) { return $found.why }
     # The same facts the worktree's own verdict reads (#277): whether it is still safe to remove
-    # decides whether a target/ written in the last day may go.
+    # decides whether a target/ written this week may go.
     $e = Get-LiveWorktreeFacts $k $wt -Fresh:$Quick
     $e | Add-Member -NotePropertyName worktreeSafe -NotePropertyValue ((Get-WorktreeVerdict $e)[0] -eq 'safe')
-    $vr = Get-WorktreeTargetVerdict $e $t
-    # A yes accepts a rebuild's cost (#321), not a delete under a build nobody could look for (#325).
-    if ($vr[0] -ne 'keep' -and -not $e.sessionsKnown) { return "Now review: $SessionsUnread" }
-    if (-not (Test-LiveVerdictRuns $vr[0] -ByYes:$ByYes)) { return "Now $($vr[0]): $($vr[1])" }
+    $why = Test-TargetVerdictHolds $Item $e $found.facts $wt.head -ByYes:$ByYes
+    if ($why) { return $why }
     # Only the lock the plan showed, and called dead, is passed over (#256).
     if ($wt.locked -and $wt.lockReason -cne $ev.lockReason) { return "It was locked since the plan: $($wt.lockReason)" }
-    if ($wt.head -ne $ev.head) { return "HEAD moved since the plan, so someone is working here ($("$($ev.head)".Substring(0,8)) -> $($wt.head.Substring(0,8)))." }
+    return $null
+}
+
+# A main checkout's (#350). It has no claim, issue or lock to read, so every look at it is a whole
+# one: its worktrees, whose sessions aren't its own, one process table, and the sessions.
+function Test-MainTargetStillSafe($Item, [switch]$ByYes) {
+    $repo = Get-MainRepos $planObj.root | Where-Object { (ConvertTo-NormPath $_) -eq (ConvertTo-NormPath $Item.evidence.repoPath) } | Select-Object -First 1
+    if (-not $repo) { return "Not a target/ of a main checkout under $($planObj.root); refusing." }
+    $found = Find-LiveTarget $Item $repo
+    if ($found.why) { return $found.why }
+    $worktrees = @(Read-WorktreeList $repo | ForEach-Object { $_.path })
+    $liveTable = Read-ProcessTable
+    $e = Get-MainCheckoutFacts $repo $worktrees $liveTable (Read-Sessions $liveTable)
+    return Test-TargetVerdictHolds $Item $e $found.facts $e.head -ByYes:$ByYes
+}
+
+# The live facts of the target/ an item names in a checkout, or why there are none.
+function Find-LiveTarget($Item, [string]$Checkout) {
+    if (-not (Test-Path -LiteralPath $Item.path)) { return [pscustomobject]@{ why = 'Already gone.'; facts = $null } }
+    $found = @(Get-RepoTargets $Checkout | Where-Object { (ConvertTo-NormPath $_.path) -eq (ConvertTo-NormPath $Item.path) }) | Select-Object -First 1
+    if (-not $found) { return [pscustomobject]@{ why = "Not a target/ that git ignores beside a Cargo.toml it tracks in $(Split-Path -Leaf $Checkout); refusing."; facts = $null } }
+    $t = Get-TargetFacts $Checkout $found
+    return [pscustomobject]@{ why = $(if ($t) { $null } else { 'Already gone.' }); facts = $t }
+}
+
+# The one rule on live facts, and what the plan showed that has to be as it was.
+function Test-TargetVerdictHolds($Item, $E, $T, [string]$Head, [switch]$ByYes) {
+    $vr = Get-TargetVerdict $E $T
+    # A yes accepts a rebuild's cost (#321), not a delete under a build nobody could look for (#325).
+    if ($vr[0] -ne 'keep' -and -not $E.sessionsKnown) { return "Now review: $SessionsUnread" }
+    if (-not (Test-LiveVerdictRuns $vr[0] -ByYes:$ByYes)) { return "Now $($vr[0]): $($vr[1])" }
+    if ($Head -ne "$($Item.evidence.head)") {
+        $short = { param([string]$h) if ($h) { $h.Substring(0, [math]::Min(8, $h.Length)) } else { 'none' } }
+        return "HEAD moved since the plan, so someone is working here ($(& $short $Item.evidence.head) -> $(& $short $Head))."
+    }
+    # A build that began since the plan stops the delete however the rule reads (#350): a closed
+    # issue's target/ and one run by a yes may both be fresh, so their verdict says nothing about it.
+    $planned = $Item.evidence.lastWriteAt
+    $at = [DateTimeOffset]::MinValue
+    if ($planned -is [datetime]) { $at = [DateTimeOffset]$planned }
+    elseif (-not [DateTimeOffset]::TryParse("$planned", [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$at)) { return "The plan doesn't say when it was last written, so a build since then couldn't be seen." }
+    if ([DateTimeOffset]::Parse($T.lastWriteAt, [Globalization.CultureInfo]::InvariantCulture) -gt $at) { return "Written since the plan ($(([DateTimeOffset]::Parse($T.lastWriteAt)).LocalDateTime.ToString('HH:mm:ss'))), so someone may be building in it." }
     return $null
 }
 
@@ -568,7 +608,8 @@ foreach ($i in $wanted) {
     if ($i.action.manual) { Add-Result $i 'manual' $i.action.note; continue }
     $why = $(switch ($i.kind) {
         'worktree'    { Test-WorktreeStillSafe $i }
-        'worktree-target' { Test-WorktreeTargetStillSafe $i -ByYes:$byYes }
+        'worktree-target' { Test-TargetStillSafe $i -ByYes:$byYes }
+        'repo-target' { Test-TargetStillSafe $i -ByYes:$byYes }
         'cargo-cache' { Test-CacheStillSafe $i -ByYes:$byYes }
         'project-cache' { Test-ProjectCacheMayGo $i -ByYes:$byYes }
         'session'     { Test-SessionStillSafe $i $sessionRead }
@@ -609,7 +650,7 @@ else {
         elseif ($i.kind -eq 'worktree' -and $i.action.type -eq 'worktree-remove') {
             # A link is left for phase 3, which unlinks it.
             foreach ($t in @(Get-RepoTargets $i.path)) {
-                $f = Get-WorktreeTargetFacts $i.path $t
+                $f = Get-TargetFacts $i.path $t
                 if ($f -and $f.ignored -and -not $f.isLink) { [void]$toDelete.Add($t.path); $targetLabels[(ConvertTo-NormPath $t.path)] = "$(Split-Path -Leaf $i.path)/$(if ($t.dir) { "$($t.dir)/" })target" }
             }
         }
@@ -689,11 +730,11 @@ else {
         }
     }
 
-    # The target/ of each worktree that stays (#254), in parallel too. Sessions and processes
+    # The target/ of each checkout that stays (#254, #350), in parallel too. Sessions and processes
     # are read again only once a slot is free, so that look is the last thing before the delete,
     # not something a long queue has made stale. A deleted target/ under a live build is the one
     # thing this can do wrong.
-    function Remove-CheckedFolders($Items, [scriptblock]$Check, [string]$Done, [string]$Failed) {
+    function Remove-CheckedFolders($Items, [scriptblock]$Check, [scriptblock]$Done, [string]$Failed) {
         $folderJobs = New-Object System.Collections.ArrayList
         $stepN = 0
         foreach ($i in $Items) {
@@ -701,6 +742,7 @@ else {
             # Counted as each one starts; the wait below settles them.
             Step-SweepProgress ($stepN++) $i.label
             $sw = [Diagnostics.Stopwatch]::StartNew()
+            if ($env:SWEEP_TEST_BEFORE_FOLDER) { & $env:SWEEP_TEST_BEFORE_FOLDER $i.path }
             $why = & $Check $i
             if ($why) { Add-Result $i 'skipped' $why $sw.ElapsedMilliseconds $sw.ElapsedMilliseconds; Say "  skip  $($i.label): $why" 'Yellow'; continue }
             $ps = [powershell]::Create(); $ps.RunspacePool = $pool
@@ -713,21 +755,21 @@ else {
             $r = @($j.PS.EndInvoke($j.H)) | Select-Object -First 1
             $j.PS.Dispose()
             Say ("    {0} {1} ({2:N0} s)" -f $(if ($r.Gone) { 'gone' } else { 'LEFT' }), $j.Item.path, ($r.Ms / 1000)) $(if ($r.Gone) { 'DarkGray' } else { 'Red' })
-            if ($r.Gone) { Add-Result $j.Item 'done' $Done ($j.CheckMs + $r.Ms) $j.CheckMs }
+            if ($r.Gone) { Add-Result $j.Item 'done' (& $Done $j.Item) ($j.CheckMs + $r.Ms) $j.CheckMs }
             else { Add-Result $j.Item 'failed' "Some files could not be deleted (in use?). $Failed" ($j.CheckMs + $r.Ms) $j.CheckMs }
         }
     }
 
-    Phase 'worktree targets'
-    $targets = @($approved | Where-Object { $_.kind -eq 'worktree-target' })
+    Phase 'targets'
+    $targets = @($approved | Where-Object { $_.kind -in 'worktree-target', 'repo-target' })
     Start-SweepPhase 'targets' $targets.Count
-    Remove-CheckedFolders $targets { param($i) Test-WorktreeTargetStillSafe $i -Quick -ByYes:(Test-SweepByYes $i) } 'Deleted the build output; the worktree stays.' 'The next build rebuilds what went.'
+    Remove-CheckedFolders $targets { param($i) Test-TargetStillSafe $i -Quick -ByYes:(Test-SweepByYes $i) } { param($i) "Deleted the build output; the $(if ($i.kind -eq 'repo-target') { 'checkout' } else { 'worktree' }) stays." } 'The next build rebuilds what went.'
 
     # Unity Library and node_modules folders somebody named (#353), the same way.
     Phase 'project caches'
     $projects = @($approved | Where-Object { $_.kind -eq 'project-cache' })
     Start-SweepPhase 'projects' $projects.Count
-    Remove-CheckedFolders $projects { param($i) Test-ProjectCacheMayGo $i -ByYes:(Test-SweepByYes $i) } 'Deleted; the project stays.' 'A reimport or an install brings back what went.'
+    Remove-CheckedFolders $projects { param($i) Test-ProjectCacheMayGo $i -ByYes:(Test-SweepByYes $i) } { 'Deleted; the project stays.' } 'A reimport or an install brings back what went.'
     $pool.Close()
 
     # ------------------------------------------------------------ phase 3: worktrees, one at a time

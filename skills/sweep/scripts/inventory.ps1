@@ -305,7 +305,7 @@ foreach ($w in $worktrees) {
     # no such item: its target/ goes with it. Bytes are counted once, on whichever item owns them,
     # so the worktree's size leaves out every target/ that has an item, and every total still adds up.
     $targetsOnly = $targetsFor.ContainsKey((ConvertTo-NormPath $w.wt.path))
-    $targets = @(if (($vr[0] -ne 'safe' -or $targetsOnly) -and -not $gone) { foreach ($t in $w.targets) { Get-WorktreeTargetFacts $w.wt.path $t } }) | Where-Object { $_ }
+    $targets = @(if (($vr[0] -ne 'safe' -or $targetsOnly) -and -not $gone) { foreach ($t in $w.targets) { Get-TargetFacts $w.wt.path $t } }) | Where-Object { $_ }
     $targetBytes = $null
     foreach ($t in $targets) {
         $b = $(if ($t.isLink) { $null } else { SizeOf $t.path })
@@ -340,7 +340,7 @@ foreach ($w in $worktrees) {
     })
     $e | Add-Member -NotePropertyName worktreeSafe -NotePropertyValue ($vr[0] -eq 'safe')
     foreach ($target in $targets) {
-        $tv = Get-WorktreeTargetVerdict $e $target
+        $tv = Get-TargetVerdict $e $target
         [void]$items.Add([ordered]@{
             id = "worktree-target:$(ConvertTo-NormPath $target.path)"; kind = 'worktree-target'; verdict = $tv[0]; reason = $tv[1]
             label = "$(Split-Path -Leaf $w.wt.path)/$(if ($target.dir) { "$($target.dir)/" })target"; path = $target.path; repo = "$($w.repo.owner)/$($w.repo.name)"
@@ -371,7 +371,7 @@ $cachePlaces = @($worktrees | ForEach-Object {
         [pscustomobject]@{ path = $_.wt.path; kind = 'worktree'; label = (Split-Path -Leaf $_.wt.path); facts = $factsByPath[(ConvertTo-NormPath $_.wt.path)] }
     }) + @($repos.Values | ForEach-Object { [pscustomobject]@{ path = $_.path; kind = 'repo'; label = (Get-RepoLabel $_.path $Root); facts = $null } })
 foreach ($c in $caches) {
-    $last = Get-LastWrite $c
+    $last = Get-BuildLastWrite $c
     $owners = @(Resolve-CacheOwners (Get-CacheSources $c) $cachePlaces)
     $e = [pscustomobject]@{ usedBy = @(Get-ProcessesUsing $table $c); hoursSinceWrite = ($now - $last).TotalHours; owners = $owners; foreign = (Get-ForeignFiles $c) }
     $vr = Get-CacheVerdict $e
@@ -410,28 +410,32 @@ foreach ($c in $projectCaches) {
     })
 }
 
+# A main checkout's build output, by the same rule as a worktree's (#350).
+$worktreePaths = @($worktrees | ForEach-Object { $_.wt.path })
+$mainFacts = @{}
 foreach ($rt in $repoTargets) {
-    $t = $rt.path
     $info = $rt.repo
-    $repoName = Get-RepoLabel $info.path $Root
-    if ($rt.dir) {
-        $reason = "Information only: the main checkout's build output for $($rt.dir)/. To clean it, run ``cargo clean`` in $($rt.dir)/ yourself, not in the repo root."
-        $label = "$repoName/$($rt.dir)/target"
-    } else {
-        $reason = 'Information only: the main checkout''s build output. Run `cargo clean` in the repo yourself if you want it back.'
-        $label = "$repoName/target"
-    }
-    # `cargo clean` empties the whole folder, so it is no advice for one that holds more (#348).
-    $foreign = Get-ForeignFiles $t
-    $hold = Get-ForeignHold $foreign 'It'
-    if ($hold) { $reason = "Information only: the main checkout's build output, and more. $hold ``cargo clean`` would delete them too, so move them out first." }
+    $rk = ConvertTo-NormPath $info.path
+    if (-not $mainFacts.ContainsKey($rk)) { $mainFacts[$rk] = Get-MainCheckoutFacts $info.path $worktreePaths $table $sessionRead }
+    $e = $mainFacts[$rk]
+    $t = Get-TargetFacts $info.path $rt
+    if (-not $t) { continue }
+    $vr = Get-TargetVerdict $e $t
     [void]$items.Add([ordered]@{
-        id = "repo-target:$(ConvertTo-NormPath $t)"; kind = 'repo-target'; verdict = 'keep'
-        reason = $reason
-        label = $label; path = $t; repo = "$($info.owner)/$($info.name)"; issue = $null
-        sizeBytes = (SizeOf $t); ramBytes = $null
-        evidence = [ordered]@{ lastWriteAt = (Get-LastWrite $t).ToString('o'); files = (FilesOf $t); foreignCount = $foreign.Count; foreignBytes = $foreign.Bytes; foreignSample = $foreign.Sample }
-        action = [ordered]@{ type = 'cargo-clean'; manual = $true; command = @('cargo', 'clean', '--manifest-path', (Join-Path (Split-Path -Parent $t) 'Cargo.toml')); note = 'Never run by Sweep.' }
+        id = "repo-target:$(ConvertTo-NormPath $t.path)"; kind = 'repo-target'; verdict = $vr[0]; reason = $vr[1]
+        label = "$(Get-RepoLabel $info.path $Root)/$(if ($rt.dir) { "$($rt.dir)/" })target"; path = $t.path; repo = "$($info.owner)/$($info.name)"; issue = $null
+        sizeBytes = $(if ($t.isLink) { $null } else { SizeOf $t.path }); ramBytes = $null
+        evidence = [ordered]@{
+            repoPath = $info.path; head = $e.head
+            isLink = $t.isLink; ignored = $t.ignored; trackedCount = $t.trackedCount
+            foreignCount = $t.foreign.Count; foreignBytes = $t.foreign.Bytes; foreignSample = $t.foreign.Sample
+            lastWriteAt = $t.lastWriteAt
+            hoursSinceWrite = $(if ($null -ne $t.hoursSinceWrite) { [math]::Round($t.hoursSinceWrite, 1) } else { $null })
+            usedBy = $e.usedBy; sessionsKnown = $e.sessionsKnown
+            liveSessions = @($e.liveSessions | ForEach-Object { [ordered]@{ sessionId = $_.sessionId; name = $_.name; status = $_.status } })
+            files = $(if (-not $t.isLink) { FilesOf $t.path } else { $null })
+        }
+        action = [ordered]@{ type = 'delete-dir'; manual = $false; command = @(); note = 'Only the build output: the checkout, its branches and its files stay, and the next build there starts cold.' }
     })
 }
 

@@ -270,9 +270,45 @@ describe("a kept worktree's target/ (#254)", () => {
     action: { type: 'delete-dir', manual: false, command: ['cmd', '/c', 'rd'], note: '' },
   });
 
-  it('is one Sweep runs, unlike a repo target/', () => {
+  it('is one Sweep runs, as a main checkout’s is (#350), and Claude data is not', () => {
     expect(sweepRuns(target) && SWEEP_EXECUTES.includes(target.kind)).toBe(true);
-    expect(SWEEP_EXECUTES).not.toContain('repo-target');
+    expect(SWEEP_EXECUTES).toContain('repo-target');
+    expect(SWEEP_EXECUTES).not.toContain('claude-data');
+  });
+
+  it('is told from a main checkout’s in the note and in what was kept (#350)', () => {
+    const main = item({
+      id: 'repo-target:c:/dev/keepitwarm/engine/target',
+      kind: 'repo-target',
+      verdict: 'safe',
+      label: 'KeepItWarm/engine/target',
+      sizeBytes: 17 * GB,
+      action: { type: 'delete-dir', manual: false, command: [], note: '' },
+    });
+    const young = item({
+      ...main,
+      id: 'repo-target:c:/dev/flint/target',
+      verdict: 'review',
+      label: 'Flint/target',
+      reason:
+        'Written 3 days ago in a main checkout, so a rebuild may cost whoever is working there.',
+    });
+    const plan = planOf([...ITEMS, main, young]);
+    const report = REPORT(plan.planHash);
+    report.results = [
+      ...report.results,
+      { ...main, outcome: 'done', reason: 'Deleted the build output; the checkout stays.' },
+    ];
+    const kept = sweepKept(plan);
+    expect(kept.find((k) => k.labels.includes('Flint/target'))).toMatchObject({
+      holdsWork: false,
+      why: 'a main checkout built this week',
+    });
+    const { markdown } = sweepNote({ plan, report, kept, date: new Date(2026, 11, 24, 10, 5) });
+    expect(markdown).toContain('0 worktree target/ cleared, 1 main checkout target/ cleared');
+    expect(markdown).toContain('## Build output cleared, main checkouts kept: 17.0 GB');
+    expect(markdown).toContain('| KeepItWarm/engine/target | 17.0 GB |');
+    expect(markdown).not.toContain('worktrees kept:');
   });
 
   it('is grouped by its reason, and never counts as work kept', () => {
@@ -862,6 +898,26 @@ describe.skipIf(process.platform !== 'win32')("Sweep's nested build output", () 
   }, 300_000);
 });
 
+// A main checkout's build output goes after a week with nobody in it, by the same rule as a
+// worktree's (skills/sweep/scripts/idle-targets.test.ps1, #350).
+describe.skipIf(process.platform !== 'win32')("Sweep's idle build output", () => {
+  it('goes from a main checkout after a week, and stays while anyone is in it', async () => {
+    const test = join(SCRIPTS, 'idle-targets.test.ps1');
+    expect(existsSync(test)).toBe(true);
+    const out = await spawn('powershell.exe', [
+      '-NoProfile',
+      '-NonInteractive',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-File',
+      test,
+    ]);
+    if (out.exitCode !== 0) console.log(out.stdout, out.stderr);
+    expect(out.stdout).toMatch(/\d+ passed\s*$/);
+    expect(out.exitCode).toBe(0);
+  }, 300_000);
+});
+
 // Only a branch a pull request merged is ever deleted, and only at the commit it merged; and one
 // worktree's work is proved merged or named (skills/sweep/scripts/branches.test.ps1, #337).
 describe.skipIf(process.platform !== 'win32')("Sweep's branches", () => {
@@ -1010,7 +1066,9 @@ describe('review build output, on a yes (#321)', () => {
     for (const i of ITEMS) if (i.verdict === 'review') expect(sweepRunsByYes(i)).toBe(false);
     expect(sweepRunsByYes({ ...FRESH_TARGET, verdict: 'keep' })).toBe(false);
     expect(sweepRunsByYes({ ...FRESH_TARGET, verdict: 'safe' })).toBe(false);
-    expect(sweepRunsByYes({ ...FRESH_TARGET, kind: 'repo-target' })).toBe(false);
+    // A main checkout's too (#350), but never what only the user can do.
+    expect(sweepRunsByYes({ ...FRESH_TARGET, kind: 'repo-target' })).toBe(true);
+    expect(sweepRunsByYes({ ...FRESH_TARGET, kind: 'claude-data' })).toBe(false);
     expect(
       sweepRunsByYes({ ...FRESH_TARGET, action: { ...FRESH_TARGET.action, manual: true } }),
     ).toBe(false);

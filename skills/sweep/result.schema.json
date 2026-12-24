@@ -135,7 +135,6 @@
             "branch-delete",
             "claude-stop",
             "close-in-app",
-            "cargo-clean",
             "claude-purge"
           ]
         },
@@ -409,26 +408,29 @@
             "properties": { "kind": { "const": "worktree-target" }, "verdict": { "const": "safe" } }
           },
           "then": {
-            "description": "The invariant: a safe target/ is git-ignored, holds nothing tracked and nothing cargo didn't make (#348), isn't a link, and nothing is using it, with no live claim and no lock but a gone session's; and it hasn't been written for a day, or its worktree is itself safe to remove (#277), or its issue is closed (#300).",
+            "description": "The invariant: a safe target/ is git-ignored, holds nothing tracked and nothing cargo didn't make (#348), isn't a link, and nothing is using it, with no lock but a gone session's; and it hasn't been written for a week, whatever its issue or a claim says (#350), or its worktree is itself safe to remove (#277), or its issue is closed with no live claim (#300), or it is tied to no issue and a day old.",
             "properties": {
               "evidence": {
                 "allOf": [
                   {
                     "anyOf": [
-                      { "properties": { "hoursSinceWrite": { "type": "number", "minimum": 24 } } },
+                      { "properties": { "hoursSinceWrite": { "type": "number", "minimum": 168 } } },
                       { "properties": { "worktreeVerdict": { "const": "safe" } } },
                       {
-                        "required": ["issueClosed"],
-                        "properties": { "issueClosed": { "const": true } }
-                      }
-                    ]
-                  },
-                  {
-                    "anyOf": [
-                      { "properties": { "claim": { "const": null } } },
+                        "required": ["issueClosed", "claimLive"],
+                        "properties": {
+                          "claimsKnown": { "const": true },
+                          "issueClosed": { "const": true },
+                          "claimLive": { "const": false }
+                        }
+                      },
                       {
-                        "required": ["claimLive"],
-                        "properties": { "claimLive": { "const": false } }
+                        "required": ["issueNumber"],
+                        "properties": {
+                          "claimsKnown": { "const": true },
+                          "issueNumber": { "const": null },
+                          "hoursSinceWrite": { "type": "number", "minimum": 24 }
+                        }
                       }
                     ]
                   },
@@ -450,7 +452,66 @@
                   "ignored": { "const": true },
                   "trackedCount": { "const": 0 },
                   "foreignCount": { "const": 0 },
-                  "claimsKnown": { "const": true },
+                  "usedBy": { "maxItems": 0 },
+                  "sessionsKnown": { "const": true },
+                  "liveSessions": { "maxItems": 0 }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "repo-target" } } },
+          "then": {
+            "description": "A target/ of a main checkout (#350): the one at its root, or one deeper in such as engine/target (#255). It has no issue, claim or lock; usedBy and liveSessions are the whole checkout's, less those in a worktree inside it.",
+            "properties": {
+              "action": {
+                "properties": { "type": { "const": "delete-dir" }, "manual": { "const": false } }
+              },
+              "evidence": {
+                "required": [
+                  "repoPath",
+                  "head",
+                  "isLink",
+                  "ignored",
+                  "trackedCount",
+                  "foreignCount",
+                  "foreignBytes",
+                  "foreignSample",
+                  "lastWriteAt",
+                  "hoursSinceWrite",
+                  "usedBy",
+                  "sessionsKnown",
+                  "liveSessions"
+                ],
+                "properties": {
+                  "head": { "type": ["string", "null"] },
+                  "trackedCount": { "type": ["integer", "null"] },
+                  "foreignCount": { "type": ["integer", "null"] },
+                  "foreignBytes": { "type": ["integer", "null"] },
+                  "foreignSample": { "type": "array", "items": { "type": "string" } },
+                  "hoursSinceWrite": { "type": ["number", "null"] },
+                  "sessionsKnown": { "type": "boolean" },
+                  "liveSessions": { "type": "array", "items": { "type": "object" } }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "kind": { "const": "repo-target" }, "verdict": { "const": "safe" } }
+          },
+          "then": {
+            "description": "The invariant: a main checkout's safe target/ is git-ignored build output and nothing else, hasn't been written for a week, and nobody is in the checkout (#350).",
+            "properties": {
+              "evidence": {
+                "properties": {
+                  "isLink": { "const": false },
+                  "ignored": { "const": true },
+                  "trackedCount": { "const": 0 },
+                  "foreignCount": { "const": 0 },
+                  "hoursSinceWrite": { "type": "number", "minimum": 168 },
                   "usedBy": { "maxItems": 0 },
                   "sessionsKnown": { "const": true },
                   "liveSessions": { "maxItems": 0 }
@@ -713,7 +774,7 @@
           }
         },
         {
-          "if": { "properties": { "kind": { "enum": ["repo-target", "claude-data"] } } },
+          "if": { "properties": { "kind": { "const": "claude-data" } } },
           "then": {
             "properties": {
               "verdict": { "enum": ["keep", "review"] },

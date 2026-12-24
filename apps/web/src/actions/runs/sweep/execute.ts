@@ -97,18 +97,22 @@ export interface ReportSummary {
    * and how many worktrees they were in: one can have several (#349).
    */
   targets: { count: number; worktrees: number; bytes: number };
+  /** The same from main checkouts (#350). */
+  mainTargets: { count: number; bytes: number };
   /** The merged branches deleted, or that would be, and how many of them on origin (#337). */
   branches: { count: number; onOrigin: number };
 }
 
 export function summaryOf(report: SweepReport): ReportSummary {
   const n = (o: string) => report.results.filter((r) => r.outcome === o).length;
-  const targets = report.results.filter(
-    (r) => r.kind === 'worktree-target' && (r.outcome === 'done' || r.outcome === 'would-run'),
-  );
-  const branches = report.results.filter(
-    (r) => r.kind === 'branch' && (r.outcome === 'done' || r.outcome === 'would-run'),
-  );
+  const cleared = (kind: string) =>
+    report.results.filter(
+      (r) => r.kind === kind && (r.outcome === 'done' || r.outcome === 'would-run'),
+    );
+  const bytesOf = (rs: SweepReport['results']) => rs.reduce((s, r) => s + (r.sizeBytes ?? 0), 0);
+  const targets = cleared('worktree-target');
+  const mainTargets = cleared('repo-target');
+  const branches = cleared('branch');
   return {
     done: n('done'),
     skipped: n('skipped'),
@@ -123,8 +127,9 @@ export function summaryOf(report: SweepReport): ReportSummary {
     targets: {
       count: targets.length,
       worktrees: worktreesOf(targets),
-      bytes: targets.reduce((s, r) => s + (r.sizeBytes ?? 0), 0),
+      bytes: bytesOf(targets),
     },
+    mainTargets: { count: mainTargets.length, bytes: bytesOf(mainTargets) },
     branches: {
       count: branches.length,
       onOrigin: branches.filter((r) => r.id.startsWith('branch:origin:')).length,

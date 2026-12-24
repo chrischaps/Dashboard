@@ -1154,16 +1154,47 @@ function Get-LastWrite([string]$Dir) {
     return $latest
 }
 
+# When a build folder was last written to. Get-LastWrite looks two levels down, and a build for a
+# triple changes only target\<triple>\debug\deps, three down: a check that had just finished read
+# as 30 days old (#350). So this goes down every folder but cargo's own big ones, whose own times
+# are enough, since rustc makes and removes files in deps on every compile. doc/ and its like
+# (Get-ForeignFiles) are read one level in. The 28 in Legion's main checkouts took 75 ms together.
+# Each folder is opened for its time (Refresh). NTFS updates the copy its parent lists up to a
+# second late, so the first compile of a build would show nothing just when it matters.
+function Get-BuildLastWrite([string]$Dir) {
+    $top = New-Object IO.DirectoryInfo (ConvertTo-LiteralPath $Dir)
+    $latest = $top.LastWriteTime
+    $stack = New-Object System.Collections.Stack
+    $stack.Push(@($top, $true))
+    while ($stack.Count) {
+        $at, $deeper = $stack.Pop()
+        try { $entries = $at.GetFileSystemInfos() } catch { continue }
+        foreach ($e in $entries) {
+            if ($e -is [IO.DirectoryInfo]) { $e.Refresh() }
+            if ($e.LastWriteTime -gt $latest) { $latest = $e.LastWriteTime }
+            if (-not $deeper -or $e -isnot [IO.DirectoryInfo] -or ($e.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $CargoProfileFolders -ccontains $e.Name) { continue }
+            $stack.Push(@($e, ($CargoRootFolders -cnotcontains $e.Name)))
+        }
+    }
+    return $latest
+}
+
 # A folder is in use when a running process (cargo, rustc, rust-analyzer...) names it on its
 # command line, or runs from it: `cargo run` starts target\debug\game.exe by a relative path,
-# so only the process's image says where it lives (#254).
-function Get-ProcessesUsing($Table, [string]$Dir) {
-    $pattern = [regex]::Escape((ConvertTo-NormPath $Dir)) + '(?=$|[/"''\s;,])'
+# so only the process's image says where it lives (#254). $Except are folders inside $Dir that are
+# decided apart from it: naming only one of those isn't using $Dir (#350).
+function Get-ProcessesUsing($Table, [string]$Dir, [string[]]$Except) {
+    $end = '(?=$|[/"''\s;,])'
+    $pattern = [regex]::Escape((ConvertTo-NormPath $Dir)) + $end
+    $others = @($Except | Where-Object { $_ } | ForEach-Object { [regex]::Escape((ConvertTo-NormPath $_)) }) -join '|'
+    $names = {
+        param([string]$Text)
+        $t = ConvertTo-NormPath $Text
+        if (-not $t -or -not [regex]::IsMatch($t, $pattern)) { return $false }
+        return (-not $others -or [regex]::IsMatch([regex]::Replace($t, "(?:$others)$end", '?'), $pattern))
+    }
     @($Table.All | Where-Object {
-        -not $Table.Self.ContainsKey([int]$_.ProcessId) -and (
-            ($_.CommandLine -and [regex]::IsMatch((ConvertTo-NormPath $_.CommandLine), $pattern)) -or
-            ($_.ExecutablePath -and [regex]::IsMatch((ConvertTo-NormPath $_.ExecutablePath), $pattern))
-        )
+        -not $Table.Self.ContainsKey([int]$_.ProcessId) -and ((& $names $_.CommandLine) -or (& $names $_.ExecutablePath))
     } |
         ForEach-Object { '{0} ({1})' -f $_.Name, $_.ProcessId })
 }
@@ -1316,32 +1347,34 @@ function Get-CacheVerdict($E) {
     return @('safe', ('A rebuildable cargo cache, last written {0:N0} days ago.' -f ($E.hoursSinceWrite / 24)))
 }
 
-# ---------------------------------------------------------------- a worktree's target/
+# ---------------------------------------------------------------- build output: every target/
 
-# A worktree is decided as a whole, so one unmerged commit used to keep all its build output
-# (#254). The worktree keeps its verdict; these decide each target/ in it on its own: the one at
-# its root, and one like engine/target, where a game repo builds (#349). $Target is one that
-# Get-RepoTargets found in it. Returns $null when that folder is gone. `check-ignore` already says
-# no for a folder holding a tracked file; `ls-files` is what lets the plan say that this is why.
-function Get-WorktreeTargetFacts([string]$WorktreePath, $Target) {
+# A checkout is decided as a whole, so one unmerged commit used to keep all its build output
+# (#254), and a main checkout's was never offered at all. The checkout keeps its own verdict; these
+# decide each target/ in it on its own, by one rule wherever it is (#350): the one at its root, and
+# one like engine/target, where a game repo builds (#349). $Target is one that Get-RepoTargets found
+# in it. Returns $null when that folder is gone. `check-ignore` already says no for a folder holding
+# a tracked file; `ls-files` is what lets the plan say that this is why.
+function Get-TargetFacts([string]$CheckoutPath, $Target) {
     $path = $Target.path
     $dir = Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
     if (-not $dir -or -not $dir.PSIsContainer) { return $null }
     $rel = $(if ($Target.dir) { "$($Target.dir)/target" } else { 'target' })
-    # A link anywhere between the worktree and the folder puts what it holds somewhere else.
+    # A link anywhere from the checkout down puts what the folder holds somewhere else, where the
+    # sessions and processes that use it go by another path. A checkout can be a link itself.
     $isLink = $false
     $at = $path
-    foreach ($part in ($rel -split '/')) {
+    foreach ($part in @($rel -split '/') + 'the checkout') {
         if ((Get-Item -LiteralPath $at -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { $isLink = $true }
         $at = Split-Path -Parent $at
     }
-    $tracked = Invoke-Git $WorktreePath @('ls-files', '--', $rel)
-    $last = $(if ($isLink) { $null } else { Get-LastWrite $path })
+    $tracked = Invoke-Git $CheckoutPath @('ls-files', '--', $rel)
+    $last = $(if ($isLink) { $null } else { Get-BuildLastWrite $path })
     return [pscustomobject]@{
         path            = $path
         dir             = $Target.dir
         isLink          = $isLink
-        ignored         = ((Invoke-Git $WorktreePath @('check-ignore', '-q', '--', $rel)).Code -eq 0)
+        ignored         = ((Invoke-Git $CheckoutPath @('check-ignore', '-q', '--', $rel)).Code -eq 0)
         trackedCount    = $(if ($tracked.Code -eq 0) { $tracked.Out.Count } else { $null })
         foreign         = (Get-ForeignFiles $path)
         lastWriteAt     = $(if ($last) { $last.ToString('o') } else { $null })
@@ -1349,16 +1382,48 @@ function Get-WorktreeTargetFacts([string]$WorktreePath, $Target) {
     }
 }
 
-# $E is what Get-WorktreeVerdict reads, and what the worktree itself holds doesn't matter here:
-# uncommitted files and unmerged commits are outside target/. So the question is only whether
-# the folder is plain build output, and whether anyone is or may soon be using it. Order
-# matters as it does above: what can never go is decided first, and safe is what's left.
-function Get-WorktreeTargetVerdict($E, $T) {
-    if ($T.isLink) { return @('keep', 'Its target/ is a link, so what it holds is somewhere else.') }
+# What Get-TargetVerdict reads about a main checkout, as Get-WorktreeVerdict's facts are for a
+# worktree. It has no issue, claim or lock. Signal puts a repo's worktrees inside it, in
+# .claude/worktrees, and a session or a build in one of those isn't in the main checkout:
+# $Worktrees are their paths.
+function Get-MainCheckoutFacts([string]$RepoPath, [string[]]$Worktrees, $Table, $SessionRead) {
+    $inside = @($Worktrees | Where-Object { $_ -and (Test-PathWithin $_ $RepoPath) })
+    $head = Invoke-Git $RepoPath @('rev-parse', '--verify', '--quiet', 'HEAD')
+    return [pscustomobject]@{
+        mainCheckout = $true
+        head = $(if ($head.Code -eq 0 -and $head.Out.Count) { $head.Out[0] } else { $null })
+        usedBy = @(Get-ProcessesUsing $Table $RepoPath $inside)
+        sessionsKnown = (-not $SessionRead.Failure)
+        liveSessions = @(Get-SessionsIn $RepoPath $SessionRead.Sessions | Where-Object {
+            $cwd = $_.cwd
+            -not @($inside | Where-Object { Test-PathWithin $cwd $_ }).Count
+        })
+    }
+}
+
+# How long a target/ goes without a write before it's nobody's next build (#350).
+$TargetIdleDays = 7
+
+function Format-Age([double]$Hours) {
+    if ($Hours -lt 48) { return '{0:N0} h' -f [math]::Max(0, $Hours) }
+    return '{0:N0} days' -f [math]::Floor($Hours / 24)
+}
+
+# $E is what Get-WorktreeVerdict reads, or Get-MainCheckoutFacts. What the checkout itself holds
+# doesn't matter here: uncommitted files and unmerged commits are outside target/. So the question
+# is only whether the folder is plain build output, and whether anyone is or may soon be using it.
+# Order matters as it does above: what can never go is decided first. Then a week without a write
+# settles it, whatever the issue or a claim says: a claim says who may work on an issue, not that
+# anyone is building, and one can stand for weeks while a pull request waits. What is left was
+# written this week, and goes sooner only when its work is finished or tied to nothing.
+function Get-TargetVerdict($E, $T) {
+    if ($T.isLink) { return @('keep', 'Its target/ is a link, or behind one, so what it holds is somewhere else.') }
     if ($null -eq $T.trackedCount) { return @('keep', "Couldn't read which files in its target/ git tracks.") }
     if ($T.trackedCount -gt 0) { return @('keep', "Its target/ holds $($T.trackedCount) file(s) git tracks.") }
     if (-not $T.ignored) { return @('keep', "Git doesn't ignore its target/, so it may be work and not build output.") }
     $hold = Get-ForeignHold $T.foreign 'Its target/'
+    # `cargo clean` is what people run in a main checkout, and it empties the whole folder (#348).
+    if ($hold -and $E.mainCheckout) { $hold += ' `cargo clean` would delete them too, so move them out first.' }
     if ($hold) { return @('keep', $hold) }
     if ($E.usedBy -and $E.usedBy.Count -gt 0) { return @('keep', "In use by $($E.usedBy -join ', ').") }
     if ($E.liveSessions.Count -gt 0) {
@@ -1372,13 +1437,19 @@ function Get-WorktreeTargetVerdict($E, $T) {
         return @('keep', 'The worktree is locked.')
     }
     if (-not $E.sessionsKnown) { return @('review', $SessionsUnread) }
-    if ($null -eq $E.claimsKnown -or -not $E.claimsKnown) { return @('review', "Couldn't reach origin to check for claim branches.") }
-    if (Test-ClaimLive $E) { return @('keep', "Issue #$($E.issueNumber) has a live claim (claim/issue-$($E.issueNumber)).") }
+
+    $age = Format-Age $T.hoursSinceWrite
     $claimNote = Get-ClaimNote $E
-    # An open issue with no claim is work someone may come back to, and it's the rebuild that
-    # would cost them. So it waits for a yes, and so does an issue that can't be read.
-    if ($E.issueNumber -and -not $E.issue) { return @('review', "Couldn't read the state of #$($E.issueNumber).") }
-    if ($E.issueNumber -and -not $E.issue.closed) { return @('review', "Issue #$($E.issueNumber) is open, so a rebuild may cost whoever comes back to it.") }
+    if ($T.hoursSinceWrite -ge 24 * $TargetIdleDays) {
+        $stays = $(if ($E.mainCheckout) { 'The checkout stays, and the next build there starts cold.' } else { 'The worktree and its work stay.' })
+        return @('safe', "Git-ignored build output, last written $age ago, with nothing using it. $stays$claimNote")
+    }
+    $wait = "It goes on its own after $TargetIdleDays days without a write."
+    if ($E.mainCheckout) { return @('review', "Written $age ago in a main checkout, so a rebuild may cost whoever is working there. $wait") }
+    if (-not $E.claimsKnown) { return @('review', "Couldn't reach origin to check for claim branches, and it was written $age ago. $wait") }
+    if (Test-ClaimLive $E) { return @('review', "Issue #$($E.issueNumber) has a live claim (claim/issue-$($E.issueNumber)), and it was written $age ago, so a rebuild may cost whoever holds it. $wait") }
+    if ($E.issueNumber -and -not $E.issue) { return @('review', "Couldn't read the state of #$($E.issueNumber), and it was written $age ago. $wait") }
+    if ($E.issueNumber -and -not $E.issue.closed) { return @('review', "Issue #$($E.issueNumber) is open and it was written $age ago, so a rebuild may cost whoever comes back to it. $wait") }
     # The worktree itself is safe to remove (#277): closed, clean, every commit merged, and no
     # claim, session or process. Nobody is working here, and Sweep would take the whole folder,
     # so how recently it built doesn't hold back its build output alone.
@@ -1386,11 +1457,11 @@ function Get-WorktreeTargetVerdict($E, $T) {
     # Its issue is closed and nothing above holds it: no session, process, live claim or live
     # lock. Nobody is building here, so a build from the last day is the last build of finished
     # work, not someone's next one (#300). Only an untied worktree still waits a day.
-    if ($E.issueNumber -and $E.issue.closed) {
-        return @('safe', ("#$($E.issueNumber) is closed and nothing is in its worktree (no session, process, live claim or lock), so its build output is done with, though last written {0:N0} h ago. The worktree and its work stay.$claimNote" -f $T.hoursSinceWrite))
+    if ($E.issueNumber) {
+        return @('safe', "#$($E.issueNumber) is closed and nothing is in its worktree (no session, process, live claim or lock), so its build output is done with, though last written $age ago. The worktree and its work stay.$claimNote")
     }
-    if ($T.hoursSinceWrite -lt 24) { return @('review', ('Written {0:N0} h ago, and the worktree is tied to no issue, so it may be someone''s build.' -f $T.hoursSinceWrite)) }
-    return @('safe', ('Git-ignored build output, last written {0:N0} days ago, with nothing using it. The worktree and its work stay.' -f ($T.hoursSinceWrite / 24)))
+    if ($T.hoursSinceWrite -lt 24) { return @('review', "Written $age ago, and the worktree is tied to no issue, so it may be someone's build.") }
+    return @('safe', "Git-ignored build output, last written $age ago, in a worktree tied to no issue, with nothing using it. The worktree and its work stay.")
 }
 
 # ---------------------------------------------------------------- cold project caches (#353)
@@ -1530,13 +1601,13 @@ function Get-ProjectCacheVerdict($F, $Use) {
 
 # ---------------------------------------------------------------- plan helpers
 
-# Build output held at review waits for a yes (#321): its open issue, its last day of writes or
-# an unread claim is a rebuild's cost, not a risk of loss, since what could lose something or
+# Build output held at review waits for a yes (#321): its open or claimed issue, its last week of
+# writes or an unread claim is a rebuild's cost, not a risk of loss, since what could lose something or
 # break a build is keep. So Sweep runs one when the user names it by id, never under -AllSafe,
 # and only while a live check still finds nothing that keeps it. A target/ also needs the live
 # sessions read (#325). Worktrees and sessions at review hold work, and are never run.
 # A cold Library or node_modules (#353) is only ever review, so this is the one way it goes.
-$SweepByYesKinds = @('worktree-target', 'cargo-cache', 'project-cache')
+$SweepByYesKinds = @('worktree-target', 'repo-target', 'cargo-cache', 'project-cache')
 function Test-SweepByYes($Item) {
     return $Item.verdict -eq 'review' -and -not $Item.action.manual -and $SweepByYesKinds -contains $Item.kind
 }

@@ -114,7 +114,7 @@ export const KIND_LABEL: Record<Kind, string> = {
   'project-cache': 'Unity and node caches',
   session: 'Sessions',
   branch: 'Branches',
-  'repo-target': 'Repo target/ dirs',
+  'repo-target': 'Main checkout target/ dirs',
   'claude-data': 'Claude data, deleted paths',
 };
 
@@ -282,8 +282,8 @@ export function chipsFor(item: SweepItem): EvidenceChip[] {
     const used = Array.isArray(e.usedBy) ? e.usedBy.length : 0;
     if (used) out.push({ text: many(used, 'process', 'processes') + ' in it', tone: 'plain' });
     if (!issue && e.issueNumber == null) out.push({ text: 'no issue', tone: 'plain' });
-  } else if (item.kind === 'worktree-target') {
-    // What decided it first, and then what the worktree it belongs to does.
+  } else if (item.kind === 'worktree-target' || item.kind === 'repo-target') {
+    // What decided it first, and then what the checkout it belongs to does.
     if (e.isLink === true) out.push({ text: 'a link', tone: 'plain' });
     const tracked = num(e.trackedCount);
     if (tracked) out.push({ text: many(tracked, 'tracked file'), tone: 'warn' });
@@ -292,8 +292,10 @@ export function chipsFor(item: SweepItem): EvidenceChip[] {
     out.push(...foreign);
     if (e.ignored === true && !tracked && !foreign.length && e.isLink !== true)
       out.push({ text: 'build output', tone: 'ok' });
+    // Amber while its age is what holds it: a week, on work that may go on (#350).
     const h = num(e.hoursSinceWrite);
-    if (h !== null) out.push({ text: ageText(h), tone: h < 24 ? 'warn' : 'plain' });
+    const young = h !== null && (h < 24 || (item.verdict === 'review' && h < 7 * 24));
+    if (h !== null) out.push({ text: ageText(h), tone: young ? 'warn' : 'plain' });
     if (e.locked === true) out.push({ text: 'locked', tone: 'plain' });
     if (typeof e.claim === 'string') out.push({ text: 'claim held', tone: 'plain' });
     else if (e.claimsKnown === false) out.push({ text: 'claims unread', tone: 'warn' });
@@ -302,7 +304,10 @@ export function chipsFor(item: SweepItem): EvidenceChip[] {
     else if (e.sessionsKnown === false) out.push({ text: 'sessions unread', tone: 'warn' });
     const used = Array.isArray(e.usedBy) ? e.usedBy.length : 0;
     if (used) out.push({ text: many(used, 'process', 'processes') + ' in it', tone: 'plain' });
-    out.push({ text: 'worktree stays', tone: 'plain' });
+    out.push({
+      text: item.kind === 'repo-target' ? 'main checkout stays' : 'worktree stays',
+      tone: 'plain',
+    });
   } else if (item.kind === 'cargo-cache') {
     out.push({ text: 'cargo cache', tone: 'ok' });
     out.push(...foreignChips(e));
@@ -359,9 +364,6 @@ export function chipsFor(item: SweepItem): EvidenceChip[] {
       else if (e.inDefault === true) out.push({ text: `in ${e.defaultBranch}`, tone: 'ok' });
       else if (after) out.push({ text: `${many(after, 'commit')} after it`, tone: 'warn' });
     }
-  } else if (item.kind === 'repo-target') {
-    out.push({ text: 'main checkout build', tone: 'plain' });
-    out.push(...foreignChips(e));
   } else if (item.kind === 'claude-data') {
     out.push({ text: 'path gone', tone: item.verdict === 'review' ? 'warn' : 'plain' });
   }

@@ -19,6 +19,7 @@ import {
   rowsOf,
   selectionOf,
   stripsByKind,
+  tickable,
   type SweepItem,
   type SweepPlan,
 } from './model';
@@ -441,6 +442,37 @@ describe("a kept worktree's target/ (#254)", () => {
     expect(
       renderToStaticMarkup(<SweepView plan={withTargets} run={again} executions={[again]} />),
     ).toContain('cleared 2 target/ folders in 1 worktree · 20.0 GB');
+
+    // A main checkout's is counted apart: it isn't a worktree (#350).
+    const main: SweepReport = {
+      ...report,
+      results: [{ ...results[1]!, kind: 'repo-target', label: 'KeepItWarm/engine/target' }],
+    };
+    expect(summaryOf(main).targets.count).toBe(0);
+    expect(summaryOf(main).mainTargets).toEqual({ count: 1, bytes: 16 * GB });
+    const third = { ...run, result: { ...executed, report: main } } as unknown as Run;
+    const page = renderToStaticMarkup(
+      <SweepView plan={withTargets} run={third} executions={[third]} />,
+    );
+    expect(page).toContain('cleared 1 target/ folder in main checkouts · 16.0 GB');
+    expect(page).not.toContain('worktrees ·');
+  });
+
+  it('offers a main checkout’s by the same rule (#350)', () => {
+    const main = (label: string, verdict: SweepItem['verdict'], hours: number): SweepItem => ({
+      ...tg(label, verdict, GB, { hoursSinceWrite: hours }),
+      id: `repo-target:/dev/${label}/target`,
+      kind: 'repo-target',
+    });
+    const old = main('KeepItWarm', 'safe', 2700);
+    const young = main('Flint', 'review', 80);
+    const ticks = defaultTicks({ ...plan, items: [old, young] });
+    expect([ticks.has(old.id), ticks.has(young.id)]).toEqual([true, false]);
+    expect(tickable(young)).toBe(true);
+    const chip = (i: SweepItem) => chipsFor(i).map((c) => `${c.text}|${c.tone}`);
+    expect(chip(old)).toContain('main checkout stays|plain');
+    expect(chip(old).some((c) => c.endsWith('|warn'))).toBe(false);
+    expect(chip(young).some((c) => c.endsWith('|warn'))).toBe(true);
   });
 });
 
