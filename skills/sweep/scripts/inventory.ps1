@@ -25,6 +25,9 @@ param(
     [switch]$SkipClaudeData,
     # Leave out branches, and the questions to GitHub they take (#337).
     [switch]$SkipBranches,
+    # Leave out cold Unity Library and node_modules folders, and the walk that finds them (#353).
+    # Signal's cleanup on close never takes one.
+    [switch]$SkipProjectCaches,
     # List these branches, local and on origin, and nothing else: a file of `<repo path><tab><branch>`
     # lines (#337). Signal's cleanup on close asks for a closed issue's own branch this way once
     # its worktree is gone. It sizes no folder, so it takes seconds.
@@ -68,7 +71,10 @@ if ($OnlyBranchesFile) {
     }
     $sessions = @()
     $SkipClaudeData = $true
+    $SkipProjectCaches = $true
 }
+# It takes about 15 s, so it runs beside the git reads below, which take longer (#353).
+$search = $(if ($SkipProjectCaches) { $null } else { Start-ProjectCacheSearch $Root })
 
 Phase 'repos and worktrees'
 $repos = @{}
@@ -108,6 +114,20 @@ Phase 'git state of worktrees' ("git state of {0} worktrees" -f $worktrees.Count
 foreach ($w in $worktrees) {
     $w | Add-Member -NotePropertyName git -NotePropertyValue (Get-WorktreeGit $w.wt $w.repo.defaultRef $w.repo.path)
     $w | Add-Member -NotePropertyName issueNumber -NotePropertyValue (Get-WorktreeIssueNumber $w.wt)
+}
+
+# Cold Unity Library and node_modules folders (#353). Only the ones old enough are sized.
+$projectCaches = @()
+$cacheSizing = $null
+if ($search) {
+    Phase 'project caches'
+    try {
+        $projectCaches = @(Wait-ProjectCacheSearch $search | ForEach-Object {
+            $f = Get-ProjectCacheFacts $_
+            if ($f.cache -and $f.hoursSinceWrite -ge 24 * $ProjectCacheIdleDays) { $f | Add-Member -NotePropertyName path -NotePropertyValue $_ -PassThru }
+        })
+        $cacheSizing = Start-DirSizes @($projectCaches | ForEach-Object { $_.path }) $Throttle
+    } catch { [void]$warnings.Add("Couldn't look for Unity Library and node_modules folders, so none are listed: $($_.Exception.Message)") }
 }
 
 # Which repo is a session in? The longest repo or worktree path that contains its cwd.
@@ -192,6 +212,7 @@ if ($TargetsForFile) {
 
 Phase 'waiting for folder sizes'
 $sizes = Wait-DirSizes $sizing
+if ($cacheSizing) { $more = Wait-DirSizes $cacheSizing; foreach ($k in $more.Keys) { $sizes[$k] = $more[$k] } }
 function SizeOf([string]$p) { $r = $sizes[(ConvertTo-NormPath $p)]; if ($r) { return $r.Bytes } else { return $null } }
 function FilesOf([string]$p) { $r = $sizes[(ConvertTo-NormPath $p)]; if ($r) { return $r.Files } else { return $null } }
 $now = Get-Date
@@ -284,6 +305,11 @@ foreach ($w in $worktrees) {
     $targetBytes = $(if ($target -and -not $target.isLink) { SizeOf $target.path } else { $null })
     $ownBytes = SizeOf $w.wt.path
     if ($null -ne $ownBytes -and $null -ne $targetBytes) { $ownBytes = [math]::Max([int64]0, [int64]$ownBytes - [int64]$targetBytes) }
+    # The same goes for a cold node_modules or Library in it (#353), which a safe worktree takes along.
+    if ($vr[0] -eq 'safe') { $projectCaches = @($projectCaches | Where-Object { -not (Test-PathWithin $_.path $w.wt.path) }) }
+    elseif ($null -ne $ownBytes) {
+        foreach ($c in $projectCaches) { if (Test-PathWithin $c.path $w.wt.path) { $ownBytes = [math]::Max([int64]0, [int64]$ownBytes - [int64](SizeOf $c.path)) } }
+    }
     [void]$items.Add([ordered]@{
         id = "worktree:$(ConvertTo-NormPath $w.wt.path)"; kind = 'worktree'; verdict = $vr[0]; reason = $vr[1]
         label = (Split-Path -Leaf $w.wt.path); path = $w.wt.path; repo = "$($w.repo.owner)/$($w.repo.name)"
@@ -327,7 +353,7 @@ foreach ($w in $worktrees) {
     }
 }
 
-Phase 'cargo caches and repo targets'
+Phase 'caches and repo targets'
 # The places a cache can have been built from (#300): every worktree, with what its verdict
 # read, and every main checkout.
 $cachePlaces = @($worktrees | ForEach-Object {
@@ -349,6 +375,26 @@ foreach ($c in $caches) {
                 })
         }
         action = [ordered]@{ type = 'delete-dir'; manual = $false; command = @(); note = 'A build cache; cargo rebuilds it on the next build.' }
+    })
+}
+
+$rootFull = [IO.Path]::GetFullPath($Root).TrimEnd('\')
+foreach ($c in $projectCaches) {
+    $use = Get-ProjectCacheUse $c $table $sessionRead
+    $vr = Get-ProjectCacheVerdict $c $use
+    [void]$items.Add([ordered]@{
+        id = "project-cache:$(ConvertTo-NormPath $c.path)"; kind = 'project-cache'; verdict = $vr[0]; reason = $vr[1]
+        label = ($c.path.Substring($rootFull.Length).TrimStart('\') -replace '\\', '/'); path = $c.path; repo = $null; issue = $null
+        sizeBytes = (SizeOf $c.path); ramBytes = $null
+        evidence = [ordered]@{
+            cache = $c.cache; projectPath = $c.project; repoPath = $c.repo
+            lastWriteAt = $c.lastWriteAt; hoursSinceWrite = [math]::Round($c.hoursSinceWrite, 1)
+            unityVersion = $c.unityVersion; lockfile = $c.lockfile; install = $c.install; pnpm = $c.pnpm
+            editorOpen = $use.editorOpen; usedBy = $use.usedBy; sessionsKnown = $use.sessionsKnown
+            liveSessions = @($use.liveSessions | ForEach-Object { [ordered]@{ sessionId = $_.sessionId; name = $_.name; status = $_.status } })
+            files = (FilesOf $c.path)
+        }
+        action = [ordered]@{ type = 'delete-dir'; manual = $false; command = @(); note = 'Only when you name it: never with the safe items, and never by cleanup on close.' }
     })
 }
 
@@ -501,7 +547,7 @@ foreach ($v in 'safe', 'review', 'keep') {
     $byVerdict[$v] = [ordered]@{ count = $sel.Count; bytes = (SumOf $sel 'sizeBytes'); ramBytes = (SumOf $sel 'ramBytes') }
 }
 $byKind = [ordered]@{}
-foreach ($k in 'session', 'worktree', 'worktree-target', 'cargo-cache', 'branch', 'repo-target', 'claude-data') {
+foreach ($k in 'session', 'worktree', 'worktree-target', 'cargo-cache', 'project-cache', 'branch', 'repo-target', 'claude-data') {
     $sel = @($items | Where-Object { $_.kind -eq $k })
     $byKind[$k] = [ordered]@{ count = $sel.Count; bytes = (SumOf $sel 'sizeBytes'); ramBytes = (SumOf $sel 'ramBytes')
         safeCount = @($sel | Where-Object { $_.verdict -eq 'safe' }).Count; safeBytes = (SumOf @($sel | Where-Object { $_.verdict -eq 'safe' }) 'sizeBytes') }
@@ -545,7 +591,7 @@ Write-Host ("  review  {0,3} items  {1,10}   <- work in them, you decide" -f $by
 Write-Host ("  keep    {0,3} items  {1,10}" -f $byVerdict.keep.count, (& $gb $byVerdict.keep.bytes)) -ForegroundColor DarkGray
 $idle = @($items | Where-Object { $_.kind -eq 'session' -and $_.verdict -eq 'safe' })
 Write-Host ("  idle sessions on closed issues: {0}, holding {1} of RAM" -f $idle.Count, (& $gb (SumOf $idle 'ramBytes')))
-foreach ($k in 'worktree', 'worktree-target', 'cargo-cache', 'session', 'branch', 'repo-target', 'claude-data') {
+foreach ($k in 'worktree', 'worktree-target', 'cargo-cache', 'project-cache', 'session', 'branch', 'repo-target', 'claude-data') {
     $sel = @($items | Where-Object { $_.kind -eq $k } | Sort-Object @{ e = { @{ safe = 0; review = 1; keep = 2 }[$_.verdict] } }, @{ e = { -1 * [double]$(if ($_.sizeBytes) { $_.sizeBytes } elseif ($_.ramBytes) { $_.ramBytes } else { 0 }) } })
     if ($sel.Count -eq 0) { continue }
     Write-Host ''

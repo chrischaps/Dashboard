@@ -55,6 +55,7 @@ const STEP_NOUN: Record<SweepPhase, string> = {
   checking: 'checking',
   caches: 'folder',
   targets: 'target/',
+  projects: 'folder',
   worktrees: 'worktree',
   branches: 'branch',
   sessions: 'session',

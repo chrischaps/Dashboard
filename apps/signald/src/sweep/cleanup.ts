@@ -143,9 +143,12 @@ export function cleanupOnClose(options: CleanupOptions): Collector {
           plan = await readSweepPlan(planPath);
         } catch {
           const said = (inv.stderr || inv.stdout).trim();
-          const stale = /TargetsForFile|SkipClaudeData|SkipBranches|OnlyBranchesFile/.test(said)
-            ? ' The installed sweep skill is older than signald: sync ~/.claude/skills/sweep from skills/sweep.'
-            : '';
+          const stale =
+            /TargetsForFile|SkipClaudeData|SkipBranches|SkipProjectCaches|OnlyBranchesFile/.test(
+              said,
+            )
+              ? ' The installed sweep skill is older than signald: sync ~/.claude/skills/sweep from skills/sweep.'
+              : '';
           throw new Error(
             `inventory.ps1 wrote no plan (exit ${inv.exitCode}).${stale} ${said.slice(-500)}`,
           );
@@ -185,6 +188,8 @@ export function cleanupOnClose(options: CleanupOptions): Collector {
           '-SkipClaudeData',
           // Nor the branches: those are asked about on their own, once their worktree is gone.
           '-SkipBranches',
+          // Nor a cold Library or node_modules, which goes only when somebody ticks it (#353).
+          '-SkipProjectCaches',
         ];
         log(`#${asked.map((c) => c.issueN).join(', #')} closed: taking an inventory`);
         // Looked at now, whatever happens next: an inventory that fails waits `retryMs` too,

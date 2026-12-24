@@ -13,7 +13,9 @@
   git-ignored folder links inside (pnpm's junctions) are unlinked, since git follows them.
   Cargo caches, and the git-ignored target/ inside a worktree being removed, are
   deleted in parallel. So is the target/ of a worktree that stays (#254), each after one more
-  look at sessions and processes as it starts; the worktree itself is never touched. Desktop sessions are never touched; they're listed for the
+  look at sessions and processes as it starts; the worktree itself is never touched. So is a
+  cold Unity Library or node_modules (#353), which is never safe, so only a name in -Ids or
+  -IdsFile takes it. Desktop sessions are never touched; they're listed for the
   user to close. It never runs `claude purge`.
 
   A branch (#337) goes only at the commit the plan showed: `git update-ref -d` takes that commit
@@ -361,6 +363,28 @@ function Test-WorktreeTargetStillSafe($Item, [switch]$Quick, [switch]$ByYes) {
     return $null
 }
 
+# A cold Unity Library or node_modules (#353). Everything the plan says of it is read again from
+# disk: that it is one, under the root and reached through no link, that nothing uses it, and
+# that it still hasn't been written for 60 days. Its live verdict is review at best, so without
+# a yes it never goes, whatever a plan calls it.
+function Test-ProjectCacheMayGo($Item, [switch]$ByYes) {
+    $p = [string]$Item.path
+    $top = [IO.Path]::GetFullPath($planObj.root).TrimEnd('\')
+    if ($p -match '[. ]$' -or $p -ne [IO.Path]::GetFullPath($p) -or -not (Test-PathWithin $p $top) -or $p -eq $top) { return 'Not a plain path under the root; refusing.' }
+    for ($d = Split-Path -Parent $p; (ConvertTo-NormPath $d) -ne (ConvertTo-NormPath $top); $d = Split-Path -Parent $d) {
+        if ([IO.Directory]::Exists($d) -and ([IO.File]::GetAttributes($d) -band [IO.FileAttributes]::ReparsePoint)) { return "$d is a link, so it is somewhere else; refusing." }
+    }
+    if (-not [IO.Directory]::Exists($p)) { return 'Already gone.' }
+    $f = Get-ProjectCacheFacts $p
+    if (-not $f.cache) { return "$($f.why); refusing." }
+    $table = Read-ProcessTable
+    $use = Get-ProjectCacheUse $f $table (Read-Sessions $table)
+    $vr = Get-ProjectCacheVerdict $f $use
+    if ($vr[0] -ne 'keep' -and -not $use.sessionsKnown) { return "Now review: $SessionsUnread" }
+    if (-not (Test-LiveVerdictRuns $vr[0] -ByYes:$ByYes)) { return "Now $($vr[0]): $($vr[1])" }
+    return $null
+}
+
 # Git for Windows walks into a junction as if it were a folder (#206): `git worktree remove`
 # deletes what a junction points at, wherever that is, and stops at the first one left
 # dangling. pnpm's node_modules is made of them: it deletes .pnpm/@babel+code-frame, then
@@ -533,7 +557,7 @@ $stepN = 0
 Read-WantedBranches @($wanted | Where-Object { $_.verdict -eq 'safe' })
 foreach ($i in $wanted) {
     Step-SweepProgress ($stepN++) $i.label
-    # A review target/ or cache runs only by name, never under -AllSafe (#321).
+    # Review build output, or a cold project cache, runs only by name, never under -AllSafe (#321, #353).
     $byYes = Test-SweepByYes $i
     if ($i.verdict -ne 'safe' -and -not $byYes) { Add-Result $i 'refused' "The plan marked it $($i.verdict): $($i.reason)"; continue }
     if ($i.action.manual) { Add-Result $i 'manual' $i.action.note; continue }
@@ -541,6 +565,7 @@ foreach ($i in $wanted) {
         'worktree'    { Test-WorktreeStillSafe $i }
         'worktree-target' { Test-WorktreeTargetStillSafe $i -ByYes:$byYes }
         'cargo-cache' { Test-CacheStillSafe $i -ByYes:$byYes }
+        'project-cache' { Test-ProjectCacheMayGo $i -ByYes:$byYes }
         'session'     { Test-SessionStillSafe $i $sessionRead }
         'branch'      { Test-BranchStillSafe $i }
         default       { "Sweep doesn't execute $($i.kind) items." }
@@ -643,31 +668,41 @@ else {
     # are read again only once a slot is free, so that look is the last thing before the delete,
     # not something a long queue has made stale. A deleted target/ under a live build is the one
     # thing this can do wrong.
+    function Remove-CheckedFolders($Items, [scriptblock]$Check, [string]$Done, [string]$Failed) {
+        $folderJobs = New-Object System.Collections.ArrayList
+        $stepN = 0
+        foreach ($i in $Items) {
+            while (@($folderJobs | Where-Object { -not $_.H.IsCompleted }).Count -ge $Throttle) { Start-Sleep -Milliseconds 200; Save-SweepProgress -IfDue }
+            # Counted as each one starts; the wait below settles them.
+            Step-SweepProgress ($stepN++) $i.label
+            $sw = [Diagnostics.Stopwatch]::StartNew()
+            $why = & $Check $i
+            if ($why) { Add-Result $i 'skipped' $why $sw.ElapsedMilliseconds $sw.ElapsedMilliseconds; Say "  skip  $($i.label): $why" 'Yellow'; continue }
+            $ps = [powershell]::Create(); $ps.RunspacePool = $pool
+            [void]$ps.AddScript($remover).AddArgument($i.path).AddArgument((ConvertTo-LiteralPath $i.path))
+            [void]$folderJobs.Add([pscustomobject]@{ PS = $ps; H = $ps.BeginInvoke(); Item = $i; CheckMs = $sw.ElapsedMilliseconds })
+        }
+        foreach ($j in $folderJobs) {
+            $prog.current = $j.Item.label
+            Wait-SweepJob $j.H
+            $r = @($j.PS.EndInvoke($j.H)) | Select-Object -First 1
+            $j.PS.Dispose()
+            Say ("    {0} {1} ({2:N0} s)" -f $(if ($r.Gone) { 'gone' } else { 'LEFT' }), $j.Item.path, ($r.Ms / 1000)) $(if ($r.Gone) { 'DarkGray' } else { 'Red' })
+            if ($r.Gone) { Add-Result $j.Item 'done' $Done ($j.CheckMs + $r.Ms) $j.CheckMs }
+            else { Add-Result $j.Item 'failed' "Some files could not be deleted (in use?). $Failed" ($j.CheckMs + $r.Ms) $j.CheckMs }
+        }
+    }
+
     Phase 'worktree targets'
-    $targetJobs = New-Object System.Collections.ArrayList
     $targets = @($approved | Where-Object { $_.kind -eq 'worktree-target' })
     Start-SweepPhase 'targets' $targets.Count
-    $stepN = 0
-    foreach ($i in $targets) {
-        while (@($targetJobs | Where-Object { -not $_.H.IsCompleted }).Count -ge $Throttle) { Start-Sleep -Milliseconds 200; Save-SweepProgress -IfDue }
-        # Counted as each one starts; the wait below settles them.
-        Step-SweepProgress ($stepN++) $i.label
-        $sw = [Diagnostics.Stopwatch]::StartNew()
-        $why = Test-WorktreeTargetStillSafe $i -Quick -ByYes:(Test-SweepByYes $i)
-        if ($why) { Add-Result $i 'skipped' $why $sw.ElapsedMilliseconds $sw.ElapsedMilliseconds; Say "  skip  $($i.label): $why" 'Yellow'; continue }
-        $ps = [powershell]::Create(); $ps.RunspacePool = $pool
-        [void]$ps.AddScript($remover).AddArgument($i.path).AddArgument((ConvertTo-LiteralPath $i.path))
-        [void]$targetJobs.Add([pscustomobject]@{ PS = $ps; H = $ps.BeginInvoke(); Item = $i; CheckMs = $sw.ElapsedMilliseconds })
-    }
-    foreach ($j in $targetJobs) {
-        $prog.current = $j.Item.label
-        Wait-SweepJob $j.H
-        $r = @($j.PS.EndInvoke($j.H)) | Select-Object -First 1
-        $j.PS.Dispose()
-        Say ("    {0} {1} ({2:N0} s)" -f $(if ($r.Gone) { 'gone' } else { 'LEFT' }), $j.Item.path, ($r.Ms / 1000)) $(if ($r.Gone) { 'DarkGray' } else { 'Red' })
-        if ($r.Gone) { Add-Result $j.Item 'done' 'Deleted the build output; the worktree stays.' ($j.CheckMs + $r.Ms) $j.CheckMs }
-        else { Add-Result $j.Item 'failed' 'Some files could not be deleted (in use?). The next build rebuilds what went.' ($j.CheckMs + $r.Ms) $j.CheckMs }
-    }
+    Remove-CheckedFolders $targets { param($i) Test-WorktreeTargetStillSafe $i -Quick -ByYes:(Test-SweepByYes $i) } 'Deleted the build output; the worktree stays.' 'The next build rebuilds what went.'
+
+    # Unity Library and node_modules folders somebody named (#353), the same way.
+    Phase 'project caches'
+    $projects = @($approved | Where-Object { $_.kind -eq 'project-cache' })
+    Start-SweepPhase 'projects' $projects.Count
+    Remove-CheckedFolders $projects { param($i) Test-ProjectCacheMayGo $i -ByYes:(Test-SweepByYes $i) } 'Deleted; the project stays.' 'A reimport or an install brings back what went.'
     $pool.Close()
 
     # ------------------------------------------------------------ phase 3: worktrees, one at a time

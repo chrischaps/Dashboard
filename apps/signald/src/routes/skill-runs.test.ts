@@ -98,6 +98,43 @@ describe('checkSchema', () => {
     expect(checkSchema({ kind: 'z', y: 1 }, s)).toEqual(['$: matches what its not forbids']);
   });
 
+  // A cold Unity Library or node_modules is never safe, and offered only while unused (#353).
+  it("refuses a sweep plan that calls a project cache safe, or offers one that's in use", () => {
+    const sweep = JSON.parse(
+      readFileSync(
+        fileURLToPath(new URL('../../../../skills/sweep/result.schema.json', import.meta.url)),
+        'utf8',
+      ),
+    ) as { $defs: unknown };
+    const schema = { $defs: sweep.$defs, $ref: '#/$defs/Item' };
+    const cold = (verdict: string, ev = {}) => ({
+      id: 'project-cache:c:/dev/satie/library',
+      kind: 'project-cache',
+      verdict,
+      reason: "A Unity project's imported assets, last written 456 days ago.",
+      label: 'Satie/Library',
+      path: 'C:\\dev\\Satie\\Library',
+      evidence: {
+        cache: 'unity-library',
+        projectPath: 'C:\\dev\\Satie',
+        lastWriteAt: '2025-09-23T10:00:00-05:00',
+        hoursSinceWrite: 10950.4,
+        editorOpen: false,
+        usedBy: [],
+        sessionsKnown: true,
+        liveSessions: [],
+        ...ev,
+      },
+      action: { type: 'delete-dir', manual: false, command: [], note: '' },
+    });
+    expect(checkSchema(cold('review'), schema)).toEqual([]);
+    expect(checkSchema(cold('keep', { editorOpen: true }), schema)).toEqual([]);
+    expect(checkSchema(cold('safe'), schema)).not.toEqual([]);
+    expect(checkSchema(cold('review', { editorOpen: true }), schema)).not.toEqual([]);
+    expect(checkSchema(cold('review', { usedBy: ['Unity.exe (9)'] }), schema)).not.toEqual([]);
+    expect(checkSchema(cold('review', { hoursSinceWrite: 1400 }), schema)).not.toEqual([]);
+  });
+
   // Sweep's invariant (#27): a worktree marked safe holds no work and nothing is in it.
   describe("sweep's safe worktree", () => {
     const sweep = JSON.parse(

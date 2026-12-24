@@ -1216,6 +1216,141 @@ function Get-WorktreeTargetVerdict($E, $T) {
     return @('safe', ('Git-ignored build output, last written {0:N0} days ago, with nothing using it. The worktree and its work stay.' -f ($T.hoursSinceWrite / 24)))
 }
 
+# ---------------------------------------------------------------- cold project caches (#353)
+
+# Rebuildable space that isn't cargo's: a Unity project's Library, and an installed node_modules.
+# What brings one back is a slow reimport, or an install from the network that may no longer
+# serve it, so neither is ever safe: listed only after this long without a write, and run only
+# when somebody names it.
+$ProjectCacheIdleDays = 60
+
+# Lockfiles, and the command that installs from each. The first one found speaks for the folder.
+$NodeLockfiles = [ordered]@{
+    'pnpm-lock.yaml' = 'pnpm install --frozen-lockfile'; 'package-lock.json' = 'npm ci'; 'npm-shrinkwrap.json' = 'npm ci'
+    'yarn.lock' = 'yarn install'; 'bun.lock' = 'bun install'; 'bun.lockb' = 'bun install'
+}
+
+# Every folder under the root that may be one, by name and neighbours alone. Most Unity projects
+# here aren't git repos, so this walks, and stays out of links, .git, build output and the
+# folders it is looking for: 61,000 folders in 15 s on 2026-12-24.
+function Find-ProjectCaches([string]$Root) {
+    $stack = New-Object System.Collections.Stack
+    $stack.Push((New-Object IO.DirectoryInfo $Root))
+    while ($stack.Count) {
+        $dir = $stack.Pop()
+        try { $subs = $dir.GetDirectories() } catch { continue }
+        $names = @($subs | ForEach-Object { $_.Name })
+        $unity = ($names -contains 'Library' -and $names -contains 'Assets' -and $names -contains 'ProjectSettings')
+        foreach ($s in $subs) {
+            if ($s.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+            if ($s.Name -eq 'node_modules' -or ($unity -and $s.Name -eq 'Library')) { $s.FullName; continue }
+            if ($s.Name -eq '.git' -or $s.Name -eq 'target' -or $s.Name -like 'target-*') { continue }
+            $stack.Push($s)
+        }
+    }
+}
+
+# The same walk in a runspace of its own, so the inventory's git reads don't wait for it.
+function Start-ProjectCacheSearch([string]$Root) {
+    $ps = [powershell]::Create()
+    [void]$ps.AddScript({ param($lib, $root) . $lib; Find-ProjectCaches $root }).AddArgument((Join-Path $PSScriptRoot 'lib.ps1')).AddArgument($Root)
+    return [pscustomobject]@{ PS = $ps; Handle = $ps.BeginInvoke() }
+}
+function Wait-ProjectCacheSearch($Search) {
+    try { return @($Search.PS.EndInvoke($Search.Handle) | ForEach-Object { "$_" }) } finally { $Search.PS.Dispose() }
+}
+
+# The nearest folder at or above $Dir that holds a .git, a repo's folder or a worktree's file.
+function Get-EnclosingRepo([string]$Dir) {
+    for ($d = $Dir; $d; $d = [IO.Path]::GetDirectoryName($d)) {
+        if ([IO.Directory]::Exists("$d\.git") -or [IO.File]::Exists("$d\.git")) { return $d }
+    }
+    return $null
+}
+
+# Whether an editor has the project open. Unity holds Temp\UnityLockfile for as long as it does,
+# and a crash leaves the file behind (Stillwater's was ten months old), so what counts is
+# whether it is held. One that can't be tried counts as held.
+function Test-UnityOpen([string]$Project) {
+    try { [IO.File]::Open("$Project\Temp\UnityLockfile", 'Open', 'Read', 'None').Dispose(); return $false }
+    catch {
+        $e = $_.Exception.GetBaseException()
+        return -not ($e -is [IO.FileNotFoundException] -or $e -is [IO.DirectoryNotFoundException])
+    }
+}
+
+# What a folder is, read from disk: the inventory lists none that gives no facts, and the executor
+# refuses it, so a name alone proves nothing here either (#326). `why` says what it lacks.
+function Get-ProjectCacheFacts([string]$Path) {
+    $no = { param($why) [pscustomobject]@{ why = $why; cache = $null } }
+    $project = Split-Path -Parent $Path
+    $leaf = Split-Path -Leaf $Path
+    $dir = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    if (-not $dir -or -not $dir.PSIsContainer) { return (& $no 'It is gone') }
+    if ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) { return (& $no 'It is a link, so what it holds is somewhere else') }
+    $repo = Get-EnclosingRepo $project
+    if ($repo) {
+        $tracked = Invoke-Git $project @('ls-files', '--', $leaf)
+        if ($tracked.Code -ne 0) { return (& $no "Couldn't read which files in it git tracks") }
+        if ($tracked.Out.Count) { return (& $no "It holds $($tracked.Out.Count) file(s) git tracks") }
+    }
+    $f = [ordered]@{ why = $null; cache = $null; project = $project; repo = $repo; unityVersion = $null; lockfile = $null; install = $null; pnpm = $false }
+    if ($leaf -eq 'Library') {
+        foreach ($n in 'Assets', 'ProjectSettings') { if (-not [IO.Directory]::Exists("$project\$n")) { return (& $no "There is no $n beside it, so it isn't a Unity project's") } }
+        # Unity's own databases of what it imported.
+        if (-not ([IO.File]::Exists("$Path\ArtifactDB") -or [IO.File]::Exists("$Path\SourceAssetDB"))) { return (& $no 'It holds no Unity asset database (ArtifactDB or SourceAssetDB), so it may be work') }
+        $f.cache = 'unity-library'
+        try { if ([IO.File]::ReadAllText("$project\ProjectSettings\ProjectVersion.txt") -match '(?m)^m_EditorVersion:\s*(\S+)') { $f.unityVersion = $Matches[1] } } catch { }
+    }
+    elseif ($leaf -eq 'node_modules') {
+        if (-not [IO.File]::Exists("$project\package.json")) { return (& $no 'There is no package.json beside it') }
+        $f.lockfile = $NodeLockfiles.Keys | Where-Object { [IO.File]::Exists("$project\$_") } | Select-Object -First 1
+        if (-not $f.lockfile) { return (& $no 'There is no lockfile beside it to install the same packages from') }
+        if ((Invoke-Git $project @('check-ignore', '-q', '--', 'node_modules')).Code -ne 0) { return (& $no "Git doesn't ignore it, so it may be work") }
+        $f.cache = 'node-modules'
+        $f.install = $NodeLockfiles[$f.lockfile]
+        $f.pnpm = [IO.Directory]::Exists("$Path\.pnpm") -or [IO.File]::Exists("$Path\.modules.yaml")
+    }
+    else { return (& $no 'Not a Library or node_modules folder') }
+    $last = Get-LastWrite $Path
+    $f.lastWriteAt = $last.ToString('o')
+    $f.hoursSinceWrite = ((Get-Date) - $last).TotalHours
+    return [pscustomobject]$f
+}
+
+# Who is using one: an editor with the project open, a process that names the project, or a
+# session anywhere in its repo, since one at the root of a repo works on the frontend/ below.
+function Get-ProjectCacheUse($F, $Table, $SessionRead) {
+    return [pscustomobject]@{
+        editorOpen = ($F.cache -eq 'unity-library' -and (Test-UnityOpen $F.project))
+        usedBy = @(Get-ProcessesUsing $Table $F.project)
+        sessionsKnown = (-not $SessionRead.Failure)
+        liveSessions = @(Get-SessionsIn $(if ($F.repo) { $F.repo } else { $F.project }) $SessionRead.Sessions)
+    }
+}
+
+# Never safe: keep while something uses it, else review, with what brings it back. keptWhy in
+# packages/shared/src/sweep.ts knows these reasons by their first words.
+function Get-ProjectCacheVerdict($F, $Use) {
+    if ($Use.editorOpen) { return @('keep', 'Its project is open in the Unity editor.') }
+    if ($Use.usedBy.Count -gt 0) { return @('keep', "In use by $($Use.usedBy -join ', ').") }
+    if ($Use.liveSessions.Count -gt 0) {
+        $names = ($Use.liveSessions | ForEach-Object { '"{0}" ({1})' -f $_.name, $_.status }) -join ', '
+        return @('keep', "A Claude session is open in it: $names.")
+    }
+    $days = [math]::Floor($F.hoursSinceWrite / 24)
+    if ($F.hoursSinceWrite -lt 24 * $ProjectCacheIdleDays) { return @('keep', "Last written $days days ago, and Sweep waits $ProjectCacheIdleDays.") }
+    if ($F.cache -eq 'unity-library') {
+        $editor = $(if ($F.unityVersion) { "Unity $($F.unityVersion)" } else { 'Unity (ProjectVersion.txt names no version)' })
+        $why = "A Unity project's imported assets, last written $days days ago. $editor makes them again when it next opens the project, a slow reimport that needs that version and the project's packages to still be available. The build platform picked in the editor is forgotten."
+    } else {
+        $why = "Installed packages, last written $days days ago. ``$($F.install)`` brings them back from $($F.lockfile), but not an edit made by hand inside."
+        if ($F.pnpm) { $why += " pnpm hard-links its files to its store, so this may free less than its size." }
+    }
+    if (-not $Use.sessionsKnown) { $why += " $SessionsUnread" }
+    return @('review', $why)
+}
+
 # ---------------------------------------------------------------- plan helpers
 
 # Build output held at review waits for a yes (#321): its open issue, its last day of writes or
@@ -1223,7 +1358,8 @@ function Get-WorktreeTargetVerdict($E, $T) {
 # break a build is keep. So Sweep runs one when the user names it by id, never under -AllSafe,
 # and only while a live check still finds nothing that keeps it. A target/ also needs the live
 # sessions read (#325). Worktrees and sessions at review hold work, and are never run.
-$SweepByYesKinds = @('worktree-target', 'cargo-cache')
+# A cold Library or node_modules (#353) is only ever review, so this is the one way it goes.
+$SweepByYesKinds = @('worktree-target', 'cargo-cache', 'project-cache')
 function Test-SweepByYes($Item) {
     return $Item.verdict -eq 'review' -and -not $Item.action.manual -and $SweepByYesKinds -contains $Item.kind
 }

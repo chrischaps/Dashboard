@@ -440,6 +440,7 @@ Request Work, Sweep and the decision memo each run a skill that lives in this re
 | Standalone cargo targets `~/dev/target-*` | 15 dirs, 8–13 days old | **98.8 GB** | Always rebuildable; shown as a cache, with the rebuild cost noted |
 | Kept | Capitol `-302`, `-410`, `-479`, `-566` (open issues, claims), `Modular-nightly` | 41.9 GB | Never offered |
 | Main-repo `target/` dirs, nested ones such as `engine/target` included | TheCapitol 23.6 GB, Modular 29.0 GB, Flint 17.2 GB | 69.9 GB | Information only; `cargo clean` is offered per folder, never by default |
+| Unity `Library` and `node_modules` folders with no write for 60 days (measured 2026-12-24) | 10 and 16 | 19 GB and 4 GB | Never. Offered for review, and taken only when ticked (#353) |
 | Claude project data for deleted paths | `claude purge <path> --dry-run` per missing path | small | The project path no longer exists. Never `purge --all`, and never purge a path inside a repo: `claude purge <worktree>` resolves to the **main repo's** project (found while building #27), so Sweep keeps any purge whose plan names another path |
 
 **In total, 38 items and 214 GB can be reclaimed safely, against 244 GB free on C: (1,596 GB used).** Four items worth 7.1 GB need a look. A Sweep would almost double the free space.
@@ -485,6 +486,14 @@ A `target-*` name proves nothing: a git repo called `target-practice` was listed
 ### Build output on a yes (#321)
 
 A `review` verdict on build output is a rebuild's cost, not a risk of loss. Everything that could lose something or break a build is `keep`: a link, tracked or un-ignored files, a process or session, a live lock or claim. What's left at review is an open issue, a day's writes, or claims, sessions or an issue state that couldn't be read. So a `worktree-target` or `cargo-cache` at review can be ticked in the panel. It starts unticked, its box says why it's held, and the confirm step counts it ("2 of them held at review: the next build there starts cold"). signald accepts it by id (`sweepRunsByYes`), and `execute.ps1` runs it when it's named in `-Ids` or `-IdsFile`, never under `-AllSafe`. The live re-check then refuses only `keep`, since `review` is what the user said yes to, and a `target/` whose sessions it can't read (#325). A plan forged to mark one `safe` gets no such pass: only a plan that says `review` does, so the forged-plan cases still skip. A review worktree or session holds work and still can't be ticked.
+
+### Cold project caches (#353)
+
+Not all the rebuildable space is cargo's. On 2026-12-24 ten idle Unity projects held 19 GB of `Library`, and sixteen `node_modules` folders nobody had written to in 60 days held 4 GB more. A `project-cache` item offers each one. It is never `safe`: a reimport needs an editor version and packages that may be gone, and an install loses an edit made inside. So it uses the tick path above and nothing else: unticked in the panel, never under `-AllSafe`, and left out of cleanup on close, which passes `-SkipProjectCaches`. A plan forged to call one safe is skipped, since the executor's own verdict is `review` at best.
+
+- **The folder proves what it is.** A `Library` needs `Assets` and `ProjectSettings` beside it and Unity's asset database inside; a `node_modules` needs a `package.json`, a lockfile and git ignoring it. A file git tracks in either rules it out. The executor reads all of it again, and refuses a path outside the root or through a link.
+- **An open editor is a held lock file.** Unity leaves `Temp/UnityLockfile` behind when it crashes, so Sweep tries to open it, and only one it can't open keeps the `Library`.
+- **The confirm step says the cost**: "2 of them a cold Library or node_modules: the project needs a reimport or an install before it runs again".
 
 ### Merged branches (#337)
 
