@@ -76,7 +76,7 @@ export function registryCollector(options: RegistryOptions): RegistryCollector {
               health.fail({
                 code: 'no-roots',
                 message: `none of the project roots exist (${roots.join(', ')})`,
-                hint: 'Set "roots" in config.local.json to the folders your repos live in.',
+                hint: 'Choose the folders your repos live in, in Set up Signal.',
               });
             else if (scan.unread) {
               const { paths, result } = scan.unread;

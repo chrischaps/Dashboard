@@ -13,6 +13,7 @@ import {
   type SweepPlan,
   type SweepVerdict,
 } from '@signal/shared';
+import { formatBytes } from '../../../routes/project/sessions/model';
 
 // The plan's types moved to @signal/shared with #29, where the daemon reads them too.
 export type { SweepItem, SweepPlan };
@@ -232,6 +233,15 @@ function ageText(hours: number): string {
   return `${Math.round(hours / 24)} days old`;
 }
 
+/** What a build folder holds that cargo didn't make (#348), a film or a take: it stays. */
+const foreignChips = (e: Record<string, unknown>): EvidenceChip[] => {
+  const n = num(e.foreignCount);
+  if (!n) return [];
+  const bytes = num(e.foreignBytes);
+  const size = bytes === null ? '' : `, ${formatBytes(bytes)}`;
+  return [{ text: `${many(n, 'file')} cargo didn't make${size}`, tone: 'warn' }];
+};
+
 /**
  * The facts behind a verdict as short chips, the ones that decided it first. Lime says the
  * fact is in favour of removing, amber that it holds work, plain that it's only context.
@@ -260,6 +270,7 @@ export function chipsFor(item: SweepItem): EvidenceChip[] {
     else if (dirty) out.push({ text: many(dirty, 'uncommitted file'), tone: 'warn' });
     const ignored = num(e.ignoredCount);
     if (ignored) out.push({ text: many(ignored, 'git-ignored item'), tone: 'warn' });
+    out.push(...foreignChips(e));
     const unmerged = num(e.unmergedCount);
     if (unmerged === 0) out.push({ text: '0 unmerged', tone: 'ok' });
     else if (unmerged) out.push({ text: many(unmerged, 'unmerged commit'), tone: 'warn' });
@@ -277,7 +288,9 @@ export function chipsFor(item: SweepItem): EvidenceChip[] {
     const tracked = num(e.trackedCount);
     if (tracked) out.push({ text: many(tracked, 'tracked file'), tone: 'warn' });
     if (e.ignored === false) out.push({ text: 'not git-ignored', tone: 'warn' });
-    if (e.ignored === true && !tracked && e.isLink !== true)
+    const foreign = foreignChips(e);
+    out.push(...foreign);
+    if (e.ignored === true && !tracked && !foreign.length && e.isLink !== true)
       out.push({ text: 'build output', tone: 'ok' });
     const h = num(e.hoursSinceWrite);
     if (h !== null) out.push({ text: ageText(h), tone: h < 24 ? 'warn' : 'plain' });
@@ -292,6 +305,7 @@ export function chipsFor(item: SweepItem): EvidenceChip[] {
     out.push({ text: 'worktree stays', tone: 'plain' });
   } else if (item.kind === 'cargo-cache') {
     out.push({ text: 'cargo cache', tone: 'ok' });
+    out.push(...foreignChips(e));
     const h = num(e.hoursSinceWrite);
     if (h !== null) out.push({ text: ageText(h), tone: h < 24 ? 'warn' : 'plain' });
     const used = Array.isArray(e.usedBy) ? e.usedBy.length : 0;
@@ -347,6 +361,7 @@ export function chipsFor(item: SweepItem): EvidenceChip[] {
     }
   } else if (item.kind === 'repo-target') {
     out.push({ text: 'main checkout build', tone: 'plain' });
+    out.push(...foreignChips(e));
   } else if (item.kind === 'claude-data') {
     out.push({ text: 'path gone', tone: item.verdict === 'review' ? 'warn' : 'plain' });
   }

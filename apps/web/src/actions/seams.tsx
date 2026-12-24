@@ -13,6 +13,7 @@ import { skillRunCommands } from './runs/commands';
 import { requestCommands } from './request/commands';
 import { hideCommands } from './hide/hide';
 import { alertCommands, deviceCommands } from './devices/devices';
+import { setupCommands } from './setup/setup';
 import { HaikuPanel } from './runs/HaikuPanel';
 import { SweepPanel } from './runs/sweep/SweepPanel';
 import { ProposalPanel } from './runs/proposal/ProposalPanel';
@@ -79,6 +80,8 @@ export const COMMAND_SOURCES: CommandSource[] = [
   /** #247: "Pair a phone", on the machine itself. */
   deviceCommands,
   alertCommands,
+  /** "Set up Signal": this machine's folders, on the machine itself. */
+  setupCommands,
 ];
 
 /** Every command for this context, in COMMAND_SOURCES order. The bar (#25) ranks them. */
@@ -109,7 +112,7 @@ export function LaunchSlot() {
 // --- Session actions: the end of each Sessions tab row (#23) ------------------------------
 
 /**
- * The last cell of a row on the Sessions tab (#23): Attach (Windows Terminal on `claude attach
+ * The last cell of a row on the Sessions tab (#23): Attach (a terminal on `claude attach
  * <id>`), Open in desktop, Stop and Remove, through `POST /api/sessions/:id/*`. Interactive
  * sessions get "close in the Claude app" instead.
  */

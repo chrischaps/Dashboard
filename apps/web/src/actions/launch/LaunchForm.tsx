@@ -34,6 +34,7 @@ import { Button } from '../../ui/primitives';
 import type { LaunchRequest } from '../launch';
 import { skillGist, skillOrigin } from '../skills/model';
 import { cancelQueued, placeIn, useRefusedMove, useSlots } from './budget';
+import { leavesBehind, useSetup } from '../setup/setup';
 import { liveEpicRun, liveEpicText } from '../../routes/field/epicRuns';
 import { CancelEpicRun } from './CancelEpicRun';
 import { QueueMoves } from './QueueMoves';
@@ -92,6 +93,8 @@ export function LaunchForm({ request, onClose }: { request: LaunchRequest; onClo
   const [brief, setBrief] = useState('');
   const [perIssue, setPerIssue] = useState(true);
   const prefs = useLaunchPrefs();
+  // Null while no folder is set for either: there's nothing to ask an agent for.
+  const leaves = leavesBehind(useSetup((s) => s.status));
   const [targets, setTargets] = useState<LaunchTargetInfo[] | null>(null);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -437,9 +440,11 @@ export function LaunchForm({ request, onClose }: { request: LaunchRequest; onClo
                   one session per issue
                 </Toggle>
               )}
-              <Toggle on={prefs.present} onChange={(present) => prefs.set({ present })}>
-                Vault note + presentation
-              </Toggle>
+              {leaves && (
+                <Toggle on={prefs.present} onChange={(present) => prefs.set({ present })}>
+                  {leaves}
+                </Toggle>
+              )}
             </div>
 
             {preview.length > 0 && (

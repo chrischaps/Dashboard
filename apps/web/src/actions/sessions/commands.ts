@@ -5,7 +5,7 @@ import type { Command, CommandSource } from '../seams';
 import { CONFIRMS, VERB_LABEL, isManaged, postSessionAction, useSessionConfirm } from './model';
 
 const HINT: Record<SessionVerb, string> = {
-  attach: 'claude attach in a Windows Terminal tab',
+  attach: 'claude attach in a terminal',
   desktop: 'stop the background job, continue it in the Claude app',
   stop: 'claude stop · asks first, on the Sessions tab',
   remove: 'claude rm · asks first, on the Sessions tab',

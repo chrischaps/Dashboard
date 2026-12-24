@@ -298,7 +298,7 @@ describe('a Vault folder that goes away (#31)', () => {
       await until(() => store.sourceHealth().vault?.state === 'error');
       expect(store.sourceHealth().vault?.problem).toMatchObject({
         code: 'missing',
-        hint: expect.stringContaining('config.local.json'),
+        hint: expect.stringContaining('Set up Signal'),
       });
       // What was indexed stays on screen, marked by its age, rather than vanishing.
       expect(Object.keys(store.snapshot().notes)).toHaveLength(4);
@@ -328,6 +328,48 @@ describe('a Vault folder that goes away (#31)', () => {
     }).start(contextFor(store, 'vault'));
     expect(store.sourceHealth().vault).toMatchObject({ state: 'error', okAt: null });
     await stop();
+  });
+});
+
+describe('choosing the Vault while Signal runs', () => {
+  const until = async (check: () => boolean, ms = 5000) => {
+    const end = performance.now() + ms;
+    while (!check()) {
+      if (performance.now() > end) throw new Error('timed out');
+      await new Promise((r) => setTimeout(r, 20));
+    }
+  };
+
+  it('reads one once it is set, keeps it through a broken config, and forgets it when unset', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'signal-vault-home-'));
+    const say = (text: string) => writeFileSync(join(home, 'config.local.json'), text);
+    const notes = () => Object.keys(store.snapshot().notes).length;
+    say('{ "roots": ["~/dev"] }');
+    const stop = await vaultCollector({
+      home,
+      index,
+      attributes,
+      read,
+      debounceMs: 20,
+      prefixCheckMs: 40,
+      log: () => {},
+    }).start(contextFor(store, 'vault'));
+    try {
+      // None set is how it should be, not a failure.
+      expect(store.sourceHealth().vault).toMatchObject({ state: 'ok', problem: null });
+      expect(notes()).toBe(0);
+      say(JSON.stringify({ vault: dir }));
+      await until(() => notes() === 4);
+      say('{ "vault": ');
+      await new Promise((r) => setTimeout(r, 200));
+      expect(notes()).toBe(4);
+      say(JSON.stringify({ vault: null }));
+      await until(() => notes() === 0);
+      expect(index.meta().size).toBe(0);
+    } finally {
+      await stop();
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 });
 

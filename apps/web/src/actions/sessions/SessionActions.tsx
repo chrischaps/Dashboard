@@ -178,8 +178,7 @@ const pausable = (s: Session): boolean =>
   s.projectId !== null && (s.status === 'working' || s.status === 'waiting' || s.status === 'idle');
 
 const TITLES: Record<SessionVerb, string> = {
-  attach:
-    'Open a Windows Terminal tab on claude attach. Closing the tab leaves the session running.',
+  attach: 'Open a terminal on claude attach. Closing it leaves the session running.',
   desktop: 'Stop the background job and continue the same conversation in the Claude app.',
   stop: 'claude stop: asks first.',
   remove: 'claude rm: asks first, and says what happens to the worktree.',
@@ -190,7 +189,7 @@ function describe(res: SessionActionResponse | { error: string }): Outcome {
   if (res.kept) return { tone: 'kept', text: res.message, discard: res.discard };
   if (!res.ok) return { tone: 'error', text: res.message };
   const done: Record<SessionVerb, string> = {
-    attach: 'Opened in Windows Terminal.',
+    attach: 'Opened in a terminal.',
     desktop: 'Stopped here; opening in the Claude app.',
     stop: res.message,
     remove: res.message,

@@ -1,4 +1,12 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,12 +21,12 @@ import {
 } from '@signal/shared';
 
 /**
- * Signal's configuration (DESIGN.md §6), in two layers so it can follow Chris across machines:
+ * Signal's configuration (DESIGN.md §6), in two layers so it can follow you across machines. Both
+ * live in Signal's home, never in this repo: it's the same for everyone, and they're about you.
  *
- * - The shared `signal.config.json` (the repo root by default) holds facts about projects:
- *   names, Vault title prefixes, hidden repos and shared-code links.
- * - The per-machine `<home>/config.local.json` holds facts about this machine: the roots to scan
- *   and the Vault path.
+ * - `<home>/signal.config.json` holds facts about projects: names, Vault title prefixes, hidden
+ *   repos and shared-code links. It's optional. SIGNAL_CONFIG can name a synced file instead.
+ * - `<home>/config.local.json` holds facts about this machine: the roots to scan and the Vault.
  *
  * Either file may set any field. The local one wins field by field; `projects` merges per project
  * and per field. Projects are keyed by their id (`chrischaps/soba`) or, for convenience, a folder.
@@ -26,13 +34,14 @@ import {
 export interface RegistryConfig {
   /** Folders whose direct children are scanned for repos. `~` is the home folder. */
   roots: string[];
-  /** The Obsidian Vault the notes collector reads. */
-  vault: string;
+  /** A folder of markdown notes (an Obsidian Vault) to tie to issues. Null: you keep none. */
+  vault: string | null;
   /**
    * Where presentations are saved, one folder per project (#318). signald serves them to Issue
-   * focus and PR focus at `/api/presentations/<project>/<file>`.
+   * focus and PR focus at `/api/presentations/<project>/<file>`. It must be called
+   * `Presentations`, which is how a path to one is told apart in a comment. Null: you keep none.
    */
-  presentations: string;
+  presentations: string | null;
   /** Repos that are listed but hidden in the UI, by id, folder or name. */
   hidden: string[];
   /** Repos that share code. Each pair is linked both ways. */
@@ -136,8 +145,8 @@ export type ConfigSource = 'built-in' | 'shared' | 'local' | 'shared+local';
 /** What holds when neither file says otherwise. */
 export const BUILT_IN_CONFIG: RegistryConfig = {
   roots: ['~/dev'],
-  vault: "~/OneDrive/Documents/Claude's Vault",
-  presentations: '~/OneDrive/Documents/Presentations',
+  vault: null,
+  presentations: null,
   hidden: [],
   links: [],
   projects: {},
@@ -153,16 +162,70 @@ export const BUILT_IN_CONFIG: RegistryConfig = {
 /** What a fresh machine's `config.local.json` starts as. */
 export const DEFAULT_LOCAL_CONFIG: ConfigLayer = {
   roots: BUILT_IN_CONFIG.roots,
-  vault: BUILT_IN_CONFIG.vault,
 };
+
+/** Where people keep their repos, likeliest first: `guessRoots` looks in each. */
+const USUAL_ROOTS = [
+  '~/dev',
+  '~/code',
+  '~/Code',
+  '~/projects',
+  '~/Projects',
+  '~/src',
+  '~/repos',
+  '~/git',
+  '~/workspace',
+  '~/Developer',
+  '~/source/repos',
+  '~/Documents/GitHub',
+];
+
+/**
+ * The usual folders that hold at least one git repo here, for a first run: most people's repos
+ * aren't in `~/dev`. `~/dev` when none does, so there is always a root to correct.
+ */
+export function guessRoots(userHome = homedir()): string[] {
+  const found = new Map<string, string>();
+  for (const root of USUAL_ROOTS) {
+    const dir = expandRoot(root, userHome);
+    try {
+      const holdsRepo = readdirSync(dir, { withFileTypes: true }).some(
+        (e) => e.isDirectory() && existsSync(join(dir, e.name, '.git')),
+      );
+      // Windows and macOS see `code` and `Code` as one folder; the first spelling stands.
+      const id = process.platform === 'linux' ? dir : dir.toLowerCase();
+      if (holdsRepo && !found.has(id)) found.set(id, root);
+    } catch {
+      // Not there, or not readable: not a root.
+    }
+  }
+  return found.size > 0 ? [...found.values()] : BUILT_IN_CONFIG.roots;
+}
 
 export const SHARED_CONFIG_FILE = 'signal.config.json';
 export const LOCAL_CONFIG_FILE = 'config.local.json';
 
-/** The shared file's default home: the root of the Signal repo, so every clone carries it. */
-export const DEFAULT_SHARED_CONFIG_PATH = fileURLToPath(
+/** The shared file's place: beside the local one. */
+export const sharedConfigPathIn = (home: string): string => join(home, SHARED_CONFIG_FILE);
+
+/** Where the shared file used to be: the root of the Signal repo, so every clone carried it. */
+export const FORMER_SHARED_CONFIG_PATH = fileURLToPath(
   new URL(`../../../../${SHARED_CONFIG_FILE}`, import.meta.url),
 );
+
+/**
+ * Moves an existing install's shared config out of the repo: copies the repo's file into Signal's
+ * home, once. Only where Signal ran before (it has a `config.local.json`) and has no shared file
+ * yet. A fresh clone's first start writes both (`loadRegistryConfig`), so it never takes on
+ * settings that were someone else's. Returns where it went.
+ */
+export function adoptSharedConfig(home: string, from = FORMER_SHARED_CONFIG_PATH): string | null {
+  const to = sharedConfigPathIn(home);
+  if (existsSync(to) || !existsSync(from) || !existsSync(join(home, LOCAL_CONFIG_FILE)))
+    return null;
+  copyFileSync(from, to);
+  return to;
+}
 
 /** A layer is either usable or a list of what's wrong with it, each with its JSON path. */
 export type Validated = { ok: true; layer: ConfigLayer } | { ok: false; errors: string[] };
@@ -192,13 +255,18 @@ export function validateConfigLayer(input: unknown): Validated {
       errors.push('roots must name at least one folder');
   }
   if (input.vault !== undefined) {
-    if (typeof input.vault !== 'string' || input.vault.trim() === '')
-      errors.push('vault must be a folder path');
+    if (input.vault === null) layer.vault = null;
+    else if (typeof input.vault !== 'string' || input.vault.trim() === '')
+      errors.push('vault must be a folder path, or null');
     else layer.vault = input.vault;
   }
   if (input.presentations !== undefined) {
-    if (typeof input.presentations !== 'string' || input.presentations.trim() === '')
-      errors.push('presentations must be a folder path');
+    if (input.presentations === null) layer.presentations = null;
+    else if (
+      typeof input.presentations !== 'string' ||
+      !/(^|[\\/])Presentations[\\/]?$/i.test(input.presentations.trim())
+    )
+      errors.push('presentations must be a path to a folder called Presentations, or null');
     else layer.presentations = input.presentations;
   }
   if (input.hidden !== undefined) layer.hidden = strings(input.hidden, 'hidden');
@@ -270,7 +338,7 @@ export function validateConfigLayer(input: unknown): Validated {
           pair.length === 2 &&
           pair.every((p) => typeof p === 'string' && p !== '');
         if (!ok)
-          errors.push(`links[${i}] must be a pair of repos, like ["chrischaps/soba", "Seoul"]`);
+          errors.push(`links[${i}] must be a pair of repos, like ["you/app", "you/library"]`);
         else if (pair[0] === pair[1]) errors.push(`links[${i}] links "${pair[0]}" to itself`);
         else layer.links!.push([pair[0], pair[1]]);
       });
@@ -415,22 +483,39 @@ export interface LoadedConfig {
 }
 
 /**
- * Reads both layers. A missing local file is created from `DEFAULT_LOCAL_CONFIG`, so each machine
- * has one to edit. A file that doesn't parse or validate is reported and skipped as a whole:
- * a typo shouldn't empty the dashboard, and a half-applied file is harder to reason about.
+ * Reads both layers. A missing local file is created from `DEFAULT_LOCAL_CONFIG` and the roots
+ * `guessRoots` finds, so each machine has one to edit, with an empty shared file beside it. A file
+ * that doesn't parse or validate is reported and skipped as a whole: a typo shouldn't empty the dashboard, and a half-applied file is harder to reason about.
  */
 export function loadRegistryConfig(
   home: string,
-  sharedPath = DEFAULT_SHARED_CONFIG_PATH,
+  sharedPath = sharedConfigPathIn(home),
+  userHome = homedir(),
 ): LoadedConfig {
   const localPath = join(home, LOCAL_CONFIG_FILE);
   if (!existsSync(localPath)) {
     mkdirSync(dirname(localPath), { recursive: true });
-    writeFileSync(localPath, JSON.stringify(DEFAULT_LOCAL_CONFIG, null, 2) + '\n');
+    const first: ConfigLayer = { ...DEFAULT_LOCAL_CONFIG, roots: guessRoots(userHome) };
+    writeFileSync(localPath, JSON.stringify(first, null, 2) + '\n');
+    // An empty one of its own, or the next start would take this for an install from when the
+    // shared file was in the repo, and `adoptSharedConfig` would give it that file's settings.
+    const ownShared = sharedConfigPathIn(home);
+    if (!existsSync(ownShared)) writeFileSync(ownShared, '{}\n');
   }
+  return peekRegistryConfig(home, sharedPath);
+}
+
+/** The config in force, read without creating anything: for scripts that only look. */
+export function peekRegistryConfig(
+  home = join(homedir(), '.signal'),
+  sharedPath = sharedConfigPathIn(home),
+): LoadedConfig {
+  const localPath = join(home, LOCAL_CONFIG_FILE);
   const problems: string[] = [];
   const read = (path: string, label: string): ConfigLayer => {
     if (!existsSync(path)) {
+      // The shared file is optional where it lives by default; one named by hand should be there.
+      if (path === sharedConfigPathIn(home)) return {};
       problems.push(`${label} ${path} doesn't exist`);
       return {};
     }
@@ -462,6 +547,17 @@ export function writeAgentBudget(
   return writeLocalConfig(home, () => ({ agentBudget: budget }));
 }
 
+/** What the setup panel sets: a field left out stays as it is, and `null` turns a folder off. */
+export type Settings = Partial<Pick<RegistryConfig, 'roots' | 'vault' | 'presentations'>>;
+
+/** Sets the setup panel's fields in this machine's config.local.json, the rest untouched. */
+export function writeSettings(
+  home: string,
+  settings: Settings,
+): { ok: true; path: string } | { ok: false; error: string } {
+  return writeLocalConfig(home, () => settings);
+}
+
 /**
  * Hides a project from Signal's UI, or brings it back (#154), by adding its id to `hidden` in
  * this machine's config.local.json or taking out every entry that names it (its id, name or
@@ -473,7 +569,7 @@ export function writeHidden(
   home: string,
   project: { id: string; labels: string[] },
   hidden: boolean,
-  sharedPath = DEFAULT_SHARED_CONFIG_PATH,
+  sharedPath = sharedConfigPathIn(home),
 ): { ok: true; path: string; hidden: string[] } | { ok: false; error: string } {
   const labels = new Set([project.id, ...project.labels].map((l) => l.toLowerCase()));
   const names = (entry: string) => labels.has(entry.toLowerCase());

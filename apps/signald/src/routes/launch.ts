@@ -84,6 +84,7 @@ export const launchRoutesWith =
       runs: actions.runs,
       snapshot: () => store.snapshot(),
       laptop: () => loadRegistryConfig(config.home, config.sharedConfigPath).config.laptop,
+      trail: () => loadRegistryConfig(config.home, config.sharedConfigPath).config,
       ...budgetDeps(deps),
       // The session's first row comes from the same reading of `claude agents` the sessions
       // collector would make; the collector carries on from it (memory, status) as usual.

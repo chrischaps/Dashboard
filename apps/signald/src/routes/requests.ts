@@ -9,6 +9,7 @@ import {
 } from '@signal/shared';
 import { checkSchema } from '../actions/schema.js';
 import { githubProjects } from '../collectors/github.js';
+import { loadRegistryConfig } from '../registry/config.js';
 import { loadFiler, template, type FiledIssueEvent, type Filer } from '../requests/filer.js';
 import { RequestRecords } from '../requests/record.js';
 import type { RouteDeps, RouteModule } from './index.js';
@@ -146,6 +147,7 @@ async function file(
       },
       imagePath: (id) => deps.uploads.find(id)?.path ?? null,
       onIssue: (i) => deps.store.publish({ kind: 'issue.updated', issue: issueOf(projectId, i) }),
+      trail: loadRegistryConfig(deps.config.home, deps.config.sharedConfigPath).config,
       pause: deps.filing?.pause,
     });
     records.end(hash, result.done ? 'filed' : 'failed', result.error ?? null);

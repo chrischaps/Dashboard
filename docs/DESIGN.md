@@ -33,7 +33,7 @@ The data moves quickly: claims changed twice while the mock-ups were being drawn
 
 ## 2. Who uses it, and for what
 
-There is one user, Chris, plus the agents he dispatches. The jobs it does:
+There is one user, whoever's machine it runs on, plus the agents they dispatch. It was built for Chris, whose workshop this document describes, so its examples are his: his projects, his Vault, his two machines. None of that is in the code. What's particular to a person is in their own configuration ([CONFIG.md](CONFIG.md)), and Signal starts with none. The jobs it does:
 
 | Job | Where | What it needs |
 |---|---|---|
@@ -215,7 +215,7 @@ All of these were verified on Chris's machine on 2026-10-28.
 | Claims | `git ls-remote origin 'refs/heads/claim/*'`; the claim's age comes from `gh api repos/:r/commits/claim/issue-N` | 30 s for repos with claims | A claim can vanish at any moment. Treat 422 as "released" |
 | Sessions | `claude agents --json` → `{pid, cwd, kind, sessionId, name, status}`; memory from the process table | 5 s | Map to a project by `cwd`, and to an issue by `#N` in `name` |
 | Transcripts | `~/.claude/projects/<slug>/*.jsonl` | Lazy, on drill-down | Only metadata and the last message, never whole transcripts in the UI |
-| Vault | `~/OneDrive/Documents/Claude's Vault/*.md`; frontmatter, title, date from the filename, `[[wiki links]]`, `#N` and `(#N)` mentions | fs watch | About 170 notes are cloud-only (OneDrive `O` attribute) and reading them fails. On #18's run: 852 notes, 0 cloud-only; one PowerShell call reads every file's attributes in about 140 ms without opening any |
+| Vault, if the config names one | `<vault>/*.md`; frontmatter, title, date from the filename, `[[wiki links]]`, `#N` and `(#N)` mentions | fs watch | About 170 notes are cloud-only (OneDrive `O` attribute) and reading them fails. On #18's run: 852 notes, 0 cloud-only; one PowerShell call reads every file's attributes in about 140 ms without opening any |
 | Skills | `~/.claude/skills/*/SKILL.md`, `<repo>/.claude/skills/*/SKILL.md`, enabled plugins from `~/.claude/plugins/installed_plugins.json` | On start and on fs change | The `dashboard:` frontmatter block (§8) turns a skill into a button |
 | Disk | Worker walks the configured roots and caches sizes for 1 h | On demand from Sweep | See §9 |
 
@@ -241,10 +241,10 @@ A collector waits for its last read before the next, so one `gh`, `git` or `clau
 
 ### Presentations (#318)
 
-Every task ends with a page that shows its change. It is saved to `~/OneDrive/Documents/Presentations/<project>/<date> - <title>.html` and its path is put in the PR body or the issue's closing comment. Until 2026-11-20 these pages were claude.ai Artifacts. On that day the account reached its limit of 1,000 artifacts, and a fixed limit can't hold one page per ticket for the long run. OneDrive keeps every page and syncs it to each machine.
+Where the config names a `presentations` folder, every task ends with a page that shows its change. It is saved to `<presentations>/<project>/<date> - <title>.html` (Chris's is `~/OneDrive/Documents/Presentations`) and its path is put in the PR body or the issue's closing comment. Until 2026-11-20 these pages were claude.ai Artifacts. On that day the account reached its limit of 1,000 artifacts, and a fixed limit can't hold one page per ticket for the long run. OneDrive keeps every page and syncs it to each machine.
 
 - **Found** by `findPresentations` (`packages/shared/src/presentations.ts`), in issue comments, PR bodies, PR comments and Vault notes. A path is recognised however it is written (`~/…`, `C:\Users\<u>\…`, `/c/Users/<u>/…`, `file:///…`) and becomes one URL, `/api/presentations/<project>/<file>`, so the same file is listed once. Its label is the link text, otherwise the file's own title, never the sentence around it. Older claude.ai links are still found as they always were.
-- **Served** by signald from the registry config's `presentations` folder (default `~/OneDrive/Documents/Presentations`). Each opens in its own tab from a plain link, which can't carry the token, so this GET needs none, the same as the UI's own files. Host, Origin and a phone's device are still checked. See Security for the sandbox. A file missing on this machine gets a page saying OneDrive may not have synced it yet.
+- **Served** by signald from the registry config's `presentations` folder (none by default; it must be called `Presentations`, which is how a path to one is recognised). Each opens in its own tab from a plain link, which can't carry the token, so this GET needs none, the same as the UI's own files. Host, Origin and a phone's device are still checked. See Security for the sandbox. A file missing on this machine gets a page saying OneDrive may not have synced it yet.
 
 ### Several machines
 
@@ -252,11 +252,14 @@ Signal runs on the laptop and on the desktop. They find slightly different repos
 
 | File | Where | Holds |
 |---|---|---|
-| `signal.config.json` (shared) | The Signal repo's root, so both machines get it with the code. `--config <path>` or `SIGNAL_CONFIG` overrides the location | Facts about projects: names, Vault title prefixes, hidden repos, shared-code links |
-| `config.local.json` (per machine) | `~/.signal/` (`$SIGNAL_HOME`), written with defaults on first run | Facts about this machine: `roots`, the `vault` path, its tailnet names (`remoteHosts`, #247) and the machines to switch to (`peers`, #248) |
+| `signal.config.json` (shared, optional) | `~/.signal/`. `--config <path>` or `SIGNAL_CONFIG` overrides the location, say with a synced file that several machines read | Facts about projects: names, Vault title prefixes, hidden repos, shared-code links |
+| `config.local.json` (per machine) | `~/.signal/` (`$SIGNAL_HOME`), written on first run with the usual folders that hold repos | Facts about this machine: `roots`, the `vault` and `presentations` folders, its tailnet names (`remoteHosts`, #247) and the machines to switch to (`peers`, #248) |
 
 - Either file may set any field. The local file wins field by field. `projects` merges per project and per field, so one machine can rename a project without restating the rest.
-- Both files are validated, and every error is reported with its JSON path. An invalid file is skipped as a whole, and its fields fall back to the other layer or the built-in default. At startup the daemon logs which file each field came from.
+- Both files are validated, and every error is reported with its JSON path. An invalid file is skipped as a whole, and its fields fall back to the other layer or the built-in default. At startup the daemon logs which file each field came from. [CONFIG.md](CONFIG.md) lists every setting.
+- **The shared file used to be in this repo's root,** where every clone would have taken on one person's projects. On its next start, a Signal that has run before copies it into its home, once (`adoptSharedConfig`). A fresh clone never does.
+- **The first run** (`FirstRun`, `apps/web/src/actions/setup/`) shows a form in place of an empty Field: the folders to scan, guessed from where people usually keep repos, the two optional folders, and whether `git`, `gh` and `claude` answer. `POST /api/setup` checks each folder exists and writes only those fields to `config.local.json`. **Set up Signal** in the command bar opens the same form later. A paired phone can read it but not change it.
+- **What finished work leaves behind follows those folders** (`Trail`): launch prompts, the last line of a ticket's Done when, the launch form's toggle and the setup form's own words all name the Vault note, the presentation, both or neither.
 - Projects, hidden repos and links are keyed by the project id (`chrischaps/soba`). A folder name or display name is accepted too, so the file stays easy to write. Because the id comes from the remote, the same repo has the same id on both machines whatever its folder is called. Two clones on one machine are one project, holding both clones' worktrees.
 
 ### How Vault notes link to issues and projects
@@ -293,14 +296,14 @@ claude --bg -n "#557 Grass caps the faucet" --model opus \
        [--worktree issue-557] --permission-mode <mode> "/next-issue 557 <brief>"
 ```
 
-- Launch form: issue(s), skill, brief, model, where, one session per issue, and "write a Vault note and presentation" (added to the brief).
+- Launch form: issue(s), skill, brief, model, where, one session per issue, and "write a Vault note and presentation" (added to the brief; as much of it as the config has folders for).
 - **Where**, as the spike (#21, [`docs/spikes/claude-bg.md`](spikes/claude-bg.md)) found it:
   - **Worktree:** `--worktree <name>` creates `<repo>/.claude/worktrees/<name>` on branch `worktree-<name>`. Works.
   - **This checkout:** no `--worktree`, cwd = the project. Works. `rm` never touches a checkout the session didn't create.
   - **Laptop (SSH):** `ssh laptop claude --bg …` with the same arguments. *Not yet*: needs sshd, `claude` signed in, and each checkout trusted on the laptop.
   - **Cloud:** `claude --cloud "<prompt>"` needs a TTY (a Windows Terminal tab), prints no JSON, and isn't listed by `claude agents`. Follow-ups via `claude -p … --cloud <id> --output-format json` return `{ok, session_id, url}`. *Works with caveats.* It can push branches only once the Claude GitHub App is on the repo.
 - Signal reads the new session's id from stdout (`backgrounded · <8-hex id> · <name>`). `--session-id` is ignored with `--bg`. The session is listed in `claude agents --json` within about 0.7 s.
-- **Attach** opens Windows Terminal running `claude attach <id>`. Closing the tab leaves the session running. **Stop** and **Remove** call `claude stop` and `claude rm`: `rm` deletes a clean worktree and its branch, and exits 1 ("kept") when the worktree has uncommitted changes or unpushed commits.
+- **Attach** opens a terminal running `claude attach <id>` (`terminal.ts`): Windows Terminal, Terminal on macOS, or the first common one Linux has. Closing the tab leaves the session running. **Stop** and **Remove** call `claude stop` and `claude rm`: `rm` deletes a clean worktree and its branch, and exits 1 ("kept") when the worktree has uncommitted changes or unpushed commits.
 - **Open in desktop:** `--bg` sessions don't appear in the desktop app's sidebar. `claude stop <id>`, then open `claude://resume?session=<uuid>` hands the same conversation, with its name, to the app.
 - The `#N` in the session name links the session to the issue in the UI. That is the same convention Chris's sessions already follow.
 
@@ -461,7 +464,7 @@ A worktree is decided as a whole, so one unmerged commit used to keep all of its
 
 | `target/` verdict | When |
 |---|---|
-| `keep` | It's a link, holds tracked files, or isn't git-ignored. A process or Claude session is in the worktree. The worktree is locked, or its issue has a live claim |
+| `keep` | It's a link, holds tracked files or files cargo didn't make (#348), or isn't git-ignored. A process or Claude session is in the worktree. The worktree is locked, or its issue has a live claim |
 | `review` | It was written in the last 24 h, the rule cargo caches follow, since a rebuild costs whoever is working there. Its issue is open, so someone may come back to it. Or the issue's state or the claims can't be read |
 | `safe` | Otherwise. The worktree stays only for what it holds (uncommitted files, unmerged commits, no issue tie), all of it outside the folder |
 
@@ -494,9 +497,18 @@ A `target-*` name proves nothing: a git repo called `target-practice` was listed
 
 `cache-folders.test.ps1` proves each of these, and vitest runs it on Windows.
 
+### What cargo didn't make (#348)
+
+Being git-ignored and called `target/` proved a folder's name, not what was in it. `~/dev/Modular/target` held 16 GB of Soba's films and stems on 2026-12-24. Sweep never takes a main checkout's, but a closed worktree with the same folder would have lost them through cleanup on close. So `Get-ForeignFiles` in `lib.ps1` looks through every `target/` and cache, and one file it can't explain keeps the folder, and holds its worktree at review. Each `target/` in a worktree is looked through on its own (#349), so a film in `engine/target` doesn't keep the `target/` beside it.
+
+- **It knows cargo's layout, not a person's files.** A list of film and sound types would miss the next kind of work. A name the layout doesn't explain is held, so a mistake costs disk and shows in the reason.
+- **A name counts only where cargo is.** `release`, `build`, `tmp` and `doc` are ordinary words. They pass only in a folder that cargo marked or that holds one of its profiles.
+- **It never opens `deps`, `incremental`, `build` or `.fingerprint`**, where nearly every file is. All 52 cargo folders on Legion took 0.7 s together. Four were held, all rightly: Soba's films, The Capitol's reports and two copied programs, and a FlintKart web build.
+- **It asks again as each delete starts**, for a worktree, a worktree's `target/` and a cache. Caches used to be queued all at once, so the last could wait minutes after its check; each now waits for a free slot first.
+
 ### Build output on a yes (#321)
 
-A `review` verdict on build output is a rebuild's cost, not a risk of loss. Everything that could lose something or break a build is `keep`: a link, tracked or un-ignored files, a process or session, a live lock or claim. What's left at review is an open issue, a day's writes, or claims, sessions or an issue state that couldn't be read. So a `worktree-target` or `cargo-cache` at review can be ticked in the panel. It starts unticked, its box says why it's held, and the confirm step counts it ("2 of them held at review: the next build there starts cold"). signald accepts it by id (`sweepRunsByYes`), and `execute.ps1` runs it when it's named in `-Ids` or `-IdsFile`, never under `-AllSafe`. The live re-check then refuses only `keep`, since `review` is what the user said yes to, and a `target/` whose sessions it can't read (#325). A plan forged to mark one `safe` gets no such pass: only a plan that says `review` does, so the forged-plan cases still skip. A review worktree or session holds work and still can't be ticked.
+A `review` verdict on build output is a rebuild's cost, not a risk of loss. Everything that could lose something or break a build is `keep`: a link, tracked or un-ignored files, files cargo didn't make, a process or session, a live lock or claim. What's left at review is an open issue, a day's writes, or claims, sessions or an issue state that couldn't be read. So a `worktree-target` or `cargo-cache` at review can be ticked in the panel. It starts unticked, its box says why it's held, and the confirm step counts it ("2 of them held at review: the next build there starts cold"). signald accepts it by id (`sweepRunsByYes`), and `execute.ps1` runs it when it's named in `-Ids` or `-IdsFile`, never under `-AllSafe`. The live re-check then refuses only `keep`, since `review` is what the user said yes to, and a `target/` whose sessions it can't read (#325). A plan forged to mark one `safe` gets no such pass: only a plan that says `review` does, so the forged-plan cases still skip. A review worktree or session holds work and still can't be ticked.
 
 ### Cold project caches (#353)
 
@@ -583,7 +595,7 @@ The schema says the shape. `checkProposal` says the rest, which a schema can't: 
 
 1. **The why**, then the ticket's images once filing has uploaded them.
 2. **Scope**, as bullets.
-3. **Done when**, as checkboxes, always ending "The change is presented (a page saved to OneDrive that shows it) and a Vault note is written" unless the last line already says so.
+3. **Done when**, as checkboxes, always ending "The change is presented (a page saved to OneDrive that shows it) and a Vault note is written", or as much of it as the config has folders for, unless the last line already says so.
 4. **Depends on**: `#n`s or `Nothing.`, and nothing else.
 5. **Related**: `Part of #epic.`, `Blocks …` and `May duplicate #n.`, left out when there are none. Under its own heading, so no `#n` in it reads as a dependency (#289).
 6. **Risks**, a Risk / Likelihood / Mitigation table, left out when there are none.

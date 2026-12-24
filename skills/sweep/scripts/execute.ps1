@@ -13,9 +13,10 @@
   git-ignored folder links inside (pnpm's junctions) are unlinked, since git follows them.
   Cargo caches, and each git-ignored target/ inside a worktree being removed, are
   deleted in parallel. So is each target/ of a worktree that stays (#254, #349), each after one more
-  look at sessions and processes as it starts; the worktree itself is never touched. So is a
-  cold Unity Library or node_modules (#353), which is never safe, so only a name in -Ids or
-  -IdsFile takes it. Desktop sessions are never touched; they're listed for the
+  look at sessions and processes as it starts; the worktree itself is never touched. Any of these
+  folders that holds a file cargo didn't make (#348) stays, looked for again right before each delete.
+  A cold Unity Library or node_modules (#353) is deleted the same way, after its own check. It is
+  never safe, so only a name in -Ids or -IdsFile takes it. Desktop sessions are never touched; they're listed for the
   user to close. It never runs `claude purge`.
 
   A branch (#337) goes only at the commit the plan showed: `git update-ref -d` takes that commit
@@ -327,7 +328,7 @@ function Test-CacheStillSafe($Item, [switch]$ByYes) {
         $place = Get-LiveCachePlaces | Where-Object { $_.kind -eq 'worktree' -and (ConvertTo-NormPath $_.path) -eq (ConvertTo-NormPath $o.path) } | Select-Object -First 1
         $o.facts = Get-LiveWorktreeFacts $place.key $place.wt
     }
-    $e = [pscustomobject]@{ usedBy = @(Get-ProcessesUsing (Read-ProcessTable) $p); hoursSinceWrite = ((Get-Date) - (Get-LastWrite $p)).TotalHours; owners = $owners }
+    $e = [pscustomobject]@{ usedBy = @(Get-ProcessesUsing (Read-ProcessTable) $p); hoursSinceWrite = ((Get-Date) - (Get-LastWrite $p)).TotalHours; owners = $owners; foreign = (Get-ForeignFiles $p) }
     $vr = Get-CacheVerdict $e
     if (-not (Test-LiveVerdictRuns $vr[0] -ByYes:$ByYes)) { return "Now $($vr[0]): $($vr[1])" }
     return $null
@@ -650,19 +651,35 @@ else {
         }
         [pscustomobject]@{ Path = $dir; Gone = -not [IO.Directory]::Exists($long); Ms = $sw.ElapsedMilliseconds }
     }
-    $jobs = foreach ($d in $toDelete) {
-        $ps = [powershell]::Create(); $ps.RunspacePool = $pool
-        [void]$ps.AddScript($remover).AddArgument($d).AddArgument((ConvertTo-LiteralPath $d))
-        [pscustomobject]@{ PS = $ps; H = $ps.BeginInvoke(); Path = $d }
-    }
     # A cargo cache is settled as its folder goes; a worktree's target/ is part of the worktree,
     # settled in phase 3. Results keep the plan's order, as the jobs are awaited in it.
     $caches = @{}
     foreach ($i in @($approved | Where-Object { $_.kind -eq 'cargo-cache' })) { $caches[(ConvertTo-NormPath $i.path)] = $i }
+    # What cargo didn't make is looked for once more as a slot comes free (#348), not when the queue
+    # was filled, which can be minutes before. A worktree's target/ that has some is only left here:
+    # phase 3 finds the same files and says why the worktree stays.
+    $jobs = New-Object System.Collections.ArrayList
     $stepN = 0
-    foreach ($j in @($jobs)) {
+    foreach ($d in $toDelete) {
+        while (@($jobs | Where-Object { -not $_.H.IsCompleted }).Count -ge $Throttle) { Start-Sleep -Milliseconds 200; Save-SweepProgress -IfDue }
+        # Counted as each one starts; the wait below settles them.
+        $ci = $caches[(ConvertTo-NormPath $d)]
+        $label = $(if ($ci) { $ci.label } else { $targetLabels[(ConvertTo-NormPath $d)] })
+        Step-SweepProgress ($stepN++) $label
+        if ($env:SWEEP_TEST_BEFORE_FOLDER) { & $env:SWEEP_TEST_BEFORE_FOLDER $d }
+        $hold = Get-ForeignHold (Get-ForeignFiles $d) 'It'
+        if ($hold) {
+            if ($ci) { Add-Result $ci 'skipped' "Now keep: $hold" }
+            Say "  skip  ${d}: $hold" 'Yellow'
+            continue
+        }
+        $ps = [powershell]::Create(); $ps.RunspacePool = $pool
+        [void]$ps.AddScript($remover).AddArgument($d).AddArgument((ConvertTo-LiteralPath $d))
+        [void]$jobs.Add([pscustomobject]@{ PS = $ps; H = $ps.BeginInvoke(); Path = $d; Label = $label })
+    }
+    foreach ($j in $jobs) {
         $ci = $caches[(ConvertTo-NormPath $j.Path)]
-        Step-SweepProgress ($stepN++) $(if ($ci) { $ci.label } else { $targetLabels[(ConvertTo-NormPath $j.Path)] })
+        $prog.current = $j.Label
         Wait-SweepJob $j.H
         $r = @($j.PS.EndInvoke($j.H)) | Select-Object -First 1
         $j.PS.Dispose()

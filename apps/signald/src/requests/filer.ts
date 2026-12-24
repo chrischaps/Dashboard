@@ -38,6 +38,8 @@ export interface FileDeps {
   save: (record: FilingRecord) => void | Promise<void>;
   imagePath: (id: string) => string | null;
   onIssue?: (issue: FiledIssueEvent) => void;
+  /** What finished work leaves behind here, for each ticket's last Done when. */
+  trail?: template.Trail;
   pause?: number;
   log?: (line: string) => void;
 }

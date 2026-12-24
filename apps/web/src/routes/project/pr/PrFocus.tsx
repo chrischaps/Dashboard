@@ -14,6 +14,7 @@ import {
   type PullRequest,
 } from '@signal/shared';
 import { useSignal } from '../../../store/signal';
+import { useSetup } from '../../../actions/setup/setup';
 import { Pane } from '../../../ui/Pane';
 import { Button } from '../../../ui/primitives';
 import { offBase, offBaseText } from '../../field/epicRuns';
@@ -620,8 +621,8 @@ function Why({
  * 02 · the presentation, a card that opens it in its own tab: a page saved to OneDrive from
  * signald (#318), or an older claude.ai Artifact on claude.ai, signed in. It's looked for in the PR's body, then its comments
  * (#270: agents often post the page once the PR is open), then, when the PR links none, on the
- * issue it closes. Its absence is said plainly: every task ends with one, so a PR without it
- * isn't finished.
+ * issue it closes. Where presentations are kept, its absence is said plainly: every task ends with
+ * one, so a PR without it isn't finished.
  */
 export function PresentationCard({
   projectId,
@@ -726,11 +727,14 @@ function PresentationLinks({ found, where }: { found: Presentation[]; where?: st
 /** A presentation's address as the card shows it: the saved file's folder and name, or the URL. */
 function whereIs(url: string): string {
   const local = localPresentation(url);
-  if (local) return `OneDrive/…/Presentations/${local.project}/${local.file}`;
+  if (local) return `…/Presentations/${local.project}/${local.file}`;
   return url.replace(/^https:\/\//, '');
 }
 
 function NoPresentation({ issue }: { issue?: number }) {
+  const setup = useSetup((s) => s.status);
+  // Someone who keeps no presentations isn't missing one.
+  if (setup && !setup.presentations) return <p className="label">none linked</p>;
   return (
     <p className="prfocus-missing">
       <span className="label">◆ no presentation linked</span>

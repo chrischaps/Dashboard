@@ -10,8 +10,8 @@
   - A commit is merged when its patch is in origin's default branch (`git cherry`: a rebase
     merge), or when a merged pull request into that branch had it, or a later commit here, as
     its head (GitHub's word: a squash merge).
-  - Uncommitted files, and git-ignored files that aren't build output (#324), would be deleted
-    with the worktree, so each is named.
+  - Uncommitted files, git-ignored files that aren't build output (#324), and files in a target/
+    that cargo didn't make (#348) would be deleted with the worktree, so each is named.
 
   It asks nothing about sessions, claims or locks: the agent asking is in the worktree. It
   changes nothing and fetches nothing, so run `git fetch origin` first; it says when the
@@ -61,6 +61,9 @@ function Read-Worktree {
     elseif ($git.dirtyCount) { [void]$loose.Add("$($git.dirtyCount) uncommitted file(s): $((@($git.dirtySample) | ForEach-Object { $_.Trim() }) -join ', ')") }
     if ($null -eq $git.ignoredCount) { [void]$unknown.Add("Couldn't read which of its files git ignores.") }
     elseif ($git.ignoredCount) { [void]$loose.Add("$($git.ignoredCount) git-ignored file(s) or folder(s) that aren't build output: $(@($git.ignoredSample) -join ', ')") }
+    # Read only when git status was, so a null is a folder that couldn't be.
+    if ($null -ne $git.ignoredCount -and $null -eq $git.foreignCount) { [void]$unknown.Add("Couldn't read all of its build folders, so one may hold files cargo didn't make.") }
+    elseif ($git.foreignCount) { [void]$loose.Add("$(Format-Foreign $git.foreignCount $git.foreignBytes $git.foreignSample)") }
 
     # Stopped halfway, a rebase or a merge can leave a clean status and commits HEAD doesn't have.
     foreach ($f in 'rebase-merge', 'rebase-apply', 'MERGE_HEAD', 'CHERRY_PICK_HEAD') {
@@ -116,7 +119,7 @@ $code = @{ 'merged' = 0; 'not-merged' = 1; 'unknown' = 2 }[$verdict]
 if ($Json) {
     ConvertTo-Json -Depth 6 -InputObject ([ordered]@{
         schema = 'signal.sweep.worktree-check/1'; verdict = $verdict; path = $top; branch = $branch; head = $head; defaultRef = $defaultRef
-        dirtyCount = $(if ($git) { $git.dirtyCount } else { $null }); ignoredCount = $(if ($git) { $git.ignoredCount } else { $null })
+        dirtyCount = $(if ($git) { $git.dirtyCount } else { $null }); ignoredCount = $(if ($git) { $git.ignoredCount } else { $null }); foreignCount = $(if ($git) { $git.foreignCount } else { $null })
         commits = @($commits); loose = @($loose); unknown = @($unknown); notes = @($notes)
     })
     exit $code
@@ -126,7 +129,7 @@ Write-Output "$title  $(if ($top) { $top } else { $Path })$(if ($head) { "  ($(i
 foreach ($c in $commits) { Write-Output "  $(if ($c.merged) { 'merged  ' } else { 'NOT     ' }) $($c.sha.Substring(0, 8)) $($c.subject)$(if ($c.how) { "`n             $($c.how)" })" }
 if ($git -and -not $commits.Count -and $verdict -ne 'unknown') { Write-Output "  no commit here that $defaultRef lacks" }
 foreach ($l in $loose) { Write-Output "  would be lost: $l" }
-if ($git -and $git.dirtyCount -eq 0 -and $git.ignoredCount -eq 0) { Write-Output '  no uncommitted file, and no git-ignored file but build output' }
+if ($git -and $git.dirtyCount -eq 0 -and $git.ignoredCount -eq 0 -and $git.foreignCount -eq 0) { Write-Output '  no uncommitted file, and no git-ignored file but build output' }
 foreach ($l in $unknown) { Write-Output "  unknown: $l" }
 foreach ($l in $notes) { Write-Output "  note: $l" }
 exit $code

@@ -1,6 +1,7 @@
 {
   "name": "signal",
   "private": true,
+  "license": "MIT",
   "description": "Signal: a local, live dashboard of the whole workshop.",
   "type": "module",
   "packageManager": "pnpm@9.15.9",

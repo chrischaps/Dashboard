@@ -128,7 +128,7 @@
         },
         "doneWhen": {
           "type": "array",
-          "description": "Checkable outcomes. The body template adds the presentation and Vault note line.",
+          "description": "Checkable outcomes. The body template adds the line about a presentation and a Vault note, where they are kept.",
           "minItems": 1,
           "items": { "type": "string", "minLength": 1 }
         },

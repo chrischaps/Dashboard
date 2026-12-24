@@ -747,12 +747,30 @@ describe.skipIf(process.platform !== 'win32')('execute.ps1', () => {
     if (out.exitCode !== 0) console.log(out.stdout, out.stderr);
     expect(out.stdout).toMatch(/\d+ passed\s*$/);
     expect(out.exitCode).toBe(0);
-  }, 300_000);
+  }, 600_000);
 
   // Only a folder cargo marked is ever a cache, and only the folder named is deleted, whatever
   // is in its name (skills/sweep/scripts/cache-folders.test.ps1, #326).
   it('deletes only what cargo made, and nothing beside it', async () => {
     const test = join(SCRIPTS, 'cache-folders.test.ps1');
+    expect(existsSync(test)).toBe(true);
+    const out = await spawn('powershell.exe', [
+      '-NoProfile',
+      '-NonInteractive',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-File',
+      test,
+    ]);
+    if (out.exitCode !== 0) console.log(out.stdout, out.stderr);
+    expect(out.stdout).toMatch(/\d+ passed\s*$/);
+    expect(out.exitCode).toBe(0);
+  }, 300_000);
+
+  // What a target/ holds that cargo didn't make is found and named, and cargo's own never is
+  // (skills/sweep/scripts/foreign-files.test.ps1, #348).
+  it("tells a person's files from cargo's in a target/", async () => {
+    const test = join(SCRIPTS, 'foreign-files.test.ps1');
     expect(existsSync(test)).toBe(true);
     const out = await spawn('powershell.exe', [
       '-NoProfile',

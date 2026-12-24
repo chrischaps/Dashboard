@@ -71,6 +71,12 @@
   folder and an unchanged copy of the main checkout's .claude/settings.local.json hold nothing. An
   .env that appears after the plan, or after phase 1, keeps the worktree.
 
+  Files cargo didn't make (#348): a film in a closed worktree's target/, or in its engine/target,
+  holds the worktree at review and the target/ at keep, by name and size, and one in a cache keeps
+  the cache. A plan forged to call them safe is refused. A film that appears after the plan, or
+  after phase 1, is still seen. A target/ with only cargo's output, doc/, tmp/ and two triples in
+  it, still goes. foreign-files.test.ps1 proves the layout itself.
+
   Exits 0 when every check passes, 1 otherwise. Removes its temp root either way.
 
 .EXAMPLE
@@ -140,7 +146,7 @@ try {
 
     $wts = Join-Path $root 'wt'
     $wt = @{}
-    foreach ($n in @(11..16) + 19 + 20 + 22..29 + @(30..48) + @(52..55) + @(56..60) + @(61..67)) {
+    foreach ($n in @(11..16) + 19 + 20 + 22..29 + @(30..48) + @(52..55) + @(56..60) + @(61..67) + @(71..76)) {
         $wt[$n] = Join-Path $wts "app-$n"
         G $repo worktree add --quiet -b "issue-$n" $wt[$n] main
     }
@@ -148,8 +154,8 @@ try {
     $wt[50] = Join-Path $wts 'app-spike'
     G $repo worktree add --quiet -b 'spike/an-idea' $wt[50] main
     # 11: clean, closed, nothing else; the control that must go. Its ignored target/ goes too.
-    New-Item -ItemType Directory -Path (Join-Path $wt[11] 'target') | Out-Null
-    Write-Utf8 (Join-Path $wt[11] 'target\build.bin') 'x'
+    New-Item -ItemType Directory -Path (Join-Path $wt[11] 'target\debug') | Out-Null
+    Write-Utf8 (Join-Path $wt[11] 'target\debug\app.exe') 'x'
     # 12: an uncommitted file.
     Write-Utf8 (Join-Path $wt[12] 'notes.txt') "work in progress`n"
     # 13: a commit that isn't in origin/main.
@@ -269,11 +275,11 @@ try {
     G $wt[38] add -A
     G $wt[38] commit --quiet -m 'unmerged work in 38'
     New-Item -ItemType Directory -Path (Join-Path $wt[38] 'target\debug') -Force | Out-Null
-    Write-Utf8 (Join-Path $wt[38] 'target\debug\new.bin') 'x'
+    Write-Utf8 (Join-Path $wt[38] 'target\debug\new.exe') 'x'
     # 45 (#277): clean, merged and closed, its target/ built minutes ago. Its project cleans only
     # build output, so the inventory is asked for the target/ as an item of its own.
     New-Item -ItemType Directory -Path (Join-Path $wt[45] 'target\debug') -Force | Out-Null
-    Write-Utf8 (Join-Path $wt[45] 'target\debug\fresh.bin') ('x' * 4096)
+    Write-Utf8 (Join-Path $wt[45] 'target\debug\fresh.exe') ('x' * 4096)
     $t45 = Join-Path $wt[45] 'target'
     # 39: locked. 14 (above) has a live claim. 40: safe in the plan, until a session starts in it.
     [void](New-OldTarget $wt[39])
@@ -320,20 +326,20 @@ try {
     G $wt[53] add -A
     G $wt[53] commit --quiet -m 'unmerged work in 53'
     New-Item -ItemType Directory -Path (Join-Path $wt[53] 'target\debug') -Force | Out-Null
-    Write-Utf8 (Join-Path $wt[53] 'target\debug\new.bin') 'x'
+    Write-Utf8 (Join-Path $wt[53] 'target\debug\new.exe') 'x'
     # 54: a dead session's lock, unmerged work, a closed issue and a fresh target/. The lock
     #     used to keep the target/ whatever it said.
     Write-Utf8 (Join-Path $wt[54] 'feature.txt') "a feature`n"
     G $wt[54] add -A
     G $wt[54] commit --quiet -m 'unmerged work in 54'
     New-Item -ItemType Directory -Path (Join-Path $wt[54] 'target\debug') -Force | Out-Null
-    Write-Utf8 (Join-Path $wt[54] 'target\debug\new.bin') 'x'
+    Write-Utf8 (Join-Path $wt[54] 'target\debug\new.exe') 'x'
     Lock-Worktree 54 "claude session app-54 (pid $deadPid)"
     # 51: tied to no issue, its target/ written today: the one fresh target/ still held.
     $wt[51] = Join-Path $wts 'app-sketch'
     G $repo worktree add --quiet -b 'sketch/today' $wt[51] main
     New-Item -ItemType Directory -Path (Join-Path $wt[51] 'target\debug') -Force | Out-Null
-    Write-Utf8 (Join-Path $wt[51] 'target\debug\new.bin') 'x'
+    Write-Utf8 (Join-Path $wt[51] 'target\debug\new.exe') 'x'
     # 55: closed, with an uncommitted file; a cache beside the repos was built from it today.
     Write-Utf8 (Join-Path $wt[55] 'notes.txt') "work in progress`n"
     # Caches written minutes ago, each with the dep-info cargo leaves, naming what they built.
@@ -365,7 +371,7 @@ try {
     Add-Ignored 61 '.env' "KEY=only-here`n"
     Add-Ignored 61 'renders\shot.png'
     # 62: every kind of build output, one in a folder whose name has a space, and an empty folder.
-    foreach ($f in 'target\debug\app.bin', 'node_modules\a\index.js', 'tools\__pycache__\a.pyc', 'docs\book\index.html', 'my app\node_modules\b.js') { Add-Ignored 62 $f }
+    foreach ($f in 'target\debug\app.exe', 'node_modules\a\index.js', 'tools\__pycache__\a.pyc', 'docs\book\index.html', 'my app\node_modules\b.js') { Add-Ignored 62 $f }
     New-Item -ItemType Directory -Path (Join-Path $wt[62] 'renders') | Out-Null
     # 65: the main checkout's settings, unchanged. 66: changed here, beside a book/ no book.toml made.
     Add-Ignored 65 '.claude\settings.local.json' "{ `"permissions`": {} }`n"
@@ -373,6 +379,39 @@ try {
     Add-Ignored 66 'book\chapter-one.txt'
     # 67: git can't read its index, so nothing says what it holds.
     [IO.File]::WriteAllText((& git -C $wt[67] rev-parse --path-format=absolute --git-path index), 'not an index')
+
+    # #348: clean and closed, each with a target/ git ignores. foreign-files.test.ps1 has the
+    # layout's every case; these are what the plan and the executor make of it.
+    # 71: a film beside cargo's own output. 72: a take in the engine's nested target/.
+    Add-Ignored 71 'target\debug\deps\lib.rlib'
+    Add-Ignored 71 'target\showcase\orrery.mkv' ('f' * 5000)
+    Add-Ignored 71 'target\showcase\notes.txt' 'takes'
+    Add-Ignored 72 'engine\target\release\deps\lib.rlib'
+    Add-Ignored 72 'engine\target\showcase\take.wav'
+    # 73: only cargo's, with docs, test output, a wasm and an Android triple, and a target folder in it.
+    foreach ($f in '.rustc_info.json', 'debug\.fingerprint\a\dep', 'debug\app.exe', 'debug\app.d', 'doc\app\index.html', 'tmp\shot.png', 'worklet\.rustc_info.json',
+        'worklet\worklet\.fingerprint\a\dep', 'wasm32-unknown-unknown\web-release\.fingerprint\a\dep', 'wasm32-unknown-unknown\web-release\app.wasm',
+        'aarch64-linux-android\debug\.fingerprint\a\dep', 'aarch64-linux-android\debug\libapp.so') { Add-Ignored 73 "target\$f" }
+    # 74: the same, unmerged, so only its target/ goes. 75: like 71, but the film appears after
+    # phase 1. 76: unmerged, and its film appears after the plan.
+    foreach ($n in 74, 76) {
+        Write-Utf8 (Join-Path $wt[$n] 'feature.txt') "a feature`n"
+        G $wt[$n] add -A
+        G $wt[$n] commit --quiet -m "unmerged work in $n"
+    }
+    foreach ($n in 74, 75, 76) { Add-Ignored $n 'target\debug\app.exe'; Add-Ignored $n 'target\doc\app\index.html' }
+    # Two caches: one with a film in it, and one that gets its film after phase 1.
+    $cacheFilm = New-FreshCache 'target-film' @((Join-Path $root 'a place that is gone\src\main.rs'))
+    New-Item -ItemType Directory -Path (Join-Path $cacheFilm 'showcase') | Out-Null
+    Write-Utf8 (Join-Path $cacheFilm 'showcase\canopy.mov') 'film'
+    $cacheLate = New-FreshCache 'target-late' @((Join-Path $root 'a place that is gone\src\main.rs'))
+    # Another main checkout, with a film in its target/ that `cargo clean` would delete.
+    $studio = Join-Path $root 'studio'
+    G $root init --quiet --initial-branch=main $studio
+    foreach ($f in 'debug\app.exe', 'showcase\canopy.mkv') {
+        New-Item -ItemType Directory -Path (Split-Path -Parent (Join-Path $studio "target\$f")) | Out-Null
+        Write-Utf8 (Join-Path $studio "target\$f") 'x'
+    }
 
     # A week-old cache (safe) beside the repos.
     $cache = Join-Path $root 'target-old'
@@ -388,8 +427,8 @@ try {
     foreach ($d in @($rootTarget, $engineTarget)) {
         New-Item -ItemType Directory -Path (Join-Path $d 'debug') | Out-Null
     }
-    Write-Utf8 (Join-Path $rootTarget 'debug\app.bin') ('r' * 512)
-    Write-Utf8 (Join-Path $engineTarget 'debug\engine.bin') ('e' * 2048)
+    Write-Utf8 (Join-Path $rootTarget 'debug\app.exe') ('r' * 512)
+    Write-Utf8 (Join-Path $engineTarget 'debug\engine.exe') ('e' * 2048)
 
     # ------------------------------------------------------------ the seams
 
@@ -413,7 +452,7 @@ try {
         [ordered]@{ pid = 999995; id = 'e32e32e3'; sessionId = 'e32e32e3-0000-4000-8000-000000000032'; name = 'Target test (#32)'; cwd = $wt[32]; kind = 'background'; status = 'idle'; startedAt = 0 }
     ))
     $issues = Join-Path $root 'issues.json'
-    Write-Utf8 $issues '{ "46": "CLOSED", "47": "CLOSED", "48": "CLOSED", "52": "CLOSED", "53": "CLOSED", "54": "CLOSED", "55": "CLOSED", "11": "CLOSED", "19": "CLOSED","12": "CLOSED", "13": "CLOSED", "14": "OPEN", "15": "CLOSED", "16": "CLOSED", "17": "CLOSED", "18": "CLOSED", "20": "CLOSED", "21": "CLOSED", "30": "CLOSED", "31": "CLOSED", "32": "CLOSED", "33": "CLOSED", "34": "CLOSED", "35": "CLOSED", "36": "CLOSED", "37": "CLOSED", "38": "CLOSED", "39": "OPEN", "40": "CLOSED", "41": "CLOSED", "42": "OPEN", "22": "CLOSED", "23": "CLOSED", "24": "CLOSED", "25": "CLOSED", "26": "CLOSED", "27": "CLOSED", "28": "OPEN", "29": "CLOSED", "44": "CLOSED", "45": "CLOSED", "56": "CLOSED", "57": "CLOSED", "58": "CLOSED", "59": "CLOSED", "60": "CLOSED", "61": "CLOSED", "62": "CLOSED", "63": "CLOSED", "64": "CLOSED", "65": "CLOSED", "66": "CLOSED", "67": "CLOSED" }'
+    Write-Utf8 $issues '{ "46": "CLOSED", "47": "CLOSED", "48": "CLOSED", "52": "CLOSED", "53": "CLOSED", "54": "CLOSED", "55": "CLOSED", "11": "CLOSED", "19": "CLOSED","12": "CLOSED", "13": "CLOSED", "14": "OPEN", "15": "CLOSED", "16": "CLOSED", "17": "CLOSED", "18": "CLOSED", "20": "CLOSED", "21": "CLOSED", "30": "CLOSED", "31": "CLOSED", "32": "CLOSED", "33": "CLOSED", "34": "CLOSED", "35": "CLOSED", "36": "CLOSED", "37": "CLOSED", "38": "CLOSED", "39": "OPEN", "40": "CLOSED", "41": "CLOSED", "42": "OPEN", "22": "CLOSED", "23": "CLOSED", "24": "CLOSED", "25": "CLOSED", "26": "CLOSED", "27": "CLOSED", "28": "OPEN", "29": "CLOSED", "44": "CLOSED", "45": "CLOSED", "56": "CLOSED", "57": "CLOSED", "58": "CLOSED", "59": "CLOSED", "60": "CLOSED", "61": "CLOSED", "62": "CLOSED", "63": "CLOSED", "64": "CLOSED", "65": "CLOSED", "66": "CLOSED", "67": "CLOSED", "71": "CLOSED", "72": "CLOSED", "73": "CLOSED", "74": "CLOSED", "75": "CLOSED", "76": "CLOSED" }'
     $env:SWEEP_TEST_AGENTS = $agents
     $env:SWEEP_TEST_ISSUES = $issues
     $env:SWEEP_TEST_MERGED = $merged
@@ -819,7 +858,7 @@ exit 1
 
     $o = Outcome $engineId
     Check ($o.outcome -eq 'skipped' -and $o.reason -match "doesn't execute repo-target") "a nested target is never executed, even forged safe and not manual: $($o.outcome), $($o.reason)"
-    Check (Test-Path -LiteralPath (Join-Path $engineTarget 'debug\engine.bin')) '  ...and what it holds is still there'
+    Check (Test-Path -LiteralPath (Join-Path $engineTarget 'debug\engine.exe')) '  ...and what it holds is still there'
 
 
     Check ($report.counts.done -eq 7 -and $report.counts.skipped -eq 18 -and $report.counts.failed -eq 0) "the report counts 7 done, 18 skipped and none failed (got $($report.counts.done), $($report.counts.skipped) and $($report.counts.failed))"
@@ -941,7 +980,7 @@ exit 1
     $aimedReport = Join-Path $root 'aimed-report.json'
     $r = Invoke-Sweep 'execute.ps1' @('-Plan', $aimedPath, '-PlanHash', $aimed.planHash, '-IdsFile', $aimedIds, '-Report', $aimedReport)
     $ar = @(([IO.File]::ReadAllText($aimedReport, [Text.Encoding]::UTF8) | ConvertFrom-Json).results | ForEach-Object { $_ })
-    Check (Test-Path -LiteralPath (Join-Path $rootTarget 'debug\app.bin')) "a plan aimed at a main checkout's target/ deletes nothing: $($ar[0].outcome), $($ar[0].reason)"
+    Check (Test-Path -LiteralPath (Join-Path $rootTarget 'debug\app.exe')) "a plan aimed at a main checkout's target/ deletes nothing: $($ar[0].outcome), $($ar[0].reason)"
     Check (Test-Path -LiteralPath (Join-Path $outside 'precious.txt')) "a plan aimed at another folder deletes nothing: $($ar[1].outcome), $($ar[1].reason)"
     Check (Test-Path -LiteralPath (Join-Path $outside 'target')) "a plan aimed at a target/ outside any worktree deletes nothing: $($ar[2].outcome), $($ar[2].reason)"
     Check (@($ar | Where-Object { $_.outcome -ne 'skipped' }).Count -eq 0) '  ...and all three are skipped'
@@ -1033,10 +1072,13 @@ if ($env:SWEEP_TEST_HOOK_REOPEN) {
     $facts = [pscustomobject]@{
         locked = $false; lock = $null; usedBy = @(); liveSessions = @(); sessionsKnown = $true; claimsKnown = $true; claim = $null; prunable = $false
         issueNumber = 1; issue = [pscustomobject]@{ closed = $true; state = 'CLOSED' }; mergedPr = $null; mergedPrKnown = $null; defaultRef = 'origin/main'
-        git = [pscustomobject]@{ exists = $true; head = 'a'; dirtyCount = 0; ignoredCount = $null; ignoredSample = @(); unmergedCount = 0 }
+        git = [pscustomobject]@{ exists = $true; head = 'a'; dirtyCount = 0; ignoredCount = $null; ignoredSample = @(); foreignCount = 0; unmergedCount = 0 }
     }
     $v = Get-WorktreeVerdict $facts
     Check ($v[0] -eq 'review' -and $v[1] -match 'ignores') "an ignored count that wasn't read is never safe: $($v[0]), $($v[1])"
+    $facts.git.ignoredCount = 0; $facts.git.foreignCount = $null
+    $v = Get-WorktreeVerdict $facts
+    Check ($v[0] -eq 'review' -and $v[1] -match "Couldn't read all of its build folders") "nor is a target/ that couldn't be read through (#348): $($v[0]), $($v[1])"
 
     # Forged safe, 61, 66 and 67 stay, and so do their files.
     $ids324 = Join-Path $root 'ids-324.txt'
@@ -1067,6 +1109,67 @@ if ($env:SWEEP_TEST_HOOK_REOPEN) {
     Check ((Test-Path -LiteralPath (Join-Path $wt[63] '.env')) -and $o.outcome -eq 'skipped' -and $o.reason -match '\.env') "an .env that appears after the plan keeps the worktree: $($o.outcome), $($o.reason)"
     $o = Out324 64
     Check ((Test-Path -LiteralPath (Join-Path $wt[64] '.env')) -and $o.outcome -eq 'skipped' -and $o.reason -match '\.env') "one that appears after phase 1 does too: $($o.outcome), $($o.reason)"
+
+    # ------------------------------------------------------------ #348: what cargo didn't make
+
+    $i71 = Item (WtId 71); $t71 = Item (TgId 71)
+    Check ($i71.verdict -eq 'review' -and $i71.reason -match 'target/showcase/orrery\.mkv' -and $i71.evidence.ignoredCount -eq 0 -and $i71.evidence.foreignCount -eq 2) "a closed worktree whose target/ holds a film is at review, and the reason names it: $($i71.reason)"
+    Check ($t71.verdict -eq 'keep' -and $t71.reason -match "2 file\(s\) cargo didn't make \(5 KB\): showcase/orrery\.mkv" -and $t71.evidence.foreignBytes -eq 5005 -and $t71.evidence.foreignSample[0] -eq 'showcase/orrery.mkv') "  ...and its target/ is kept, the film first and the size told: $($t71.reason)"
+    $i72 = Item (WtId 72)
+    Check ($i72.verdict -eq 'review' -and $i72.reason -match 'engine/target/showcase/take\.wav') "a take in engine/target holds its worktree too: $($i72.reason)"
+    $i73 = Item (WtId 73)
+    Check ($i73.verdict -eq 'safe' -and $i73.evidence.foreignCount -eq 0) "a target/ with only cargo's output, doc/, tmp/ and two triples in it, is safe: $($i73.verdict), $($i73.reason) [$(@($i73.evidence.foreignSample) -join ', ')]"
+    foreach ($n in 74, 76) { Check ((Item (WtId $n)).verdict -eq 'review' -and (Item (TgId $n)).verdict -eq 'safe') "the target/ of app-$n, unmerged, is safe while only cargo's is in it" }
+    Check ((Item (WtId 75)).verdict -eq 'safe') 'app-75 is safe before its film appears'
+    $filmId = "cache:$(ConvertTo-NormPath $cacheFilm)"; $lateId = "cache:$(ConvertTo-NormPath $cacheLate)"
+    Check ((Item $filmId).verdict -eq 'keep' -and (Item $filmId).reason -match 'showcase/canopy\.mov' -and (Item $lateId).verdict -eq 'safe') "a cache with a film in it is kept: $((Item $filmId).reason)"
+    $studioTarget = Item "repo-target:$(ConvertTo-NormPath (Join-Path $studio 'target'))"
+    Check ($studioTarget.verdict -eq 'keep' -and $studioTarget.reason -match 'showcase/canopy\.mkv' -and $studioTarget.reason -match 'would delete them too') "a main checkout with a film in its target/ isn't told to cargo clean it: $($studioTarget.reason)"
+
+    # Forged safe, by id, so nothing but the live check stands between.
+    $ids348 = Join-Path $root 'ids-348.txt'
+    $rep348 = Join-Path $root 'report-348.json'
+    function Invoke-348([string]$Of, [string]$Hash, [string[]]$Named) {
+        Write-Utf8 $ids348 ($Named -join "`n")
+        $r = Invoke-Sweep 'execute.ps1' @('-Plan', $Of, '-PlanHash', $Hash, '-IdsFile', $ids348, '-Report', $rep348)
+        if ($r.Code -ne 0) { Write-Host $r.Out -ForegroundColor DarkGray }
+        return @(([IO.File]::ReadAllText($rep348, [Text.Encoding]::UTF8) | ConvertFrom-Json).results | ForEach-Object { $_ })
+    }
+    function Out348([string]$Id) { $res348 | Where-Object { $_.id -eq $Id } | Select-Object -First 1 }
+    Remove-Item Env:SWEEP_TEST_BEFORE_WORKTREE
+    $res348 = @(Invoke-348 $forgedPath $forged.planHash @((WtId 71), (TgId 71), (WtId 72), $filmId))
+    foreach ($case in @(
+            @{ id = (WtId 71); file = (Join-Path $wt[71] 'target\showcase\orrery.mkv'); why = 'showcase/orrery\.mkv'; what = 'a worktree with a film in its target/' },
+            @{ id = (TgId 71); file = (Join-Path $wt[71] 'target\debug\deps\lib.rlib'); why = 'Now keep: .+showcase/orrery\.mkv'; what = 'that target/ on its own' },
+            @{ id = (WtId 72); file = (Join-Path $wt[72] 'engine\target\showcase\take.wav'); why = 'engine/target/showcase/take\.wav'; what = 'a worktree with a take in engine/target' },
+            @{ id = $filmId; file = (Join-Path $cacheFilm 'showcase\canopy.mov'); why = 'Now keep: .+showcase/canopy\.mov'; what = 'a cache with a film in it' }
+        )) {
+        $o = Out348 $case.id
+        Check ((Test-Path -LiteralPath $case.file) -and $o.outcome -eq 'skipped' -and $o.reason -match $case.why) "forged safe, $($case.what) is refused whole: $($o.outcome), $($o.reason)"
+    }
+
+    # The honest plan. 76's film appears before the sweep starts. 75's and the cache's appear after
+    # phase 1 passed them, as phase 2 comes to each folder: the last look has to see them.
+    Add-Ignored 76 'target\showcase\late.mov'
+    $hook348 = Join-Path $root 'before-folder.ps1'
+    Write-Utf8 $hook348 @'
+param([string]$Path)
+if ($Path -notmatch 'app-75|target-late') { return }
+[void][IO.Directory]::CreateDirectory((Join-Path $Path 'showcase'))
+[IO.File]::WriteAllText((Join-Path $Path 'showcase\late.mov'), 'film')
+'@
+    $env:SWEEP_TEST_BEFORE_FOLDER = $hook348
+    $res348 = @(Invoke-348 $planPath $plan.planHash @((WtId 73), (TgId 74), (WtId 75), (TgId 76), $lateId))
+    $o = Out348 (WtId 73)
+    Check ((-not (Test-Path -LiteralPath $wt[73])) -and $o.outcome -eq 'done') "control: the worktree with only cargo's output is removed: $($o.outcome), $($o.reason)"
+    $o = Out348 (TgId 74)
+    Check ((-not (Test-Path -LiteralPath (Join-Path $wt[74] 'target'))) -and (Test-Path -LiteralPath (Join-Path $wt[74] 'feature.txt')) -and $o.outcome -eq 'done') "control: a target/ with only cargo's output goes, and its worktree stays: $($o.outcome), $($o.reason)"
+    $o = Out348 (WtId 75)
+    Check ((Test-Path -LiteralPath (Join-Path $wt[75] 'target\showcase\late.mov')) -and $o.outcome -eq 'skipped' -and $o.reason -match 'target/showcase/late\.mov') "a film that appears after phase 1 keeps the worktree and its target/: $($o.outcome), $($o.reason)"
+    $o = Out348 (TgId 76)
+    Check ((Test-Path -LiteralPath (Join-Path $wt[76] 'target\showcase\late.mov')) -and $o.outcome -eq 'skipped' -and $o.reason -match 'showcase/late\.mov') "one that appears after the plan keeps a target/: $($o.outcome), $($o.reason)"
+    $o = Out348 $lateId
+    Check ((Test-Path -LiteralPath (Join-Path $cacheLate 'showcase\late.mov')) -and $o.outcome -eq 'skipped' -and $o.reason -match 'showcase/late\.mov') "one that appears after phase 1 keeps a cache: $($o.outcome), $($o.reason)"
 }
 finally {
     foreach ($p in @($byName, $byImage, $liveClaude, $otherProgram)) { if ($p -and -not $p.HasExited) { $p.Kill(); $p.WaitForExit(5000) | Out-Null } }
@@ -1075,7 +1178,7 @@ finally {
     Remove-Item Env:SWEEP_TEST_MERGED -ErrorAction SilentlyContinue
     Remove-Item Env:SWEEP_TEST_CLAUDE -ErrorAction SilentlyContinue
     Remove-Item Env:SWEEP_TEST_CALLS -ErrorAction SilentlyContinue
-    foreach ($v in 'SWEEP_TEST_BEFORE_WORKTREE', 'SWEEP_TEST_HOOK_CALLS', 'SWEEP_TEST_HOOK_SESSION', 'SWEEP_TEST_HOOK_FILE', 'SWEEP_TEST_HOOK_REOPEN') { Remove-Item "Env:$v" -ErrorAction SilentlyContinue }
+    foreach ($v in 'SWEEP_TEST_BEFORE_WORKTREE', 'SWEEP_TEST_BEFORE_FOLDER', 'SWEEP_TEST_HOOK_CALLS', 'SWEEP_TEST_HOOK_SESSION', 'SWEEP_TEST_HOOK_FILE', 'SWEEP_TEST_HOOK_REOPEN') { Remove-Item "Env:$v" -ErrorAction SilentlyContinue }
     if (-not $Keep) {
         & cmd.exe /c rd /s /q "$root" 2>$null | Out-Null
     }

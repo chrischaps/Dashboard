@@ -1,20 +1,14 @@
-// The project registry (#4), measured. With no flag it scans the real roots with the repo's
-// signal.config.json and the default local layer, and prints what it found; it only reads
+// The project registry (#4), measured. With no flag it scans the real roots with this
+// machine's config, and prints what it found; it only reads
 // (git worktree list, git config) and writes nothing, not even ~/.signal/config.local.json.
 // With --latency it times `git worktree add` → the worktree in the store, on a throwaway repo in
 // a temp folder, never one of yours. Run: pnpm --filter @signal/signald registry [--latency] [--json]
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { registryCollector } from '../src/collectors/registry.js';
 import { contextFor } from '../src/collectors/collector.js';
-import {
-  BUILT_IN_CONFIG,
-  DEFAULT_LOCAL_CONFIG,
-  DEFAULT_SHARED_CONFIG_PATH,
-  mergeConfig,
-  validateConfigLayer,
-} from '../src/registry/config.js';
+import { BUILT_IN_CONFIG, peekRegistryConfig } from '../src/registry/config.js';
 import { scanRegistry } from '../src/registry/scan.js';
 import { run } from '../src/run.js';
 import { Store } from '../src/store/store.js';
@@ -25,9 +19,7 @@ if (process.argv.includes('--latency')) await latency();
 else await scan();
 
 async function scan() {
-  const shared = validateConfigLayer(JSON.parse(readFileSync(DEFAULT_SHARED_CONFIG_PATH, 'utf8')));
-  if (!shared.ok) throw new Error(shared.errors.join('\n'));
-  const { config } = mergeConfig(shared.layer, DEFAULT_LOCAL_CONFIG);
+  const { config } = peekRegistryConfig();
   const started = performance.now();
   const result = await scanRegistry(config);
   const ms = performance.now() - started;

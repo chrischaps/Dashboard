@@ -20,6 +20,8 @@ import {
   type RangeKey,
 } from './timeline';
 import { isTyping } from '../../../keys/typing';
+import { onLoopback } from '../../../actions/devices/devices';
+import { useSetup } from '../../../actions/setup/setup';
 import './vault.css';
 
 type Scope = 'all' | 'project';
@@ -91,6 +93,28 @@ export function VaultTab({ projectId }: { projectId: string }) {
   });
 
   const name = project?.name ?? projectId;
+  // No Vault is set, rather than one with nothing for this project in it.
+  const setup = useSetup((s) => s.status);
+  if (setup && !setup.vault && Object.keys(all).length === 0)
+    return (
+      <Pane title="Vault" meta="no notes folder yet">
+        <p className="vault-empty">
+          Keep a folder of markdown notes, an Obsidian vault say, and Signal draws them here as a
+          river and ties each one to the issues it names.
+        </p>
+        {onLoopback() && (
+          <p className="vault-empty">
+            <button
+              type="button"
+              className="vault-tag"
+              onClick={() => useSetup.getState().setOpen(true)}
+            >
+              choose a folder…
+            </button>
+          </p>
+        )}
+      </Pane>
+    );
 
   return (
     <div className="vault">

@@ -37,7 +37,7 @@ export interface LaunchBody {
   target: RunTarget;
   /** One session per issue (the default), or one session for the lot. */
   perIssue: boolean;
-  /** Ask the agent for a Vault note and a presentation when it's done (Chris's CLAUDE.md). */
+  /** Ask the agent for a Vault note and a presentation when it's done, whichever are kept here. */
   present: boolean;
 }
 
@@ -376,7 +376,7 @@ export const epicBaseBrief = (epic: number, defaultBranch?: string | null): stri
     `where a plan or doc in the repo names another branch: only a merge into ${base} closes the ` +
     'issue, and the sub-issues waiting on it start from there. File anything you find to do ' +
     `later as a new issue that names epic #${epic} in its text, not as a sub-issue of it: ` +
-    'Chris decides which follow-ups join the run (#291).'
+    'You decide which follow-ups join the run (#291).'
   );
 };
 

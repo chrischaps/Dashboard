@@ -93,6 +93,7 @@ export interface Services {
   claims?: Partial<RouteDeps['claims']>;
   /** #225: how the claims-kit install runs git, bash and gh. Tests stub the push and the PR. */
   claimsKit?: RouteDeps['claimsKit'];
+  setup?: RouteDeps['setup'];
   /** #247: paired devices. Defaults to `<home>/devices.json`. */
   devices?: Devices;
   /** #250: what tells a paired phone. Defaults to `<home>/alerts.json`, and never starts itself. */
@@ -102,7 +103,7 @@ export interface Services {
   /** #248: the machines to switch between, from `peers` in config.local.json. */
   peers?: readonly Peer[];
   /** #318: where presentations are saved. Defaults to the registry config's `presentations`. */
-  presentationsDir?: () => string;
+  presentationsDir?: () => string | null;
 }
 
 export function createApp(config: Config, services: Services = {}): Hono {
@@ -184,6 +185,7 @@ export function createApp(config: Config, services: Services = {}): Hono {
       source:
         services.carried?.source ?? fileURLToPath(new URL('../../../skills', import.meta.url)),
       skillsDir: services.carried?.skillsDir ?? join(homedir(), '.claude', 'skills'),
+      platform: services.carried?.platform,
     },
     filing: services.filing,
     ready: services.ready,
@@ -200,6 +202,7 @@ export function createApp(config: Config, services: Services = {}): Hono {
       now: services.claims?.now ?? Date.now,
     },
     claimsKit: services.claimsKit,
+    setup: services.setup,
     devices,
     remoteHosts,
     alerts:
@@ -246,13 +249,14 @@ export function createApp(config: Config, services: Services = {}): Hono {
   return app;
 }
 
-/** The presentations folder from the registry config (#318), whether or not it exists yet. */
-export function configuredPresentations(config: Config): string {
-  return expandRoot(loadRegistryConfig(config.home, config.sharedConfigPath).config.presentations);
+/** The presentations folder from the config (#318), there yet or not; null when none is set. */
+export function configuredPresentations(config: Config): string | null {
+  const dir = loadRegistryConfig(config.home, config.sharedConfigPath).config.presentations;
+  return dir === null ? null : expandRoot(dir);
 }
 
-/** The Vault folder from the registry config, as the Vault collector reads it; null when absent. */
+/** The Vault folder from the config, as the Vault collector reads it, there or not; null: none. */
 export function configuredVault(config: Config): string | null {
-  const dir = expandRoot(loadRegistryConfig(config.home, config.sharedConfigPath).config.vault);
-  return existsSync(dir) ? dir : null;
+  const { vault } = loadRegistryConfig(config.home, config.sharedConfigPath).config;
+  return vault === null ? null : expandRoot(vault);
 }

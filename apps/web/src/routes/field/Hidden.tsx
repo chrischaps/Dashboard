@@ -110,8 +110,7 @@ export function HiddenList() {
             ))}
           </ul>
           <p className="field-hidden-note">
-            Kept in this machine&rsquo;s config.local.json. To hide a repo on every machine, add it
-            to <code>hidden</code> in signal.config.json.
+            Kept in this machine&rsquo;s <code>~/.signal/config.local.json</code>.
           </p>
         </div>
       )}

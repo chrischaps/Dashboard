@@ -85,7 +85,7 @@ export const REQUEST_LABELS: readonly LabelDef[] = [
   {
     name: 'impact:high',
     color: 'B60205',
-    description: 'Changes how Chris works every day, or unblocks much else',
+    description: 'Changes how you work every day, or unblocks much else',
   },
   {
     name: 'impact:medium',
@@ -225,15 +225,34 @@ export function filingOrder(p: RequestProposal): string[] {
 
 // --- The body template -----------------------------------------------------------------------
 
-/** The last line of every ticket's Done when, as the repo's tickets end. */
-export const PRESENTED_LINE =
-  'The change is presented (a page saved to OneDrive that shows it) and a Vault note is written';
+/**
+ * What finished work leaves behind besides the code, from Signal's config: notes in a Vault, pages
+ * in a presentations folder. Null is a trail this person doesn't keep, and nothing asks for it.
+ */
+export interface Trail {
+  vault: string | null;
+  presentations: string | null;
+}
+
+/** The last line of every ticket's Done when, for the trail its reader keeps; null for none. */
+export function presentedLine(trail: Trail): string | null {
+  // Ticket text is public in a public repo, so it never says the folder's path.
+  const saved = /[\\/]OneDrive[\\/]/i.test(trail.presentations ?? '')
+    ? 'a page saved to OneDrive'
+    : 'a saved page';
+  const page = trail.presentations !== null && `the change is presented (${saved} that shows it)`;
+  const note = trail.vault !== null && 'a Vault note is written';
+  const line = [page, note].filter(Boolean).join(' and ');
+  return line ? line[0]!.toUpperCase() + line.slice(1) : null;
+}
 
 export interface BodyContext {
   /** Issue numbers already filed, by local key. A key not here yet is named by its title. */
   numbers?: Record<string, number>;
   /** The epic this ticket is part of, once filed (`bodyOfWork.new`), or `existing` as given. */
   epic?: string;
+  /** What finished work leaves behind here. Unset: nothing, and no ticket asks for it. */
+  trail?: Trail;
   /** Markdown for each image id, once filing has uploaded it (#102). Missing ids are left out. */
   imageMarkdown?: Record<string, string>;
 }
@@ -259,8 +278,14 @@ export function ticketBody(p: RequestProposal, t: ProposedTicket, ctx: BodyConte
   out.push('### Scope\n' + t.scope.map((s) => `- ${s.trim()}`).join('\n'));
 
   const done = t.doneWhen.map((d) => d.trim());
-  if (!/present/i.test(done.at(-1) ?? '') || !/vault/i.test(done.at(-1) ?? ''))
-    done.push(PRESENTED_LINE);
+  const presented = ctx.trail ? presentedLine(ctx.trail) : null;
+  const said = done.at(-1) ?? '';
+  if (
+    presented &&
+    ((ctx.trail!.presentations !== null && !/present/i.test(said)) ||
+      (ctx.trail!.vault !== null && !/vault/i.test(said)))
+  )
+    done.push(presented);
   out.push('### Done when\n' + done.map((d) => `- [ ] ${d}`).join('\n'));
 
   const blocks = p.tickets.filter((o) => o.key !== t.key && o.dependsOn.includes(t.key));

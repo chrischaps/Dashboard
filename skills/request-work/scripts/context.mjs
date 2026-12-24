@@ -120,15 +120,29 @@ const milestones = labels.map((l) => l.name).filter((n) => /^m\d+-/.test(n));
 
 // --- The Vault -------------------------------------------------------------------------------
 
+/** Signal's two config files, the machine's own last so it wins: `~/.signal`, or SIGNAL_HOME. */
+function signalConfigs() {
+  const home = process.env.SIGNAL_HOME ?? join(homedir(), '.signal');
+  const paths = [
+    process.env.SIGNAL_CONFIG ?? join(home, 'signal.config.json'),
+    join(home, 'config.local.json'),
+  ];
+  return paths.flatMap((path) => {
+    if (!existsSync(path)) return [];
+    try {
+      return [JSON.parse(readFileSync(path, 'utf8'))];
+    } catch {
+      warnings.push(`${path} is not JSON`);
+      return [];
+    }
+  });
+}
+
+/** The folder of notes Signal reads, or null when none is set. */
 function vaultDir() {
-  const conf = join(homedir(), '.signal', 'config.local.json');
-  try {
-    const v = JSON.parse(readFileSync(conf, 'utf8')).vault;
-    if (typeof v === 'string') return resolve(v.replace(/^~(?=$|[\\/])/, homedir()));
-  } catch {
-    // no Signal config on this machine: the default below
-  }
-  return join(homedir(), 'OneDrive', 'Documents', "Claude's Vault");
+  const set = signalConfigs().filter((c) => c.vault !== undefined);
+  const v = set.at(-1)?.vault;
+  return typeof v === 'string' ? resolve(v.replace(/^~(?=$|[\\/])/, homedir())) : null;
 }
 
 /** What notes about this project are titled with: its repo name, spaced, and Signal's names. */
@@ -136,21 +150,17 @@ function noteNames() {
   if (!slug) return [];
   const name = slug.split('/')[1];
   const names = new Set([name, name.replace(/([a-z])([A-Z])/g, '$1 $2')]);
-  const conf = join(root, 'signal.config.json');
-  if (existsSync(conf)) {
-    try {
-      const p = JSON.parse(readFileSync(conf, 'utf8')).projects?.[slug.toLowerCase()];
-      if (p?.name) names.add(p.name);
-      for (const prefix of p?.vaultPrefixes ?? []) names.add(prefix.trim());
-    } catch {
-      warnings.push('signal.config.json is not JSON');
-    }
+  for (const config of signalConfigs()) {
+    const p = config.projects?.[slug.toLowerCase()];
+    if (p?.name) names.add(p.name);
+    for (const prefix of p?.vaultPrefixes ?? []) names.add(prefix.trim());
   }
   return [...names].filter((n) => n.length >= 3).map((n) => n.toLowerCase());
 }
 
 function vaultNotes() {
   const dir = vaultDir();
+  if (dir === null) return { dir, notes: [] };
   if (!existsSync(dir)) {
     warnings.push(`no Vault at ${dir}`);
     return { dir, notes: [] };

@@ -21,7 +21,10 @@ export const vaultRoutes: RouteModule = (api, { config, store, vault, requireTok
   const browse = vaultBrowse({
     db: store.db,
     query: vault,
-    root: () => expandRoot(loadRegistryConfig(config.home, config.sharedConfigPath).config.vault),
+    root: () => {
+      const dir = loadRegistryConfig(config.home, config.sharedConfigPath).config.vault;
+      return dir === null ? null : expandRoot(dir);
+    },
   });
 
   api.get('/vault/note', requireToken, (c) => {

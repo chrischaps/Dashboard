@@ -357,6 +357,19 @@ describe("a kept worktree's target/ (#254)", () => {
       'plain:9 days old',
       'plain:worktree stays',
     ]);
+    // #348: films in a target/ are what keeps it, so it isn't called build output.
+    const films = { foreignCount: 3, foreignBytes: 17 * GB, foreignSample: ['showcase/a.mkv'] };
+    expect(text(tg('a-1', 'keep', 17 * GB, films))).toEqual([
+      "warn:3 files cargo didn't make, 17.0 GB",
+      'plain:9 days old',
+      'plain:worktree stays',
+    ]);
+    expect(text(tg('a-1', 'safe', GB, { foreignCount: 0, foreignBytes: 0 }))).toContain(
+      'ok:build output',
+    );
+    expect(text(wt('a-1', 'review', GB, films))).toContain(
+      "warn:3 files cargo didn't make, 17.0 GB",
+    );
     expect(text(tg('a-1', 'keep', GB, { isLink: true, hoursSinceWrite: null }))).toEqual([
       'plain:a link',
       'plain:worktree stays',

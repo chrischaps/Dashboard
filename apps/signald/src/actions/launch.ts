@@ -29,6 +29,7 @@ import {
   type SessionStatus,
   type Skill,
   type Snapshot,
+  type Trail,
   LINK_GRACE_MS,
   RESUME_PROMPT,
   closeOutBrief,
@@ -57,6 +58,7 @@ import {
 } from '@signal/shared';
 import type { IssueDetails } from '../collectors/github/issue.js';
 import { run as spawnRun, type RunResult } from '../run.js';
+import { terminalCommand, type Spawnable } from '../terminal.js';
 import { slashPrompt, type Claude } from './claude.js';
 import type { Runs } from './runs.js';
 
@@ -67,8 +69,8 @@ import type { Runs } from './runs.js';
  *                        prompt`, cwd the project's checkout. stdout says `backgrounded · <8 hex>
  *                        · <name>`; the full session id comes from `claude agents --json --all`,
  *                        which lists it within ~0.2 s (a cold start: up to ~4 s).
- *   cloud                `claude --cloud` needs a TTY and prints no JSON, so it runs in a Windows
- *                        Terminal tab with `--debug-file`, and the session id is read from that
+ *   cloud                `claude --cloud` needs a TTY and prints no JSON, so it runs in a terminal
+ *                        window with `--debug-file`, and the session id is read from that
  *                        log. The run keeps its claude.ai link; progress shows through claims.
  *   laptop               the same `--bg` over `ssh <host>`, offered only when `config.local.json`
  *                        names a host. #21 couldn't test it (no SSH to the laptop yet).
@@ -193,11 +195,12 @@ export function plan(
   skill: Skill | null,
   suffix: () => string = () => randomBytes(2).toString('hex'),
   texts: Map<number, IssueText> | null = null,
+  trail: Trail = FULL_TRAIL,
 ): Planned[] {
   return sessionGroups(body.issues, body.perIssue).map((issues) => ({
     issues,
     name: sessionName(issues, titles, skill?.name ?? null),
-    prompt: launchPrompt(body, project, issues, titles, skill, texts),
+    prompt: launchPrompt(body, project, issues, titles, skill, texts, trail),
     worktree: body.target === 'worktree' ? worktreeName(issues, skill, suffix()) : null,
   }));
 }
@@ -211,21 +214,41 @@ export function worktreeName(issues: readonly number[], skill: Skill | null, suf
   return `signal-${what}-${suffix}`.replace(/-+/g, '-');
 }
 
+/** Both kept: what a launcher that isn't told otherwise (a test's) asks for. */
+const FULL_TRAIL: Trail = { vault: 'Vault', presentations: 'Presentations' };
+
+/** What to leave behind (or not, this time): only the kinds this machine is set up to keep. */
+function presentLine(on: boolean, { vault, presentations }: Trail, cloud: boolean): string {
+  if (vault === null && presentations === null) return '';
+  if (vault !== null && presentations !== null)
+    return !on ? PRESENT_OFF : cloud ? CLOUD_PRESENT_ON : PRESENT_ON;
+  if (!on) return `Skip the ${vault !== null ? 'Vault note' : 'presentation'} this time.`;
+  if (cloud)
+    return `When you're done, one more thing, which this cloud machine can't save for me. ${vault !== null ? CLOUD_NOTE : CLOUD_PAGE}`;
+  return vault !== null
+    ? `When you're done, write a Vault note about it in ${vault}, the way CLAUDE.md asks if it says how.`
+    : `When you're done, make a presentation of the change, one HTML page saved in a folder for the project under ${presentations}, the way CLAUDE.md asks if it says how.`;
+}
+
 const PRESENT_ON =
   "When you're done, write a Vault note and make a presentation of the change, as CLAUDE.md asks.";
 const PRESENT_OFF = 'Skip the Vault note and the presentation this time.';
 
-// A cloud session has neither ~/.claude/CLAUDE.md nor the Vault (it's on OneDrive here), so
-// "as CLAUDE.md asks" means nothing there; this says what it asks, and where the note goes.
-const CLOUD_PRESENT_ON =
-  "When you're done, two things my own CLAUDE.md would ask for, which this cloud machine " +
-  "doesn't have. A Vault note: my Obsidian Vault isn't reachable from here, so write the note " +
+// A cloud session has neither ~/.claude/CLAUDE.md nor the folders these are kept in, so "as
+// CLAUDE.md asks" means nothing there; this says what it asks, and where each one goes instead.
+const CLOUD_NOTE =
+  "A Vault note: my Obsidian Vault isn't reachable from here, so write the note " +
   '(a descriptive title with the date, markdown, [[wiki links]] to related notes) in the pull ' +
-  'request description under a "## Vault note" heading, and I\'ll file it. A presentation that ' +
+  'request description under a "## Vault note" heading, and I\'ll file it.';
+const CLOUD_PAGE =
+  'A presentation that ' +
   'shows the change (before and after, a diagram of the mechanism, a chart of what moved, or an ' +
   'annotated walk through the diff that matters), made from real output and never mocked: publish ' +
   'it with the Artifact tool if you have one, otherwise put it in the pull request description, ' +
   'and link it there.';
+const CLOUD_PRESENT_ON =
+  "When you're done, two things my own CLAUDE.md would ask for, which this cloud machine " +
+  `doesn't have. ${CLOUD_NOTE} ${CLOUD_PAGE}`;
 const CLOUD_ALONE =
   "Nobody is watching this session as it runs, so don't stop to ask: make the reasonable call " +
   "on open questions and list them in the pull request. If you can't push or open one, say so " +
@@ -263,9 +286,10 @@ export function launchPrompt(
   titles: Map<number, string>,
   skill: Skill | null,
   texts: Map<number, IssueText> | null = null,
+  trail: Trail = FULL_TRAIL,
 ): string {
   const brief = body.brief.trim();
-  const present = body.present ? (texts ? CLOUD_PRESENT_ON : PRESENT_ON) : PRESENT_OFF;
+  const present = presentLine(body.present, trail, texts !== null);
   const base = body.base ?? '';
   if (skill)
     return slashPrompt(
@@ -297,7 +321,7 @@ export function launchPrompt(
   if (issues.length > 0) lines.push(texts ? CLOUD_AUTHORS : AUTHORS);
   if (base) lines.push(base);
   if (texts) lines.push(CLOUD_ALONE);
-  lines.push(present);
+  if (present) lines.push(present);
   return lines.join('\n');
 }
 
@@ -363,29 +387,21 @@ export const wtTitle = (title: string): string =>
 export const CLOUD_TAB = fileURLToPath(new URL('./cloud-tab.mjs', import.meta.url));
 
 /**
- * The tab a cloud launch opens. Only plain paths go through Windows Terminal's command line
- * (it mangles anything else); the prompt goes through a file.
+ * The terminal a cloud launch opens. Only plain paths go through its command line (Windows
+ * Terminal mangles anything else); the prompt goes through a file.
  */
-export function cloudTerminalArgs(
+export function cloudTerminal(
   title: string,
   cwd: string,
   promptFile: string,
   debugFile: string,
   node = process.execPath,
-): string[] {
-  return [
-    '-w',
-    'new',
-    'new-tab',
-    '--title',
-    wtTitle(title),
-    '-d',
-    cwd,
-    node,
-    CLOUD_TAB,
-    promptFile,
-    debugFile,
-  ];
+  platform = process.platform,
+): Spawnable {
+  return terminalCommand(
+    { title: wtTitle(title), cwd, argv: [node, CLOUD_TAB, promptFile, debugFile] },
+    platform,
+  );
 }
 
 // --- Targets ---------------------------------------------------------------------------------
@@ -534,7 +550,7 @@ function settingsOf(closer: Run, mine: readonly Run[]): EpicLaunchSettings {
     brief: '',
     model: (argAfter(sub.args, '--model') ?? 'sonnet') as EpicLaunchSettings['model'],
     mode: (argAfter(sub.args, '--permission-mode') ?? 'auto') as EpicLaunchSettings['mode'],
-    present: !(sub.args.at(-1) ?? '').includes(PRESENT_OFF),
+    present: !/Skip the (Vault note|presentation)\b.* this time\./.test(sub.args.at(-1) ?? ''),
   };
 }
 
@@ -561,6 +577,8 @@ export interface LauncherDeps {
   snapshot: () => Snapshot;
   /** The laptop's SSH host, read per launch so an edit to `config.local.json` takes. */
   laptop: () => string | null;
+  /** What finished work leaves behind here (`vault`, `presentations`), read per launch likewise. */
+  trail?: () => Trail;
   /** This machine's `agentBudget` (#132), read per launch likewise. Unset: no limit. */
   agentBudget?: () => number | null;
   /**
@@ -918,7 +936,8 @@ export function launcher(deps: LauncherDeps): Launcher {
     const debugFile = join(tmp, `signal-cloud-${run.id}.log`);
     const promptFile = join(tmp, `signal-cloud-${run.id}.prompt`);
     await writeText(promptFile, p.prompt);
-    const t = await spawn('wt.exe', cloudTerminalArgs(p.name, project.path, promptFile, debugFile));
+    const { file, args } = cloudTerminal(p.name, project.path, promptFile, debugFile);
+    const t = await spawn(file, args);
     if (t.exitCode !== 0) return failed(run, p, refusal(t));
     const until = Date.now() + (deps.cloudTimeoutMs ?? 45_000);
     for (;;) {
@@ -1360,6 +1379,9 @@ export function launcher(deps: LauncherDeps): Launcher {
         project,
         titles,
         skill,
+        undefined,
+        undefined,
+        deps.trail?.(),
       );
 
       // The close-out: `/close-epic <n>`, blocked by every sub-issue still open. A project with
@@ -1374,6 +1396,8 @@ export function launcher(deps: LauncherDeps): Launcher {
           [body.epic],
           titles,
           closer,
+          undefined,
+          deps.trail?.(),
         ),
         worktree: worktreeName([body.epic], closer, randomBytes(2).toString('hex')),
       };
@@ -1455,6 +1479,9 @@ export function launcher(deps: LauncherDeps): Launcher {
         project,
         titles,
         skill,
+        undefined,
+        undefined,
+        deps.trail?.(),
       );
       // The close-out takes them on first, with no await before the new runs exist: a ready one
       // that fails at once then finds the close-out to pause.
@@ -1722,7 +1749,7 @@ export function launcher(deps: LauncherDeps): Launcher {
           .map((i) => [i.n, i.title]),
       );
       const texts = body.target === 'cloud' ? await issueTexts(project.id, body.issues) : null;
-      const planned = plan(body, project, titles, skill, undefined, texts);
+      const planned = plan(body, project, titles, skill, undefined, texts, deps.trail?.());
       const host = body.target === 'laptop' ? deps.laptop() : null;
       const tmp = deps.tmp ?? tmpdir();
       const pushError = body.target === 'cloud' ? await syncFirst(project) : null;

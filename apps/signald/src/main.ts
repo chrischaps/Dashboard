@@ -24,7 +24,12 @@ import { vaultCollector } from './collectors/vault.js';
 import { worktreesCollector } from './collectors/worktrees.js';
 import { startCollectors, type Collector, type Stop } from './collectors/collector.js';
 import { loadConfig } from './config.js';
-import { loadRegistryConfig, mergePolicyFor, projectConfigFor } from './registry/config.js';
+import {
+  adoptSharedConfig,
+  loadRegistryConfig,
+  mergePolicyFor,
+  projectConfigFor,
+} from './registry/config.js';
 import { namedByRuns, Uploads } from './uploads/uploads.js';
 import { VaultIndex } from './vault/index.js';
 import { vaultQuery } from './vault/query.js';
@@ -42,6 +47,11 @@ process.on('unhandledRejection', (reason) => {
 });
 
 const config = loadConfig();
+// The shared config used to live in the repo; an install from then keeps its settings.
+if (!config.fake) {
+  const adopted = adoptSharedConfig(config.home);
+  if (adopted) console.log(`registry: copied the repo's signal.config.json to ${adopted}`);
+}
 // #158: the status line calls Signal's own copy of the usage hook, so it never names a
 // checkout. Copied on each start, the copy keeps up with this one.
 if (!config.fake) {
@@ -146,19 +156,24 @@ const collectors: Collector[] = config.fake
         claude: claudeCli(),
         runs: runsOf(store),
       }),
-      // #277: Sweep on a closed issue's worktree, unless its project turns it off.
-      cleanupOnClose({
-        mode: cleanModes({
-          home: config.home,
-          sharedConfigPath: config.sharedConfigPath,
-          folder: projectFolder,
-        }),
-        powershell: (args) => run('powershell.exe', args, { input: '' }),
-        runs: runsOf(store),
-        dir: join(config.home, 'sweep'),
-        vaultDir: () => configuredVault(config),
-        progress: (runId, p) => store.reportProgress(runId, p),
-      }),
+      // #277: Sweep on a closed issue's worktree, unless its project turns it off. Sweep is
+      // written in PowerShell for Windows, so elsewhere a closed issue's worktree stays.
+      ...(process.platform === 'win32'
+        ? [
+            cleanupOnClose({
+              mode: cleanModes({
+                home: config.home,
+                sharedConfigPath: config.sharedConfigPath,
+                folder: projectFolder,
+              }),
+              powershell: (args) => run('powershell.exe', args, { input: '' }),
+              runs: runsOf(store),
+              dir: join(config.home, 'sweep'),
+              vaultDir: () => configuredVault(config),
+              progress: (runId, p) => store.reportProgress(runId, p),
+            }),
+          ]
+        : []),
       // #277: the free space where the worktrees are, for the Field's low-disk warning.
       diskCollector({ root: registryConfig.roots[0] ?? '~/dev' }),
     ];

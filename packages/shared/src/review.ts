@@ -363,7 +363,7 @@ export function handoffBrief(
   failing: readonly Pick<PullCheck, 'name' | 'workflow' | 'url'>[] = [],
 ): string {
   const lines = [
-    `Chris reviewed pull request #${pr.n} in ${pr.projectId} ("${pr.title}", ${pr.url}) in Signal and asked for changes.`,
+    `I reviewed pull request #${pr.n} in ${pr.projectId} ("${pr.title}", ${pr.url}) in Signal and asked for changes.`,
     `The review is on commit ${review.commitId.slice(0, 12)}: ${review.url}`,
     '',
     '----- the review -----',

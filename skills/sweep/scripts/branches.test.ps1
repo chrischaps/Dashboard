@@ -429,9 +429,13 @@ else { & git -C $repo update-ref "refs/heads/$Branch" $new }
     $t = Invoke-Script 'check-worktree.ps1' @('-Path', $case.path)
     Check ($t.Code -eq 0 -and $t.Out -match 'ALL MERGED' -and $t.Out -match '#333') '  ...and the text for a person names the pull request'
 
-    New-Item -ItemType Directory -Path (Join-Path $case.path 'target') | Out-Null
-    Write-Utf8 (Join-Path $case.path 'target\app.bin') 'x'
+    New-Item -ItemType Directory -Path (Join-Path $case.path 'target\debug') | Out-Null
+    Write-Utf8 (Join-Path $case.path 'target\debug\app.exe') 'x'
     Check ((Ask $case.path).Code -eq 0) 'build output git ignores changes nothing'
+    Write-Utf8 (Join-Path $case.path 'target\orrery.mkv') 'film'
+    $a = Ask $case.path
+    Check ($a.Code -eq 1 -and "$($a.Said.loose)" -match 'target/orrery\.mkv') "a film in target/ fails it, by name (#348): $($a.Said.loose)"
+    Remove-Item -LiteralPath (Join-Path $case.path 'target\orrery.mkv')
     Write-Utf8 (Join-Path $case.path '.env') "KEY=only-here`n"
     $a = Ask $case.path
     Check ($a.Code -eq 1 -and "$($a.Said.loose)" -match '\.env') "a git-ignored file that isn't build output fails it, by name: $($a.Said.loose)"
