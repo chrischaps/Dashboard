@@ -20,7 +20,8 @@
 
   The executor: -AllSafe takes none of them, nor does a plan forged to call them safe. Named,
   they go, and nothing beside them, nor what a junction in one points at. Named, but opened,
-  written, or with the sessions unreadable since the plan, they stay. A path forged to name a
+  written, or with the sessions unreadable since the plan, they stay. So does one written as its
+  turn to go comes, though its parent still lists the old time (#360). A path forged to name a
   folder that isn't one, sits outside the root, or is reached through a link is refused.
 
   Exits 0 when every check passes, 1 otherwise. Removes its temp root either way.
@@ -120,6 +121,8 @@ try {
     $late = New-Unity 'game-late'
     $opened = New-Unity 'game-opened'
     $written = New-Unity 'game-written'
+    $importing = New-Unity 'game-importing'
+    $restored = New-Unity 'game-restored'
     $open = New-Unity 'game-open'
     Write-Utf8 "$root\game-open\Temp\UnityLockfile" ''
     $held = [IO.File]::Open("$root\game-open\Temp\UnityLockfile", 'Open', 'ReadWrite', 'None')
@@ -152,6 +155,9 @@ try {
     G $r add -A
     G $r commit --quiet -m 'an app'
 
+    $installing = New-Node (New-Repo 'app-installing')
+    [void][IO.Directory]::CreateDirectory("$installing\left-pad\lib"); Set-Old $installing
+
     $noLock = New-Node (New-Repo 'app-nolock') $null
     $noPackage = New-Node (New-Repo 'app-nopackage')
     [IO.File]::Delete("$root\app-nopackage\package.json")
@@ -183,6 +189,17 @@ try {
     G "$root\app-7" checkout --quiet -- .
     $inKept = New-Node "$root\app-8" 'pnpm-lock.yaml'
     Write-Utf8 "$root\app-8\draft.txt" 'not committed'
+
+    # ------------------------------------------------------------ the last write
+
+    # What is written shows at once. The time a parent lists for a folder lags by a second or more.
+    $quick = New-Node "$away\quick"
+    [void][IO.Directory]::CreateDirectory("$quick\left-pad\lib"); Set-Old $quick
+    $age = ((Get-Date) - (Get-LastWrite $quick)).TotalDays
+    Check ([math]::Abs($age - 90) -lt 0.1) "a cache nobody touched reads as old as it is: $([math]::Round($age, 1)) days"
+    [IO.File]::WriteAllText("$quick\left-pad\lib\new.js", 'x')
+    $age = ((Get-Date) - (Get-LastWrite $quick)).TotalMinutes
+    Check ([math]::Abs($age) -lt 5) "  ...and a file made two folders down a moment ago makes it new: $([math]::Round($age, 1)) min"
 
     # ------------------------------------------------------------ the inventory
 
@@ -255,7 +272,7 @@ try {
         Write-Utf8 "$away\$Name.json" (ConvertTo-Json -InputObject $forged -Depth 12)
         return "$away\$Name.json"
     }
-    $offered = @($game, $deep, $late, $opened, $written, $app, $web, $inKept)
+    $offered = @($game, $deep, $late, $opened, $written, $importing, $installing, $restored, $app, $web, $inKept)
 
     # Only the caches, so the closed worktree is still there for the checks after it.
     $onlyCaches = Read-Json $planPath
@@ -305,13 +322,38 @@ try {
     Check ((Of $res $opened).outcome -eq 'skipped' -and (Of $res $opened).reason -match 'open in the Unity editor' -and [IO.File]::Exists("$opened\ArtifactDB")) "one opened in the editor since the plan stays: $((Of $res $opened).reason)"
     Check ((Of $res $written).outcome -eq 'skipped' -and (Of $res $written).reason -match 'Last written 0 days ago' -and [IO.File]::Exists("$written\ArtifactDB")) "one written since the plan stays: $((Of $res $written).reason)"
 
+    # ------------------------------------------------------------ written as its turn comes (#360)
+
+    # The hook runs once a folder has passed the first check, right before the last one. $late, which
+    # it leaves alone, is the control. $restored gets a time that passes the 60 days but is newer
+    # than the plan's, as files put back from a backup have.
+    $hook = "$away\write-starts.ps1"
+    Write-Utf8 $hook @'
+param([string]$Path)
+if ($Path -match 'game-importing') { [IO.File]::WriteAllText("$Path\PackageCache\com.unity.x\new.asset", 'x') }
+if ($Path -match 'app-installing') { [IO.File]::WriteAllText("$Path\left-pad\lib\new.js", 'x') }
+if ($Path -match 'game-restored') { [IO.Directory]::SetLastWriteTime("$Path\PackageCache\com.unity.x", (Get-Date).AddDays(-70)) }
+'@
+    $env:SWEEP_TEST_BEFORE_FOLDER = $hook
+    $res360 = @(Invoke-Plan $planPath @('-IdsFile', (Get-IdsFile @($importing, $installing, $restored, $late))))
+    Remove-Item Env:SWEEP_TEST_BEFORE_FOLDER
+    foreach ($c in @(
+            @{ path = $importing; file = 'PackageCache\com.unity.x\new.asset'; why = 'Now keep: Last written 0 days ago'; what = 'a Library written right before its delete' },
+            @{ path = $installing; file = 'left-pad\lib\new.js'; why = 'Now keep: Last written 0 days ago'; what = 'a node_modules written right before its delete' },
+            @{ path = $restored; file = 'ArtifactDB'; why = '^Written since the plan'; what = 'one written since the plan, with a time past the 60 days,' }
+        )) {
+        $o = Of $res360 $c.path
+        Check ($o.outcome -eq 'skipped' -and $o.reason -match $c.why -and [IO.File]::Exists("$($c.path)\$($c.file)")) "$($c.what) stays: $($o.outcome), $($o.reason)"
+    }
+    Check ((Of $res360 $late).outcome -eq 'done' -and -not [IO.Directory]::Exists($late)) "  ...and the one beside them, which nobody wrote to, goes: $((Of $res360 $late).reason)"
+
     # ------------------------------------------------------------ named, and gone
 
     foreach ($p in $game, $deep, $app, $web, $inKept) {
         $o = Of $res $p
         Check ($o.outcome -eq 'done' -and -not [IO.Directory]::Exists($p)) "$($p.Replace($root, '')), named, is deleted: $($o.outcome), $($o.reason)"
     }
-    Check ([IO.Directory]::Exists($late)) '  ...and one offered but not named stays'
+    Check ([IO.Directory]::Exists($importing)) '  ...and one offered but not named stays'
     Check ([IO.File]::Exists("$root\game\Assets\Scenes\Main.unity") -and [IO.File]::Exists("$root\game\ProjectSettings\ProjectVersion.txt") -and [IO.File]::Exists("$root\app\pnpm-lock.yaml") -and [IO.File]::Exists("$root\app-8\draft.txt")) '  ...and the projects around them are whole'
     Check ([IO.File]::Exists("$outside\precious.txt")) '  ...and so is the package a junction in one pointed at'
     Check ((Invoke-Git $r @('status', '--porcelain')).Out.Count -eq 0) '  ...and git sees no change in the repo'
@@ -320,7 +362,7 @@ try {
 finally {
     if ($held) { $held.Dispose() }
     if ($busy -and -not $busy.HasExited) { $busy.Kill() }
-    Remove-Item Env:SWEEP_TEST_AGENTS, Env:SWEEP_TEST_ISSUES -ErrorAction SilentlyContinue
+    Remove-Item Env:SWEEP_TEST_AGENTS, Env:SWEEP_TEST_ISSUES, Env:SWEEP_TEST_BEFORE_FOLDER -ErrorAction SilentlyContinue
     if (-not $Keep) {
         foreach ($top in $root, $away) {
             if (-not [IO.Directory]::Exists($top)) { continue }

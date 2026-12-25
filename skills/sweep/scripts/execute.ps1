@@ -460,15 +460,16 @@ function Get-PlannedWrite($Item) {
 }
 function Get-WrittenSincePlan($Item, [DateTimeOffset]$Last) {
     $at = Get-PlannedWrite $Item
-    if ($null -eq $at) { return "The plan doesn't say when it was last written, so a build since then couldn't be seen." }
-    if ($Last -gt $at) { return "Written since the plan ($($Last.LocalDateTime.ToString('HH:mm:ss'))), so someone may be building in it." }
+    if ($null -eq $at) { return "The plan doesn't say when it was last written, so a write since then couldn't be seen." }
+    if ($Last -gt $at) { return "Written since the plan ($($Last.LocalDateTime.ToString('HH:mm:ss'))), so someone may be using it." }
     return $null
 }
 
 # A cold Unity Library or node_modules (#353). Everything the plan says of it is read again from
 # disk: that it is one, under the root and reached through no link, that nothing uses it, and
 # that it still hasn't been written for 60 days. Its live verdict is review at best, so without
-# a yes it never goes, whatever a plan calls it.
+# a yes it never goes, whatever a plan calls it. The last write is read once more at the end, since
+# reading the processes and sessions takes long enough for an install to begin (#360).
 function Test-ProjectCacheMayGo($Item, [switch]$ByYes) {
     $p = [string]$Item.path
     $top = [IO.Path]::GetFullPath($planObj.root).TrimEnd('\')
@@ -484,7 +485,7 @@ function Test-ProjectCacheMayGo($Item, [switch]$ByYes) {
     $vr = Get-ProjectCacheVerdict $f $use
     if ($vr[0] -ne 'keep' -and -not $use.sessionsKnown) { return "Now review: $SessionsUnread" }
     if (-not (Test-LiveVerdictRuns $vr[0] -ByYes:$ByYes)) { return "Now $($vr[0]): $($vr[1])" }
-    return $null
+    return Get-WrittenSincePlan $Item ([DateTimeOffset](Get-LastWrite $p))
 }
 
 # Git for Windows walks into a junction as if it were a folder (#206): `git worktree remove`

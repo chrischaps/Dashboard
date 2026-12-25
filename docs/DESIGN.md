@@ -558,6 +558,7 @@ Not all the rebuildable space is cargo's. On 2026-12-24 ten idle Unity projects 
 
 - **The folder proves what it is.** A `Library` needs `Assets` and `ProjectSettings` beside it and Unity's asset database inside; a `node_modules` needs a `package.json`, a lockfile and git ignoring it. A file git tracks in either rules it out. The executor reads all of it again, and refuses a path outside the root or through a link.
 - **An open editor is a held lock file.** Unity leaves `Temp/UnityLockfile` behind when it crashes, so Sweep tries to open it, and only one it can't open keeps the `Library`.
+- **The last look opens each folder (#360).** `Get-LastWrite` took a folder's time from its parent's listing, and a file made two folders down still read as 90 days old a second later. The executor also reads the last write once more after the processes and sessions, and skips a folder written since the plan, as it does a `target/` (#350).
 - **The confirm step says the cost**: "2 of them a cold Library or node_modules: the project needs a reimport or an install before it runs again".
 
 ### Merged branches (#337)

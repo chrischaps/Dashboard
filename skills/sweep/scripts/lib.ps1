@@ -1142,15 +1142,23 @@ function Get-ForeignHold($Foreign, [string]$What) {
     return $null
 }
 
+# When a project cache (#353) was last written to, from the two levels under it. Each folder is opened
+# for its time (Refresh), as Get-BuildLastWrite does: the copy its parent lists still said 90 days
+# a second after a file was made inside (#360). A file's own time is listed right at once.
 function Get-LastWrite([string]$Dir) {
-    $latest = (Get-Item -LiteralPath $Dir).LastWriteTime
-    foreach ($c in @(Get-ChildItem -LiteralPath $Dir -Force -ErrorAction SilentlyContinue)) {
-        if ($c.LastWriteTime -gt $latest) { $latest = $c.LastWriteTime }
-        if ($c.PSIsContainer) {
-            foreach ($cc in @(Get-ChildItem -LiteralPath $c.FullName -Force -ErrorAction SilentlyContinue)) {
-                if ($cc.LastWriteTime -gt $latest) { $latest = $cc.LastWriteTime }
+    $top = New-Object IO.DirectoryInfo (ConvertTo-LiteralPath $Dir)
+    $latest = $top.LastWriteTime
+    $level = @($top)
+    foreach ($depth in 1, 2) {
+        $below = New-Object System.Collections.ArrayList
+        foreach ($at in $level) {
+            try { $entries = $at.GetFileSystemInfos() } catch { continue }
+            foreach ($e in $entries) {
+                if ($e -is [IO.DirectoryInfo]) { $e.Refresh(); [void]$below.Add($e) }
+                if ($e.LastWriteTime -gt $latest) { $latest = $e.LastWriteTime }
             }
         }
+        $level = $below
     }
     return $latest
 }
