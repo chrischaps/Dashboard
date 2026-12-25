@@ -10,6 +10,7 @@ import type {
   Worktree,
 } from './model.ts';
 import type { Run, Skill } from './actions.ts';
+import type { CarriedSkillName } from './carried-skills.ts';
 import type { Usage, UsageReading } from './usage.ts';
 import type { ServedBuild } from './build.ts';
 import type { SourceHealth, Sources } from './sources.ts';
@@ -60,6 +61,9 @@ export type SignalEvent =
   | { kind: 'notes.synced'; upserted: Note[]; removed: string[] }
   // Skills (#24): the registry's changes in one batch, like notes.synced (not in the Stream).
   | { kind: 'skills.synced'; upserted: Skill[]; removed: string[] }
+  // #316: the installed copy of a skill Signal runs by itself differs from Signal's, and in which
+  // files. Said when that list changes (not stored).
+  | { kind: 'skill.behind'; name: CarriedSkillName; behind: string[] }
   // Runs (#24's seam, apps/signald/src/actions/runs.ts): a run row, whole, each time it moves.
   | { kind: 'run.updated'; run: Run }
   // Claude usage (#88): a new status-line reading of the session and weekly limits (not in the Stream).

@@ -1,7 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { Hono } from 'hono';
 import { every } from 'hono/combine';
 import { serveStatic } from '@hono/node-server/serve-static';
@@ -18,6 +17,7 @@ import { pullDetails, type PullDetails } from './collectors/github/pull.js';
 import { expandRoot, loadRegistryConfig } from './registry/config.js';
 import { ROUTES, type RouteDeps } from './routes/index.js';
 import type { CarriedSkillDeps } from './routes/request-work.js';
+import { CARRIED_SOURCE } from './skills/carried.js';
 import type { SweepDeps } from './routes/sweep.js';
 import { run } from './run.js';
 import { statusLineDefaults, type StatusLineDeps } from './statusline/wire.js';
@@ -182,8 +182,7 @@ export function createApp(config: Config, services: Services = {}): Hono {
     uploads: services.uploads ?? new Uploads(join(config.home, 'uploads')),
     resultsDir: services.resultsDir ?? join(config.home, 'runs'),
     carried: {
-      source:
-        services.carried?.source ?? fileURLToPath(new URL('../../../skills', import.meta.url)),
+      source: services.carried?.source ?? CARRIED_SOURCE,
       skillsDir: services.carried?.skillsDir ?? join(homedir(), '.claude', 'skills'),
       platform: services.carried?.platform,
     },

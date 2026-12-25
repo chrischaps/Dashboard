@@ -670,6 +670,9 @@ export class Store {
         this.stmt('DELETE FROM usage_hour WHERE hour < ?').run(usageFloor(latest.observedAt));
         return;
       }
+      // A stale installed skill (#316): logged for the Stream, kept nowhere.
+      case 'skill.behind':
+        return;
       // The served build (#126): logged for the Stream, kept only in memory.
       case 'build.checked':
         this.build = e.build;

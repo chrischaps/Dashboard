@@ -99,6 +99,9 @@ function applyEvent(s: Snapshot, e: SignalEvent): Snapshot {
       for (const skill of e.upserted) skills[skill.id] = skill;
       return { ...s, skills };
     }
+    // A stale installed skill (#316): a line for the Stream, nothing in the state.
+    case 'skill.behind':
+      return s;
     case 'run.updated':
       return { ...s, runs: windowRuns({ ...s.runs, [e.run.id]: e.run }) };
     // Claude usage (#88)

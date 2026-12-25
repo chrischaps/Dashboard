@@ -450,6 +450,7 @@ describe('cleanupOnClose', () => {
       },
       runs: runsOf(store),
       dir: join(dir, 'sweep'),
+      carriedSource: join(dir, 'carried'),
       vaultDir: () => null,
       intervalMs: 20,
       now: () => new Date(clock),
@@ -501,6 +502,7 @@ describe('cleanupOnClose', () => {
       },
       runs: runsOf(store),
       dir: join(dir, 'sweep'),
+      carriedSource: join(dir, 'carried'),
       vaultDir: () => vault,
       log: () => {},
     });
@@ -545,6 +547,7 @@ describe('cleanupOnClose', () => {
       },
       runs: runsOf(store),
       dir: join(dir, 'sweep'),
+      carriedSource: join(dir, 'carried'),
       vaultDir: () => vault,
       intervalMs: 5,
       log: () => {},
@@ -592,6 +595,7 @@ describe('cleanupOnClose', () => {
       powershell,
       runs: runsOf(store),
       dir: join(dir, 'sweep'),
+      carriedSource: join(dir, 'carried'),
       vaultDir: () => vault,
       intervalMs: 5,
       now: () => new Date('2026-11-05T21:00:00'),
@@ -669,6 +673,7 @@ describe('cleanupOnClose', () => {
       },
       runs: runsOf(store),
       dir: join(dir, 'sweep'),
+      carriedSource: join(dir, 'carried'),
       vaultDir: () => vault,
       intervalMs: 5,
       retryMs: 30 * 60_000,
@@ -748,6 +753,7 @@ describe('cleanupOnClose', () => {
       powershell,
       runs: runsOf(store),
       dir: join(dir, 'sweep'),
+      carriedSource: join(dir, 'carried'),
       vaultDir: () => null,
       intervalMs: 5,
       retryMs: 30 * 60_000,
@@ -787,6 +793,7 @@ describe('cleanupOnClose', () => {
       powershell,
       runs: runsOf(store),
       dir: join(dir, 'sweep'),
+      carriedSource: join(dir, 'carried'),
       vaultDir: () => null,
       intervalMs: 1_000,
       log: () => {},
@@ -815,6 +822,7 @@ describe('cleanupOnClose', () => {
       },
       runs: runsOf(store),
       dir: join(dir, 'sweep'),
+      carriedSource: join(dir, 'carried'),
       vaultDir: () => null,
       intervalMs: 5,
       log: () => {},
@@ -838,6 +846,7 @@ describe('cleanupOnClose', () => {
       powershell,
       runs: runsOf(store),
       dir: join(dir, 'sweep'),
+      carriedSource: join(dir, 'carried'),
       vaultDir: () => null,
       intervalMs: 1_000,
       log: () => {},
@@ -847,6 +856,151 @@ describe('cleanupOnClose', () => {
     );
     expect(calls[0]!.args).toContain('-SkipClaudeData');
     store.close();
+  });
+
+  // #316: the copy that runs is ~/.claude/skills/sweep, and one from 11 days before ran all day on
+  // 2026-11-19, 17 minutes an inventory, with nothing in the Stream.
+  describe('when the installed sweep differs from this checkout (#316)', () => {
+    const kept = [item('worktree', 228, 'keep', 'A Claude session is open in it.', GB)];
+
+    /** Signal's own copy, beside the installed one `setup` writes; the same until told otherwise. */
+    function copies() {
+      const source = join(dir, 'carried', 'sweep');
+      const installed = join(dir, 'skills', 'sweep');
+      mkdirSync(join(source, 'scripts'), { recursive: true });
+      const put = (at: string, file: string, text: string) => writeFileSync(join(at, file), text);
+      for (const at of [source, installed]) {
+        put(at, 'SKILL.md', 'sweep');
+        for (const f of ['inventory.ps1', 'execute.ps1']) put(at, join('scripts', f), '# the same');
+      }
+      return {
+        merge: (file: string) => put(source, file, '# a merged fix'),
+        update: (file: string) => put(installed, file, '# a merged fix'),
+      };
+    }
+
+    /** Runs cleanup on a worktree that is always kept, a pass each time `pass` moves the clock. */
+    async function passes(store: Store, state: Snapshot, set: ReturnType<typeof setup>) {
+      let clock = new Date('2026-11-19T09:00:00').getTime();
+      const saidBefore: number[] = [];
+      const logged: string[] = [];
+      const said = () =>
+        store
+          .since(0)!
+          .filter((p) => p.event.kind === 'skill.behind')
+          .map((p) => p.entry.summary);
+      const stop = await cleanupOnClose({
+        mode: flint,
+        powershell: (args) => {
+          saidBefore.push(said().length);
+          return set.powershell(args);
+        },
+        runs: runsOf(store),
+        dir: join(dir, 'sweep'),
+        carriedSource: join(dir, 'carried'),
+        vaultDir: () => null,
+        intervalMs: 5,
+        retryMs: 30 * 60_000,
+        now: () => new Date(clock),
+        log: (m) => logged.push(m),
+      }).start({ ...contextFor(store, 'cleanup'), snapshot: () => state });
+      const settled = async (n: number) => {
+        await vi.waitFor(() => expect(saidBefore).toHaveLength(n), 10_000);
+        // The pass that ran the inventory is over before the clock moves again.
+        await new Promise((r) => setTimeout(r, 40));
+      };
+      await settled(1);
+      return {
+        said,
+        saidBefore,
+        logged,
+        stop,
+        pass: async () => {
+          clock += 31 * 60_000;
+          await settled(saidBefore.length + 1);
+        },
+      };
+    }
+
+    it('names the files in one Stream line before the inventory, and again only when they change', async () => {
+      const store = Store.open({ path: ':memory:' });
+      const state = fixture({ 228: 'closed' });
+      const set = setup(kept, state);
+      const { merge, update } = copies();
+      merge('scripts/inventory.ps1');
+      const first = await passes(store, state, set);
+      const line = (files: string) =>
+        'the installed sweep skill, which cleanup on close runs, differs from this ' +
+        `checkout’s in ${files} · the update is under Skills`;
+      expect(first.saidBefore).toEqual([1]);
+      expect(first.said()).toEqual([line('scripts/inventory.ps1')]);
+
+      await first.pass();
+      expect(first.said()).toHaveLength(1);
+
+      merge('SKILL.md');
+      await first.pass();
+      expect(first.said()).toEqual([
+        line('scripts/inventory.ps1'),
+        line('SKILL.md, scripts/inventory.ps1'),
+      ]);
+      await first.stop();
+
+      // A restart isn't news either.
+      const second = await passes(store, state, set);
+      expect(second.said()).toHaveLength(2);
+
+      // Updated: nothing to say. Behind again in the same files: that's a change.
+      update('SKILL.md');
+      update('scripts/inventory.ps1');
+      await second.pass();
+      expect(second.said()).toHaveLength(2);
+      writeFileSync(join(dir, 'skills', 'sweep', 'SKILL.md'), 'old again');
+      await second.pass();
+      expect(second.said()).toHaveLength(3);
+      await second.stop();
+      store.close();
+    });
+
+    it('says nothing of a current copy, nor of a project’s own', async () => {
+      const store = Store.open({ path: ':memory:' });
+      const state = fixture({ 228: 'closed' });
+      const set = setup(kept, state);
+      const { merge } = copies();
+      const current = await passes(store, state, set);
+      expect(current.said()).toEqual([]);
+      await current.stop();
+
+      merge('scripts/inventory.ps1');
+      state.skills['global:sweep'] = { ...state.skills['global:sweep']!, source: 'repo' };
+      const own = await passes(store, state, set);
+      expect(own.said()).toEqual([]);
+      await own.stop();
+      store.close();
+    });
+
+    it('says to sync when the inventory refuses a flag, as a strict one does', async () => {
+      const store = Store.open({ path: ':memory:' });
+      const state = fixture({ 228: 'closed' });
+      const set = setup(kept, state);
+      const refused = await passes(store, state, {
+        ...set,
+        // As Windows PowerShell says it, wrapped where its console is.
+        powershell: () =>
+          Promise.resolve({
+            stdout: '',
+            stderr:
+              'C:\\s\\inventory.ps1 : A parameter cannot \r\nbe found that matches parameter name ' +
+              "'SkipProjectCaches'.\r\n    + FullyQualifiedErrorId : NamedParameterNotFound,inventory.ps1",
+            exitCode: 1,
+          }),
+      });
+      await refused.stop();
+      expect(refused.logged.join('\n')).toContain(
+        'The installed sweep skill is older than signald',
+      );
+      store.close();
+    });
   });
 });
 

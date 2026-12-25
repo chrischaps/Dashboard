@@ -14,7 +14,7 @@ import { useClock } from '../../../ui/Freshness';
 import type { SkillPanelProps } from '../../seams';
 import { JsonPanel } from '../../JsonPanel';
 import { Button } from '../../../ui/primitives';
-import { SkillBehind, useCarriedSkills } from '../../skills/InstallSkill';
+import { RunsBehindCopy, SkillCopyNote, useSkillCopy } from '../../skills/InstallSkill';
 import { formatBytes } from '../../../routes/project/sessions/model';
 import {
   KIND_LABEL,
@@ -57,6 +57,8 @@ import './sweep.css';
  * Signal runs the copy in `~/.claude/skills/sweep`, and a fix merged to `skills/sweep` never
  * reaches it on its own (#205): when that copy differs from this checkout's, the panel says so
  * and offers the update, and the confirm step says it again, since executing is where it shows.
+ * A run that failed, or hasn't started, has no plan and never gets here: the run overlay
+ * (SkillRunSlot.tsx) shows the same note for those (#316).
  *
  * While a sweep runs (#303), its card says how far it is: items settled of all, the space freed
  * so far, measured on the drive, and the item in hand. One that has gone quiet for a few
@@ -65,10 +67,16 @@ import './sweep.css';
 export function SweepPanel(props: SkillPanelProps) {
   const runs = useSignal((s) => s.state.runs);
   const progress = useSignal((s) => s.state.progress);
-  const global = props.skill?.source === 'global';
-  const carried = useCarriedSkills(global, props.skill?.id ?? null);
+  const copy = useSkillCopy(props.skill);
   const plan = asPlan(props.result);
-  if (!plan) return <JsonPanel {...props} />;
+  if (!plan)
+    return (
+      <>
+        {/* An older copy may well be why there's no plan (#316). */}
+        <SkillCopyNote copy={copy} />
+        <JsonPanel {...props} />
+      </>
+    );
   const skillId = props.skill?.id ?? props.run.skillId;
   // Keyed by the plan, so a new run starts from its own defaults.
   return (
@@ -78,16 +86,16 @@ export function SweepPanel(props: SkillPanelProps) {
       run={props.run}
       executions={executionsOf(runs, skillId, plan.planHash)}
       progress={progress}
-      installed={global ? (carried.value?.sweep ?? null) : null}
-      onInstalled={carried.refresh}
+      installed={copy.behind}
+      onInstalled={copy.onInstalled}
     />
   );
 }
 
 /**
  * The panel without the store: the plan, its run, and that plan's executions, newest first.
- * `installed` is the global sweep skill's line of `GET /api/skills/carried`, null when it
- * isn't asked (a project's own copy) or hasn't answered.
+ * `installed` is the global sweep skill's line of `GET /api/skills/carried`, null when there's
+ * nothing to say: a current copy, a project's own, or no answer yet.
  */
 export function SweepView({
   plan,
@@ -103,7 +111,7 @@ export function SweepView({
   /** Each running execution's progress, by run id (#303). */
   progress?: Record<string, SweepProgress>;
   installed?: Omit<CarriedSkillStatus, 'name'> | null;
-  onInstalled?: () => void;
+  onInstalled?: (said: string) => void;
 }) {
   const [ticked, setTicked] = useState(() => defaultTicks(plan));
   // What the update said outlives the note that offered it: where the old copy was kept.
@@ -133,17 +141,14 @@ export function SweepView({
         {plan.planHash.slice(7, 15)}
       </p>
       {installed && behind ? (
-        <SkillBehind
+        <RunsBehindCopy
           name="sweep"
           status={installed}
           onInstalled={(line) => {
             setSaid(line);
-            onInstalled();
+            onInstalled(line);
           }}
-        >
-          It differs from this checkout’s skills/sweep, and Sweep runs that copy, so a fix merged
-          here hasn’t reached it. Update, and Sweep runs this checkout’s; the old copy is kept.
-        </SkillBehind>
+        />
       ) : (
         said && (
           <p className="label sweep-noted" role="status">

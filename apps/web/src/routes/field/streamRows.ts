@@ -12,7 +12,7 @@ export interface StreamRow {
   /** The event id, so rows and pulses can tell what's new. */
   id: number;
   at: string;
-  kind: 'claim' | 'release' | 'session' | 'ended' | 'note' | 'ci' | 'run' | 'pr';
+  kind: 'claim' | 'release' | 'session' | 'ended' | 'note' | 'ci' | 'run' | 'pr' | 'skill';
   projectId: string | null;
   ref: string;
   glyph: string;
@@ -29,6 +29,8 @@ const KINDS: Record<string, StreamRow['kind']> = {
   'ci.runs': 'ci',
   // M4 (#22): a launch, a skill run or an action, each time it moves.
   'run.updated': 'run',
+  // #316: the installed copy of a skill signald runs by itself is behind Signal's.
+  'skill.behind': 'skill',
   // M7 (#77): a PR opened, its checks finished, merged. Other PR changes stay out.
   'pr.opened': 'pr',
   'pr.checks': 'pr',
@@ -116,6 +118,8 @@ function look(
         return { glyph: '✗', tone: 'attention', text };
       return { glyph: '…', tone: 'muted', text };
     }
+    case 'skill':
+      return { glyph: '◆', tone: 'attention', text: e.summary };
     case 'pr': {
       // signald's summaries are `PR #N opened · <title>`, `PR #N checks · <state>` and
       // `PR #N merged · <title>` (describe.ts).
