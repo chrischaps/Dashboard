@@ -132,6 +132,7 @@
             "worktree-remove",
             "worktree-prune",
             "delete-dir",
+            "trim-target",
             "branch-delete",
             "claude-stop",
             "close-in-app",
@@ -145,7 +146,7 @@
         "command": {
           "type": "array",
           "items": { "type": "string" },
-          "description": "The argv that would run, never a shell string. Empty for delete-dir: the executor deletes the folder itself, with no command (#326)."
+          "description": "The argv that would run, never a shell string. Empty for delete-dir and trim-target: the executor deletes the folders itself, with no command (#326)."
         },
         "note": { "type": "string" }
       }
@@ -156,13 +157,14 @@
       "properties": {
         "id": {
           "type": "string",
-          "pattern": "^(session|worktree|worktree-target|cache|project-cache|branch|repo-target|claude-data):"
+          "pattern": "^(session|worktree|worktree-target|target-trim|cache|project-cache|branch|repo-target|claude-data):"
         },
         "kind": {
           "enum": [
             "session",
             "worktree",
             "worktree-target",
+            "target-trim",
             "cargo-cache",
             "project-cache",
             "branch",
@@ -393,6 +395,10 @@
                     "description": "The largest few of them, relative to the target/."
                   },
                   "hoursSinceWrite": { "type": ["number", "null"] },
+                  "trimBytes": {
+                    "type": ["integer", "null"],
+                    "description": "What sizeBytes leaves out: the incremental/ a target-trim item owns (#352). Null when it has none."
+                  },
                   "sessionsKnown": {
                     "type": "boolean",
                     "description": "Whether `claude agents --json` could be read. False means liveSessions is empty because nobody could look, not because nothing is there (#325)."
@@ -491,6 +497,10 @@
                   "foreignBytes": { "type": ["integer", "null"] },
                   "foreignSample": { "type": "array", "items": { "type": "string" } },
                   "hoursSinceWrite": { "type": ["number", "null"] },
+                  "trimBytes": {
+                    "type": ["integer", "null"],
+                    "description": "What sizeBytes leaves out: the incremental/ a target-trim item owns (#352). Null when it has none."
+                  },
                   "sessionsKnown": { "type": "boolean" },
                   "liveSessions": { "type": "array", "items": { "type": "object" } }
                 }
@@ -515,6 +525,73 @@
                   "usedBy": { "maxItems": 0 },
                   "sessionsKnown": { "const": true },
                   "liveSessions": { "maxItems": 0 }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "target-trim" } } },
+          "then": {
+            "description": "The incremental/ folders of a target/ that is at review only because it is recent (#352), across profiles and target triples. path is the target/, which stays. sizeBytes is on this item, and the target/'s own leaves it out; taking the whole target/ takes both.",
+            "properties": {
+              "id": { "pattern": "^target-trim:" },
+              "verdict": { "enum": ["keep", "safe"] },
+              "action": {
+                "properties": { "type": { "const": "trim-target" }, "manual": { "const": false } }
+              },
+              "evidence": {
+                "required": [
+                  "targetId",
+                  "folders",
+                  "repoPath",
+                  "worktreePath",
+                  "head",
+                  "lastWriteAt",
+                  "hoursSinceWrite",
+                  "usedBy",
+                  "sessionsKnown",
+                  "liveSessions"
+                ],
+                "properties": {
+                  "targetId": {
+                    "type": "string",
+                    "pattern": "^(worktree-target|repo-target):",
+                    "description": "The item of the target/ it is part of."
+                  },
+                  "folders": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": { "type": "string", "pattern": "(^|/)incremental$" },
+                    "description": "The incremental/ folders, relative to path. The executor finds them again itself."
+                  },
+                  "worktreePath": {
+                    "type": ["string", "null"],
+                    "description": "The worktree it is in; null in a main checkout."
+                  },
+                  "head": { "type": ["string", "null"] },
+                  "hoursSinceWrite": {
+                    "type": "number",
+                    "description": "Since anything in the whole target/ was written."
+                  },
+                  "sessionsKnown": { "const": true },
+                  "liveSessions": { "maxItems": 0 }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "kind": { "const": "target-trim" }, "verdict": { "const": "safe" } }
+          },
+          "then": {
+            "description": "The invariant: nobody has written to the target/ for a day, and no process is in its checkout.",
+            "properties": {
+              "evidence": {
+                "properties": {
+                  "hoursSinceWrite": { "minimum": 24 },
+                  "usedBy": { "maxItems": 0 }
                 }
               }
             }

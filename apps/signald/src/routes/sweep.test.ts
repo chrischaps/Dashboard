@@ -358,6 +358,43 @@ describe("a kept worktree's target/ (#254)", () => {
   });
 });
 
+describe('a trim (#352)', () => {
+  const trim: SweepItem = {
+    ...FRESH_TARGET,
+    id: FRESH_TARGET.id.replace('worktree-target:', 'target-trim:'),
+    kind: 'target-trim',
+    verdict: 'keep',
+    reason: 'Its target/ was written 2 h ago, so a build may be using it.',
+    label: `${FRESH_TARGET.label}/*/incremental`,
+    evidence: { targetId: FRESH_TARGET.id },
+  };
+
+  it('is never one to say yes to: safe, or not at all', () => {
+    expect(sweepRunsByYes({ ...trim, verdict: 'review' })).toBe(false);
+    expect(sweepRuns({ ...trim, verdict: 'safe' })).toBe(true);
+  });
+
+  it("isn't named as kept when its whole target/ was asked for", () => {
+    const labels = (asked?: Set<string>) =>
+      sweepKept(planOf([FRESH_TARGET, trim]), asked).flatMap((k) => k.labels);
+    expect(labels()).toContain(trim.label);
+    expect(labels(new Set([FRESH_TARGET.id]))).toEqual([]);
+  });
+
+  it('has a table of its own in the note, which says what it costs', () => {
+    const plan = planOf([...ITEMS, trim]);
+    const report = REPORT(plan.planHash);
+    report.results = [
+      ...report.results,
+      { ...trim, outcome: 'done', reason: 'Deleted incremental/.', sizeBytes: 5 * 1024 ** 3 },
+    ];
+    const { markdown } = sweepNote({ plan, report, kept: [], date: new Date(2026, 11, 24) });
+    expect(markdown).toContain('1 removed, 0 worktree target/ cleared, 1 target/ trimmed, ');
+    expect(markdown).toContain('## Recent builds trimmed: 5.0 GB');
+    expect(markdown).toContain('Every dependency is still built');
+  });
+});
+
 describe('staleSkillHint', () => {
   // What a #304-era executor said when #303's signald passed it -Progress, verbatim.
   const PROGRESS_REFUSED = [
@@ -952,6 +989,26 @@ describe.skipIf(process.platform !== 'win32')("Sweep's idle build output", () =>
 describe.skipIf(process.platform !== 'win32')("Sweep's run to a free-space goal", () => {
   it('takes the oldest first, stops at the goal, and says when it falls short', async () => {
     const test = join(SCRIPTS, 'until-free.test.ps1');
+    expect(existsSync(test)).toBe(true);
+    const out = await spawn('powershell.exe', [
+      '-NoProfile',
+      '-NonInteractive',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-File',
+      test,
+    ]);
+    if (out.exitCode !== 0) console.log(out.stdout, out.stderr);
+    expect(out.stdout).toMatch(/\d+ passed\s*$/);
+    expect(out.exitCode).toBe(0);
+  }, 300_000);
+});
+
+// Only incremental/ goes from a recent build, never under a running one, and cargo rebuilds no
+// dependency after it (skills/sweep/scripts/trim.test.ps1, #352).
+describe.skipIf(process.platform !== 'win32')("Sweep's trim of recent builds", () => {
+  it('takes incremental/ alone, a day after the last write, and after every whole folder', async () => {
+    const test = join(SCRIPTS, 'trim.test.ps1');
     expect(existsSync(test)).toBe(true);
     const out = await spawn('powershell.exe', [
       '-NoProfile',

@@ -20,8 +20,10 @@ import {
   asPlan,
   branchGroups,
   chipsFor,
+  coveredTrims,
   defaultTicks,
   driveBar,
+  idsToSweep,
   ramBars,
   rowsOf,
   selectionOf,
@@ -596,6 +598,7 @@ describe('review build output, on a yes (#321)', () => {
       ramBytes: 360 * MB,
       review: 2,
       projects: 0,
+      trims: 0,
       branches: 0,
       onOrigin: 0,
     });
@@ -631,6 +634,95 @@ describe('review build output, on a yes (#321)', () => {
     expect(box(ids.target)).not.toContain('disabled');
     expect(box(ids.work)).toContain('disabled');
     expect(box(ids.work)).toContain('Holds work');
+  });
+});
+
+describe('the incremental/ of a recent target/ (#352)', () => {
+  const trim = (of: SweepItem, verdict: SweepItem['verdict'], bytes: number): SweepItem => ({
+    ...of,
+    id: of.id.replace('worktree-target:', 'target-trim:'),
+    kind: 'target-trim',
+    verdict,
+    reason: verdict === 'safe' ? 'Incremental state.' : 'Its target/ was written 2 h ago.',
+    label: `${of.label}/*/incremental`,
+    sizeBytes: bytes,
+    evidence: {
+      targetId: of.id,
+      folders: ['debug/incremental', 'release/incremental'],
+      hoursSinceWrite: of.evidence.hoursSinceWrite,
+    },
+    action: { type: 'trim-target', manual: false, command: [], note: '' },
+  });
+  const old = tg('TheCapitol-800', 'review', 3 * GB, { hoursSinceWrite: 72, trimBytes: 5 * GB });
+  const today = tg('TheCapitol-801', 'review', 2 * GB, { hoursSinceWrite: 2, trimBytes: GB });
+  const oldTrim = trim(old, 'safe', 5 * GB);
+  const todayTrim = trim(today, 'keep', GB);
+  const withTrims: SweepPlan = { ...plan, items: [old, oldTrim, today, todayTrim] };
+
+  it('starts ticked when it is safe, while its target/ waits for a yes', () => {
+    const ticks = defaultTicks(withTrims);
+    expect([...ticks]).toEqual([oldTrim.id]);
+    expect(tickable(todayTrim)).toBe(false);
+    expect(selectionOf(withTrims, ticks)).toMatchObject({ count: 1, trims: 1, bytes: 5 * GB });
+  });
+
+  it('goes with its target/ once that is ticked, counted once and not sent', () => {
+    for (const ticks of [new Set([old.id, oldTrim.id]), new Set([old.id])]) {
+      expect(selectionOf(withTrims, ticks)).toMatchObject({
+        count: 1,
+        review: 1,
+        trims: 0,
+        bytes: 8 * GB,
+      });
+      expect(idsToSweep(withTrims, ticks)).toEqual([old.id]);
+      expect([...coveredTrims(withTrims, ticks)]).toEqual([oldTrim.id]);
+    }
+    // One written today can't be trimmed, but the user may still give up the whole folder.
+    expect(selectionOf(withTrims, new Set([today.id])).bytes).toBe(3 * GB);
+    // Unticked again, the trim is as it was.
+    expect(idsToSweep(withTrims, new Set([oldTrim.id]))).toEqual([oldTrim.id]);
+  });
+
+  it('adds up on the drive bar either way', () => {
+    const total = (ticks: Set<string>) => {
+      const b = driveBar(withTrims, ticks);
+      expect(b.used + b.ticked + b.review + b.free).toBe(plan.disk.totalBytes);
+      return [b.ticked, b.review];
+    };
+    expect(total(new Set([oldTrim.id]))).toEqual([5 * GB, 5 * GB]);
+    expect(total(new Set([oldTrim.id, old.id]))).toEqual([8 * GB, 2 * GB]);
+  });
+
+  it('says what stays, and draws a covered row ticked and locked', () => {
+    const chips = chipsFor(oldTrim).map((c) => c.text);
+    expect(chips).toEqual(['3 days old', '2 profiles', 'dependencies stay built']);
+    expect(chipsFor(old).map((c) => c.text)).toContain('and 5.0 GB of incremental/');
+    const ticked = { ...withTrims, items: [{ ...old, verdict: 'safe' as const }, oldTrim] };
+    const run = { id: 'r', status: 'done', result: ticked } as unknown as Run;
+    const page = (p: SweepPlan) =>
+      renderToStaticMarkup(<SweepPanel run={run} skill={null} result={p} />);
+    const box = (html: string) => {
+      const at = html.indexOf(`id="sweep-${oldTrim.id}"`);
+      return html.slice(html.lastIndexOf('<input', at), html.indexOf('>', at));
+    };
+    expect(box(page(ticked))).toMatch(/disabled/);
+    expect(box(page(ticked))).toMatch(/checked/);
+    expect(box(page(ticked))).toContain('this goes with it');
+    expect(box(page(withTrims))).not.toMatch(/disabled/);
+    expect(box(page(withTrims))).toMatch(/checked/);
+  });
+
+  it('is reported apart from the folders that went whole', () => {
+    const report = {
+      results: [
+        { id: 'a', kind: 'target-trim', outcome: 'done', reason: 'x', sizeBytes: 5 * GB },
+        { id: 'b', kind: 'worktree-target', outcome: 'done', reason: 'x', sizeBytes: GB },
+      ],
+      freedBytes: 6 * GB,
+      plannedBytes: 6 * GB,
+    } as unknown as SweepReport;
+    expect(summaryOf(report).trims).toEqual({ count: 1, bytes: 5 * GB });
+    expect(summaryOf(report).targets.count).toBe(1);
   });
 });
 

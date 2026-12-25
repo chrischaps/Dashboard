@@ -1465,6 +1465,47 @@ function Get-TargetVerdict($E, $T) {
     return @('safe', "Git-ignored build output, last written $age ago, in a worktree tied to no issue, with nothing using it. The worktree and its work stay.")
 }
 
+# ---------------------------------------------------------------- the trim: incremental/ alone (#352)
+
+# Every incremental/ cargo keeps in a target/, relative to it with /: debug/incremental, and one for
+# each other profile and target triple. It is rustc's memory of a crate's last compile, so without it
+# the next change to a crate of the workspace compiles that crate whole, once, and every dependency
+# stays built. Only one beside cargo's own .fingerprint or lock counts, and no link is followed.
+function Get-IncrementalFolders([string]$Dir) {
+    $base = ConvertTo-LiteralPath $Dir
+    $link = [IO.FileAttributes]::ReparsePoint
+    $found = New-Object System.Collections.ArrayList
+    $top = New-Object IO.DirectoryInfo $base
+    $stack = New-Object System.Collections.Stack
+    if ($top.Exists -and -not ($top.Attributes -band $link)) { $stack.Push($top) }
+    while ($stack.Count) {
+        $at = $stack.Pop()
+        try { $folders = $at.GetDirectories() } catch { continue }
+        $isProfile = [IO.Directory]::Exists("$($at.FullName)\.fingerprint") -or [IO.File]::Exists("$($at.FullName)\.cargo-lock")
+        foreach ($f in $folders) {
+            if ($f.Attributes -band $link) { continue }
+            if ($isProfile -and $f.Name -ceq 'incremental') { [void]$found.Add($f.FullName.Substring($base.Length + 1).Replace('\', '/')) }
+            elseif ($CargoProfileFolders -cnotcontains $f.Name -and $CargoRootFolders -cnotcontains $f.Name) { $stack.Push($f) }
+        }
+    }
+    return @($found | Sort-Object)
+}
+
+# How long a target/ goes without a write before its incremental/ may go.
+$TrimIdleHours = 24
+
+# Whether the incremental/ in a target/ that stays may go, from the facts the target/ itself is
+# decided by. Whatever keeps the target/ keeps this too. There is no review: it is safe after a day,
+# and until then a build may be in it, which is not the user's to wave through by a tick.
+function Get-TrimVerdict($E, $T) {
+    $whole = Get-TargetVerdict $E $T
+    if ($whole[0] -eq 'keep') { return $whole }
+    if (-not $E.sessionsKnown) { return @('keep', $SessionsUnread) }
+    $age = Format-Age $T.hoursSinceWrite
+    if ($T.hoursSinceWrite -lt $TrimIdleHours) { return @('keep', "Its target/ was written $age ago, so a build may be using it. It can go after a day without a write.") }
+    return @('safe', "Incremental state in a target/ last written $age ago, with nothing using it. Every dependency stays built; a crate of the workspace compiles whole the next time it changes.")
+}
+
 # ---------------------------------------------------------------- cold project caches (#353)
 
 # Rebuildable space that isn't cargo's: a Unity project's Library, and an installed node_modules.

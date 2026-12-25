@@ -22,8 +22,10 @@ import {
   branchGroups,
   chipsFor,
   countsOf,
+  coveredTrims,
   defaultTicks,
   driveBar,
+  idsToSweep,
   ramBars,
   rowsOf,
   selectionOf,
@@ -44,7 +46,8 @@ import './sweep.css';
  * cargo cache, whose only cost is a rebuild) can be ticked but starts unticked (#321), as can a
  * cold Unity Library or node_modules (#353), while a review worktree or session can't be ticked
  * at all (it holds work); kept items are greyed with their reason. Ticking moves the "after" on
- * the drive bar and lights the item's strip.
+ * the drive bar and lights the item's strip. A recent target/'s `incremental/` is a safe row of its
+ * own (#352); ticking the whole target/ ticks and locks that row, since both then go.
  *
  * Merged branches (#337) have a group of their own, a line per repo, since they cost attention
  * and not space, and there can be hundreds. They start unticked, and a repo's are ticked at once,
@@ -213,7 +216,7 @@ function Go({
     setPosting(true);
     setError(null);
     try {
-      const ids = plan.items.filter((i) => tickable(i) && ticked.has(i.id)).map((i) => i.id);
+      const ids = idsToSweep(plan, ticked);
       await executeSweep({ runId: run.id, planHash: plan.planHash, ids, dryRun });
       setArmed(false);
     } catch (e) {
@@ -268,6 +271,8 @@ function Go({
               <span className="label">
                 {sel.review > 0 &&
                   `${sel.review} of them held at review: the next build there starts cold · `}
+                {sel.trims > 0 &&
+                  `${sel.trims} of them only incremental/: dependencies stay built · `}
                 {sel.projects > 0 &&
                   `${sel.projects} of them a cold Library or node_modules: the project needs a reimport or an install before it runs again · `}
                 {sel.branches > 0 &&
@@ -454,6 +459,13 @@ function Swept({ executed, dryRun }: { executed: SweepExecuted; dryRun: boolean 
           {formatBytes(sum.mainTargets.bytes)} · each checkout stays, and its next build starts cold
         </p>
       )}
+      {sum.trims.count > 0 && (
+        <p className="label sweep-noted">
+          {dryRun ? 'would trim' : 'trimmed'} incremental/ from {sum.trims.count} recent target/{' '}
+          {sum.trims.count === 1 ? 'folder' : 'folders'} · {formatBytes(sum.trims.bytes)} · every
+          dependency stays built
+        </p>
+      )}
       {sum.branches.count > 0 && (
         <p className="label sweep-noted">
           {dryRun ? 'would delete' : 'deleted'} {sum.branches.count} merged{' '}
@@ -527,6 +539,7 @@ interface Linked {
 function Disk({ plan, ticked, hot, setHot }: Linked) {
   const bar = driveBar(plan, ticked);
   const groups = useMemo(() => stripsByKind(plan), [plan]);
+  const covered = coveredTrims(plan, ticked);
   const review = plan.items.filter((i) => i.verdict === 'review');
   const reviewBytes = review.reduce((n, i) => n + (i.sizeBytes ?? 0), 0);
   const { drive, totalBytes } = plan.disk;
@@ -576,7 +589,7 @@ function Disk({ plan, ticked, hot, setHot }: Linked) {
                       key={s.id}
                       className="sweep-strip"
                       data-verdict={s.verdict}
-                      data-ticked={ticked.has(s.id) || undefined}
+                      data-ticked={ticked.has(s.id) || covered.has(s.id) || undefined}
                       data-hot={hot === s.id || undefined}
                       style={{ flexGrow: s.bytes, animationDelay: `${Math.min(i, 24) * 22}ms` }}
                       title={`${s.label} · ${formatBytes(s.bytes)} · ${s.verdict}`}
@@ -763,6 +776,7 @@ function Plan({ plan, ticked, toggle, hot, setHot }: Linked & { toggle: (id: str
   const [showKept, setShowKept] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
   const rows = useMemo(() => rowsOf(plan), [plan]);
+  const covered = coveredTrims(plan, ticked);
   const counts = countsOf(plan);
   const kinds = [...new Set(rows.map((r) => r.kind))];
   // Branches have their own group above; hundreds of rows here would bury the rest (#337).
@@ -823,6 +837,7 @@ function Plan({ plan, ticked, toggle, hot, setHot }: Linked & { toggle: (id: str
             key={item.id}
             item={item}
             ticked={ticked.has(item.id)}
+            covered={covered.has(item.id)}
             toggle={toggle}
             hot={hot === item.id}
             setHot={setHot}
@@ -839,6 +854,7 @@ function Plan({ plan, ticked, toggle, hot, setHot }: Linked & { toggle: (id: str
 function Row({
   item,
   ticked,
+  covered,
   toggle,
   hot,
   setHot,
@@ -847,6 +863,8 @@ function Row({
 }: {
   item: SweepItem;
   ticked: boolean;
+  /** Its whole target/ is ticked, which takes this with it (#352). */
+  covered: boolean;
   toggle: (id: string) => void;
   hot: boolean;
   setHot: (id: string | null) => void;
@@ -856,8 +874,9 @@ function Row({
   const can = tickable(item);
   const id = `sweep-${item.id}`;
   const size = item.sizeBytes ?? item.ramBytes ?? null;
-  const why =
-    item.verdict === 'review' && (item.kind === 'worktree' || item.kind === 'session')
+  const why = covered
+    ? 'Its whole target/ is ticked, and this goes with it.'
+    : item.verdict === 'review' && (item.kind === 'worktree' || item.kind === 'session')
       ? 'Holds work, so Sweep never removes it. You decide.'
       : item.verdict === 'review' && can
         ? `${item.reason} Tick it and Sweep deletes it${item.kind === 'project-cache' ? '.' : '; a rebuild is the cost.'}`
@@ -880,8 +899,8 @@ function Row({
         <input
           id={id}
           type="checkbox"
-          checked={can && ticked}
-          disabled={!can}
+          checked={covered || (can && ticked)}
+          disabled={covered || !can}
           title={why}
           onChange={() => toggle(item.id)}
         />

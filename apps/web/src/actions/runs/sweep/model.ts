@@ -8,6 +8,7 @@ import {
   asSweepPlan,
   sweepRuns,
   sweepRunsByYes,
+  trimOf,
   type SweepItem,
   type SweepKind,
   type SweepPlan,
@@ -45,6 +46,24 @@ export function defaultTicks(plan: SweepPlan): Set<string> {
   );
 }
 
+/**
+ * The trims whose whole target/ is ticked (#352). Taking the target/ takes its `incremental/` too,
+ * so such a trim goes with it whatever its own tick or verdict: its box is ticked and disabled, its
+ * bytes count, and its id isn't sent.
+ */
+export function coveredTrims(plan: SweepPlan, ticked: ReadonlySet<string>): Set<string> {
+  const whole = new Set(plan.items.filter((i) => ticked.has(i.id) && tickable(i)).map((i) => i.id));
+  return new Set(plan.items.filter((i) => whole.has(trimOf(i) ?? '')).map((i) => i.id));
+}
+
+/** What a sweep of these ticks asks for, by id. */
+export function idsToSweep(plan: SweepPlan, ticked: ReadonlySet<string>): string[] {
+  const covered = coveredTrims(plan, ticked);
+  return plan.items
+    .filter((i) => tickable(i) && ticked.has(i.id) && !covered.has(i.id))
+    .map((i) => i.id);
+}
+
 export interface Selection {
   count: number;
   bytes: number;
@@ -53,16 +72,34 @@ export interface Selection {
   review: number;
   /** Of `count`, the cold Unity Library and node_modules folders, always at review (#353). */
   projects: number;
+  /** Of `count`, the target/ folders that lose only their `incremental/` (#352). */
+  trims: number;
   /** Of `count`, the branches, and of those the ones on origin (#337). */
   branches: number;
   onOrigin: number;
 }
 
 export function selectionOf(plan: SweepPlan, ticked: ReadonlySet<string>): Selection {
-  const out = { count: 0, bytes: 0, ramBytes: 0, review: 0, projects: 0, branches: 0, onOrigin: 0 };
+  const out = {
+    count: 0,
+    bytes: 0,
+    ramBytes: 0,
+    review: 0,
+    projects: 0,
+    trims: 0,
+    branches: 0,
+    onOrigin: 0,
+  };
+  const covered = coveredTrims(plan, ticked);
   for (const i of plan.items) {
+    if (covered.has(i.id)) {
+      // Part of its target/, which is counted on its own.
+      out.bytes += i.sizeBytes ?? 0;
+      continue;
+    }
     if (!ticked.has(i.id) || !tickable(i)) continue;
     out.count++;
+    if (i.kind === 'target-trim') out.trims++;
     if (i.kind === 'project-cache') out.projects++;
     else if (i.verdict === 'review') out.review++;
     if (i.kind === 'branch') {
@@ -110,6 +147,7 @@ export function driveBar(plan: SweepPlan, ticked: ReadonlySet<string>): DriveBar
 export const KIND_LABEL: Record<Kind, string> = {
   worktree: 'Worktrees',
   'worktree-target': 'Worktree target/ dirs',
+  'target-trim': 'incremental/ of recent builds',
   'cargo-cache': 'Cargo caches',
   'project-cache': 'Unity and node caches',
   session: 'Sessions',
@@ -304,10 +342,18 @@ export function chipsFor(item: SweepItem): EvidenceChip[] {
     else if (e.sessionsKnown === false) out.push({ text: 'sessions unread', tone: 'warn' });
     const used = Array.isArray(e.usedBy) ? e.usedBy.length : 0;
     if (used) out.push({ text: many(used, 'process', 'processes') + ' in it', tone: 'plain' });
+    const trim = num(e.trimBytes);
+    if (trim) out.push({ text: `and ${formatBytes(trim)} of incremental/`, tone: 'plain' });
     out.push({
       text: item.kind === 'repo-target' ? 'main checkout stays' : 'worktree stays',
       tone: 'plain',
     });
+  } else if (item.kind === 'target-trim') {
+    const h = num(e.hoursSinceWrite);
+    if (h !== null) out.push({ text: ageText(h), tone: h < 24 ? 'warn' : 'plain' });
+    const folders = Array.isArray(e.folders) ? e.folders.length : 0;
+    if (folders > 1) out.push({ text: many(folders, 'profile'), tone: 'plain' });
+    out.push({ text: 'dependencies stay built', tone: 'ok' });
   } else if (item.kind === 'cargo-cache') {
     out.push({ text: 'cargo cache', tone: 'ok' });
     out.push(...foreignChips(e));

@@ -106,6 +106,15 @@ $repoTargets = @($repos.Values | Where-Object { -not $onlyBranches } | ForEach-O
 $liveWorktrees = @($worktrees | Where-Object { Test-Path -LiteralPath $_.wt.path -PathType Container })
 $worktreeTargets = @($liveWorktrees | ForEach-Object { $_.targets } | ForEach-Object { $_.path })
 $sizeTargets = @($liveWorktrees | ForEach-Object { $_.wt.path }) + $worktreeTargets + $caches + @($repoTargets | ForEach-Object { $_.path })
+# The incremental/ folders of each target/ too recent to go whole (#352), sized on their own.
+$incremental = @{}
+foreach ($p in $worktreeTargets + @($repoTargets | ForEach-Object { $_.path })) {
+    if (((Get-Date) - (Get-BuildLastWrite $p)).TotalDays -ge $TargetIdleDays) { continue }
+    $folders = @(Get-IncrementalFolders $p)
+    if (-not $folders.Count) { continue }
+    $incremental[(ConvertTo-NormPath $p)] = $folders
+    $sizeTargets += @($folders | ForEach-Object { Join-Path $p ($_ -replace '/', '\') })
+}
 Phase 'starting folder sizes' ("sizing {0} folders with robocopy (x{1})" -f $sizeTargets.Count, $Throttle)
 $sizing = Start-DirSizes $sizeTargets $Throttle
 
@@ -222,6 +231,34 @@ $sizes = Wait-DirSizes $sizing
 if ($cacheSizing) { $more = Wait-DirSizes $cacheSizing; foreach ($k in $more.Keys) { $sizes[$k] = $more[$k] } }
 function SizeOf([string]$p) { $r = $sizes[(ConvertTo-NormPath $p)]; if ($r) { return $r.Bytes } else { return $null } }
 function FilesOf([string]$p) { $r = $sizes[(ConvertTo-NormPath $p)]; if ($r) { return $r.Files } else { return $null } }
+# A target/ held only because it is recent gets its incremental/ folders as an item of their own
+# (#352), right after it. Bytes are counted once: what the trim owns comes off the target/, whose
+# evidence says how much, since taking the whole target/ takes both.
+function Add-TargetItem($Item, $E, $T) {
+    $Item.evidence.trimBytes = $null
+    [void]$items.Add($Item)
+    if ($Item.verdict -ne 'review' -or -not $E.sessionsKnown) { return }
+    $folders = @($incremental[(ConvertTo-NormPath $T.path)] | Where-Object { $_ })
+    $bytes = [int64]0; $files = [int64]0
+    foreach ($f in $folders) { $at = Join-Path $T.path ($f -replace '/', '\'); $bytes += [int64](SizeOf $at); $files += [int64](FilesOf $at) }
+    if (-not $bytes) { return }
+    $Item.evidence.trimBytes = $bytes
+    if ($null -ne $Item.sizeBytes) { $Item.sizeBytes = [math]::Max([int64]0, [int64]$Item.sizeBytes - $bytes) }
+    $vr = Get-TrimVerdict $E $T
+    $of = $Item.evidence
+    [void]$items.Add([ordered]@{
+        id = "target-trim:$(ConvertTo-NormPath $T.path)"; kind = 'target-trim'; verdict = $vr[0]; reason = $vr[1]
+        label = "$($Item.label)/*/incremental"; path = $T.path; repo = $Item.repo; issue = $Item.issue
+        sizeBytes = $bytes; ramBytes = $null
+        evidence = [ordered]@{
+            targetId = $Item.id; folders = $folders
+            repoPath = $of.repoPath; worktreePath = $(if ($Item.kind -eq 'worktree-target') { $of.worktreePath } else { $null }); head = $of.head
+            lastWriteAt = $of.lastWriteAt; hoursSinceWrite = $of.hoursSinceWrite; lockReason = $E.lock.reason
+            usedBy = $of.usedBy; sessionsKnown = $of.sessionsKnown; liveSessions = $of.liveSessions; files = $files
+        }
+        action = [ordered]@{ type = 'trim-target'; manual = $false; command = @(); note = 'Only the incremental/ folders: the rest of the target/ stays, with every dependency built.' }
+    })
+}
 $now = Get-Date
 $nowMs = [DateTimeOffset]::Now.ToUnixTimeMilliseconds()
 $items = New-Object System.Collections.ArrayList
@@ -344,7 +381,7 @@ foreach ($w in $worktrees) {
     $e | Add-Member -NotePropertyName worktreeSafe -NotePropertyValue ($vr[0] -eq 'safe')
     foreach ($target in $targets) {
         $tv = Get-TargetVerdict $e $target
-        [void]$items.Add([ordered]@{
+        Add-TargetItem -E $e -T $target -Item ([ordered]@{
             id = "worktree-target:$(ConvertTo-NormPath $target.path)"; kind = 'worktree-target'; verdict = $tv[0]; reason = $tv[1]
             label = "$(Split-Path -Leaf $w.wt.path)/$(if ($target.dir) { "$($target.dir)/" })target"; path = $target.path; repo = "$($w.repo.owner)/$($w.repo.name)"
             issue = $issue; sizeBytes = $target.bytes; ramBytes = $null
@@ -424,7 +461,7 @@ foreach ($rt in $repoTargets) {
     $t = Get-TargetFacts $info.path $rt
     if (-not $t) { continue }
     $vr = Get-TargetVerdict $e $t
-    [void]$items.Add([ordered]@{
+    Add-TargetItem -E $e -T $t -Item ([ordered]@{
         id = "repo-target:$(ConvertTo-NormPath $t.path)"; kind = 'repo-target'; verdict = $vr[0]; reason = $vr[1]
         label = "$(Get-RepoLabel $info.path $Root)/$(if ($rt.dir) { "$($rt.dir)/" })target"; path = $t.path; repo = "$($info.owner)/$($info.name)"; issue = $null
         sizeBytes = $(if ($t.isLink) { $null } else { SizeOf $t.path }); ramBytes = $null
@@ -570,7 +607,7 @@ foreach ($v in 'safe', 'review', 'keep') {
     $byVerdict[$v] = [ordered]@{ count = $sel.Count; bytes = (SumOf $sel 'sizeBytes'); ramBytes = (SumOf $sel 'ramBytes') }
 }
 $byKind = [ordered]@{}
-foreach ($k in 'session', 'worktree', 'worktree-target', 'cargo-cache', 'project-cache', 'branch', 'repo-target', 'claude-data') {
+foreach ($k in 'session', 'worktree', 'worktree-target', 'target-trim', 'cargo-cache', 'project-cache', 'branch', 'repo-target', 'claude-data') {
     $sel = @($items | Where-Object { $_.kind -eq $k })
     $byKind[$k] = [ordered]@{ count = $sel.Count; bytes = (SumOf $sel 'sizeBytes'); ramBytes = (SumOf $sel 'ramBytes')
         safeCount = @($sel | Where-Object { $_.verdict -eq 'safe' }).Count; safeBytes = (SumOf @($sel | Where-Object { $_.verdict -eq 'safe' }) 'sizeBytes') }
@@ -614,7 +651,7 @@ Write-Host ("  review  {0,3} items  {1,10}   <- work in them, you decide" -f $by
 Write-Host ("  keep    {0,3} items  {1,10}" -f $byVerdict.keep.count, (& $gb $byVerdict.keep.bytes)) -ForegroundColor DarkGray
 $idle = @($items | Where-Object { $_.kind -eq 'session' -and $_.verdict -eq 'safe' })
 Write-Host ("  idle sessions on closed issues: {0}, holding {1} of RAM" -f $idle.Count, (& $gb (SumOf $idle 'ramBytes')))
-foreach ($k in 'worktree', 'worktree-target', 'cargo-cache', 'project-cache', 'session', 'branch', 'repo-target', 'claude-data') {
+foreach ($k in 'worktree', 'worktree-target', 'repo-target', 'target-trim', 'cargo-cache', 'project-cache', 'session', 'branch', 'claude-data') {
     $sel = @($items | Where-Object { $_.kind -eq $k } | Sort-Object @{ e = { @{ safe = 0; review = 1; keep = 2 }[$_.verdict] } }, @{ e = { -1 * [double]$(if ($_.sizeBytes) { $_.sizeBytes } elseif ($_.ramBytes) { $_.ramBytes } else { 0 }) } })
     if ($sel.Count -eq 0) { continue }
     Write-Host ''

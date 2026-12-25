@@ -16,6 +16,8 @@
   one (#350), each after one more look at sessions, processes and its last write as it starts; the
   checkout itself is never touched. Any of these
   folders that holds a file cargo didn't make (#348) stays, looked for again right before each delete.
+  A target/ that stays only because it is recent can be trimmed (#352): its incremental/ folders go
+  and nothing else in it, once nobody has written to it for a day, after the same last look.
   A cold Unity Library or node_modules (#353) is deleted the same way, after its own check. It is
   never safe, so only a name in -Ids or -IdsFile takes it. Desktop sessions are never touched; they're listed for the
   user to close. It never runs `claude purge`.
@@ -34,7 +36,8 @@
   With -UntilFreeGb (#351) it takes only safe build output, a checkout's target/ or a cargo cache,
   the one written longest ago first, one at a time. It reads the drive's free space after each
   delete and stops once that many GB are free. Each folder has its whole check right before its
-  own delete, so one it never gets to costs nothing. The report's `goal` says whether it got
+  own delete, so one it never gets to costs nothing. Trims (#352) wait until every whole folder has
+  had its turn. The report's `goal` says whether it got
   there. It never takes a worktree, a session or a branch, nor anything held at review, even named.
 
   It executes a plan only by its hash (#29): -PlanHash must be the hash the user saw, and
@@ -132,8 +135,21 @@ if (-not $AllSafe -and -not $AllBranches) {
     foreach ($id in $Ids) { if (-not ($all | Where-Object { $_.id -eq $id })) { Say "  ! not in the plan: $id" 'Red' } }
 }
 
+# Taking a whole target/ takes its incremental/ too, so a trim asked for beside it is nothing more
+# to do (#352). The target/'s result counts the bytes of both.
+$goingWhole = @($wanted | Where-Object { $_.kind -in 'worktree-target', 'repo-target' } | ForEach-Object { $_.id })
+$wanted = @($wanted | Where-Object {
+    $covered = $_.kind -eq 'target-trim' -and $goingWhole -contains $_.evidence.targetId
+    if ($covered) { Say "  $($_.label) goes with its target/, which was asked for too" }
+    -not $covered
+})
+function Get-ItemBytes($Item) {
+    if ($Item.kind -in 'worktree-target', 'repo-target' -and $Item.evidence.trimBytes) { return [int64]$Item.sizeBytes + [int64]$Item.evidence.trimBytes }
+    return $Item.sizeBytes
+}
+
 # What a run to a goal may take (#351): build output the plan calls safe, and nothing on a yes.
-$GoalKinds = @('worktree-target', 'repo-target', 'cargo-cache')
+$GoalKinds = @('worktree-target', 'repo-target', 'cargo-cache', 'target-trim')
 function Test-GoalItem($Item) { return $Item.verdict -eq 'safe' -and -not $Item.action.manual -and $GoalKinds -contains $Item.kind }
 if ($toGoal -and $AllSafe) { $wanted = @($wanted | Where-Object { Test-GoalItem $_ }) }
 
@@ -142,7 +158,7 @@ $results = New-Object System.Collections.ArrayList
 function Add-Result($Item, [string]$Outcome, [string]$Reason, [int64]$Ms = 0, $CheckMs = $null) {
     $row = [ordered]@{
         id = $Item.id; kind = $Item.kind; label = $Item.label; path = $Item.path
-        outcome = $Outcome; reason = $Reason; sizeBytes = $Item.sizeBytes; ramBytes = $Item.ramBytes; ms = $Ms
+        outcome = $Outcome; reason = $Reason; sizeBytes = (Get-ItemBytes $Item); ramBytes = $Item.ramBytes; ms = $Ms
         checkMs = $(if ($null -ne $CheckMs) { [int64]$CheckMs } else { $null })
     }
     # What it takes to put a branch back (#337).
@@ -368,11 +384,12 @@ function Test-CacheStillSafe($Item, [switch]$Quick, [switch]$ByYes) {
 # the checkout's root, or a git-ignored one beside a tracked Cargo.toml (#349). The checkout must be
 # one too: a linked worktree that git lists for this repo, or a main checkout under the root. And an
 # item is only ever tried as its own kind, so a forged plan can't pass a main checkout's off as a
-# worktree's, nor aim the deletion anywhere else.
+# worktree's, nor aim the deletion anywhere else. A trim (#352) goes through all of the same, and says
+# which kind of checkout it is in by whether its evidence names a worktree.
 function Test-TargetStillSafe($Item, [switch]$Quick, [switch]$ByYes) {
     $ev = $Item.evidence
     if (-not $ev.repoPath -or (Split-Path -Leaf $Item.path) -ne 'target') { return 'Not a target/ folder; refusing.' }
-    if ($Item.kind -eq 'repo-target') { return Test-MainTargetStillSafe $Item -ByYes:$ByYes }
+    if ($Item.kind -eq 'repo-target' -or ($Item.kind -eq 'target-trim' -and -not $ev.worktreePath)) { return Test-MainTargetStillSafe $Item -ByYes:$ByYes }
     $k = Get-Fresh $ev.repoPath
     if ($Quick) {
         Update-RepoReads $k $ev.repoPath
@@ -418,7 +435,9 @@ function Find-LiveTarget($Item, [string]$Checkout) {
 
 # The one rule on live facts, and what the plan showed that has to be as it was.
 function Test-TargetVerdictHolds($Item, $E, $T, [string]$Head, [switch]$ByYes) {
-    $vr = Get-TargetVerdict $E $T
+    $trim = $Item.kind -eq 'target-trim'
+    if ($trim -and -not @(Get-IncrementalFolders $Item.path).Count) { return 'Already gone.' }
+    $vr = $(if ($trim) { Get-TrimVerdict $E $T } else { Get-TargetVerdict $E $T })
     # A yes accepts a rebuild's cost (#321), not a delete under a build nobody could look for (#325).
     if ($vr[0] -ne 'keep' -and -not $E.sessionsKnown) { return "Now review: $SessionsUnread" }
     if (-not (Test-LiveVerdictRuns $vr[0] -ByYes:$ByYes)) { return "Now $($vr[0]): $($vr[1])" }
@@ -652,6 +671,7 @@ foreach ($i in $wanted) {
         'worktree'    { Test-WorktreeStillSafe $i }
         'worktree-target' { Test-TargetStillSafe $i -ByYes:$byYes }
         'repo-target' { Test-TargetStillSafe $i -ByYes:$byYes }
+        'target-trim' { Test-TargetStillSafe $i }
         'cargo-cache' { Test-CacheStillSafe $i -ByYes:$byYes }
         'project-cache' { Test-ProjectCacheMayGo $i -ByYes:$byYes }
         'session'     { Test-SessionStillSafe $i $sessionRead }
@@ -674,33 +694,56 @@ function Find-Session($Read, [string]$SessionId) { $Read.Sessions | Where-Object
 # junction pointed at. Directory.Delete takes long paths, and unlinks a junction (#206) though
 # it then throws, so a pass can leave the folders above one: the next takes those. Between
 # passes the read-only files left, which it won't delete, are made writable.
+# $longs are the folders to delete: $dir itself, or for a trim (#352) the incremental/ folders in it.
+# Deleting one marks the folder above it as written now, and the target/ would then wait another
+# week to go whole. So a trim puts that time back. A build that started meanwhile still shows, by
+# what it writes in deps/.
 $remover = {
-    param($dir, $long)
+    param($dir, [string[]]$longs, [bool]$trim)
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $link = [IO.FileAttributes]::ReparsePoint
-    for ($pass = 1; $pass -le 3 -and [IO.Directory]::Exists($long); $pass++) {
-        try {
-            $top = New-Object IO.DirectoryInfo $long
-            if ($top.Attributes -band $link) { [IO.Directory]::Delete($long, $false); break }
-            if ($pass -gt 1) {
-                $stack = New-Object System.Collections.Stack
-                $stack.Push($top)
-                while ($stack.Count) {
-                    foreach ($e in $stack.Pop().GetFileSystemInfos()) {
-                        if ($e.Attributes -band $link) { continue }
-                        if ($e.Attributes -band [IO.FileAttributes]::ReadOnly) { try { [IO.File]::SetAttributes($e.FullName, 'Normal') } catch { } }
-                        if ($e -is [IO.DirectoryInfo]) { $stack.Push($e) }
+    foreach ($long in $longs) {
+        $above = [IO.Path]::GetDirectoryName($long)
+        $aboveAt = [IO.Directory]::GetLastWriteTimeUtc($above)
+        for ($pass = 1; $pass -le 3 -and [IO.Directory]::Exists($long); $pass++) {
+            try {
+                $top = New-Object IO.DirectoryInfo $long
+                if ($top.Attributes -band $link) { [IO.Directory]::Delete($long, $false); break }
+                if ($pass -gt 1) {
+                    $stack = New-Object System.Collections.Stack
+                    $stack.Push($top)
+                    while ($stack.Count) {
+                        foreach ($e in $stack.Pop().GetFileSystemInfos()) {
+                            if ($e.Attributes -band $link) { continue }
+                            if ($e.Attributes -band [IO.FileAttributes]::ReadOnly) { try { [IO.File]::SetAttributes($e.FullName, 'Normal') } catch { } }
+                            if ($e -is [IO.DirectoryInfo]) { $stack.Push($e) }
+                        }
                     }
                 }
+                # The folders first, then the files beside them: cargo's marker is one of those, and
+                # a cache that couldn't all go has to keep it, or no later sweep would know it.
+                foreach ($c in $top.GetDirectories()) { try { [IO.Directory]::Delete($c.FullName, $true) } catch { } }
+                if (-not $top.GetDirectories().Count) { [IO.Directory]::Delete($long, $true) }
             }
-            # The folders first, then the files beside them: cargo's marker is one of those, and
-            # a cache that couldn't all go has to keep it, or no later sweep would know it.
-            foreach ($c in $top.GetDirectories()) { try { [IO.Directory]::Delete($c.FullName, $true) } catch { } }
-            if (-not $top.GetDirectories().Count) { [IO.Directory]::Delete($long, $true) }
+            catch { }
         }
-        catch { }
+        if ($trim) { try { [IO.Directory]::SetLastWriteTimeUtc($above, $aboveAt) } catch { } }
     }
-    [pscustomobject]@{ Path = $dir; Gone = -not [IO.Directory]::Exists($long); Ms = $sw.ElapsedMilliseconds }
+    [pscustomobject]@{ Path = $dir; Gone = -not @($longs | Where-Object { [IO.Directory]::Exists($_) }).Count; Ms = $sw.ElapsedMilliseconds }
+}
+
+# Starts deleting one checked item, and nothing but what it owns: a trim's path is its target/, which
+# stays, so its folders are found again here. Returns the job's handle.
+function Start-Removal($Ps, $Item) {
+    $trim = $Item.kind -eq 'target-trim'
+    $at = ConvertTo-LiteralPath $Item.path
+    [string[]]$longs = $(if ($trim) { Get-IncrementalFolders $Item.path | ForEach-Object { "$at\$($_ -replace '/', '\')" } } else { $at })
+    [void]$Ps.AddScript($remover).AddArgument($Item.path).AddArgument($longs).AddArgument($trim)
+    return $Ps.BeginInvoke()
+}
+function Get-RemovalNote($Item) {
+    if ($Item.kind -eq 'target-trim') { return "delete $(@(Get-IncrementalFolders $Item.path) -join ', ') in $($Item.path)" }
+    return "delete $($Item.path)"
 }
 
 $goal = $null
@@ -716,8 +759,9 @@ if ($toGoal) {
         if ($env:SWEEP_TEST_FREE) { return [int64](& $env:SWEEP_TEST_FREE) }
         return (Get-DiskInfo $planObj.root).freeBytes
     }
-    # One the plan gives no date goes last, and its check then keeps it.
-    $queue = @($approved | Sort-Object { $w = Get-PlannedWrite $_; if ($w) { $w.UtcTicks } else { [long]::MaxValue } })
+    # Trims (#352) come after everything that can go whole: a build from this week is likelier wanted
+    # again than one idle for longer. One the plan gives no date goes last, and its check then keeps it.
+    $queue = @($approved | Sort-Object { $_.kind -eq 'target-trim' }, { $w = Get-PlannedWrite $_; if ($w) { $w.UtcTicks } else { [long]::MaxValue } })
     Start-SweepPhase 'goal' $queue.Count
     $pool = [runspacefactory]::CreateRunspacePool(1, 1); $pool.Open()
     $free = Read-FreeBytes
@@ -733,15 +777,14 @@ if ($toGoal) {
             else { Test-TargetStillSafe $i -Quick })
         $checkMs = $sw.ElapsedMilliseconds
         if ($why) { Add-Result $i 'skipped' $why $checkMs $checkMs; Say "  skip  $($i.label): $why" 'Yellow'; continue }
-        if ($DryRun) { Add-Result $i 'would-run' "delete $($i.path)" $checkMs $checkMs; $free += [int64]$i.sizeBytes; continue }
+        if ($DryRun) { Add-Result $i 'would-run' (Get-RemovalNote $i) $checkMs $checkMs; $free += [int64]$i.sizeBytes; continue }
         $ps = [powershell]::Create(); $ps.RunspacePool = $pool
-        [void]$ps.AddScript($remover).AddArgument($i.path).AddArgument((ConvertTo-LiteralPath $i.path))
-        $h = $ps.BeginInvoke()
+        $h = Start-Removal $ps $i
         Wait-SweepJob $h
         $r = @($ps.EndInvoke($h)) | Select-Object -First 1
         $ps.Dispose()
         $free = Read-FreeBytes
-        if ($r.Gone) { Add-Result $i 'done' "Deleted the build output, last written $((Get-PlannedWrite $i).LocalDateTime.ToString('yyyy-MM-dd'))." $sw.ElapsedMilliseconds $checkMs }
+        if ($r.Gone) { Add-Result $i 'done' "Deleted the $(if ($i.kind -eq 'target-trim') { 'incremental/ of build output' } else { 'build output' }), last written $((Get-PlannedWrite $i).LocalDateTime.ToString('yyyy-MM-dd'))." $sw.ElapsedMilliseconds $checkMs }
         else { Add-Result $i 'failed' 'Some files could not be deleted (in use?). The next build rebuilds what went.' $sw.ElapsedMilliseconds $checkMs }
         Say ("    {0} {1} ({2:N0} s), {3} free" -f $(if ($r.Gone) { 'gone' } else { 'LEFT' }), $i.path, ($r.Ms / 1000), (Format-Bytes $free)) $(if ($r.Gone) { 'DarkGray' } else { 'Red' })
     }
@@ -764,7 +807,7 @@ elseif ($DryRun) {
         # the dry run names what would run, not the full uuid that failed (#205).
         if ($i.kind -eq 'session') { $live = Find-Session $sessionRead $i.evidence.sessionId; if ($live -and $live.stopId) { $cmd = @('claude', 'stop', $live.stopId) } }
         # A folder is deleted without a command (#326), whatever a plan from before that holds.
-        if ($i.action.type -eq 'delete-dir') { Add-Result $i 'would-run' "delete $($i.path)"; continue }
+        if ($i.action.type -in 'delete-dir', 'trim-target') { Add-Result $i 'would-run' (Get-RemovalNote $i); continue }
         $unlock = $(if ($i.kind -eq 'worktree' -and $i.evidence.locked) { "git -C '$($i.evidence.repoPath)' worktree unlock '$($i.path)', then " } else { '' })
         Add-Result $i 'would-run' ($unlock + (($cmd | ForEach-Object { if ($_ -match '\s') { "'$_'" } else { $_ } }) -join ' '))
     }
@@ -811,7 +854,7 @@ else {
             continue
         }
         $ps = [powershell]::Create(); $ps.RunspacePool = $pool
-        [void]$ps.AddScript($remover).AddArgument($d).AddArgument((ConvertTo-LiteralPath $d))
+        [void]$ps.AddScript($remover).AddArgument($d).AddArgument([string[]]@(ConvertTo-LiteralPath $d)).AddArgument($false)
         [void]$jobs.Add([pscustomobject]@{ PS = $ps; H = $ps.BeginInvoke(); Path = $d; Label = $label })
     }
     foreach ($j in $jobs) {
@@ -842,8 +885,7 @@ else {
             $why = & $Check $i
             if ($why) { Add-Result $i 'skipped' $why $sw.ElapsedMilliseconds $sw.ElapsedMilliseconds; Say "  skip  $($i.label): $why" 'Yellow'; continue }
             $ps = [powershell]::Create(); $ps.RunspacePool = $pool
-            [void]$ps.AddScript($remover).AddArgument($i.path).AddArgument((ConvertTo-LiteralPath $i.path))
-            [void]$folderJobs.Add([pscustomobject]@{ PS = $ps; H = $ps.BeginInvoke(); Item = $i; CheckMs = $sw.ElapsedMilliseconds })
+            [void]$folderJobs.Add([pscustomobject]@{ PS = $ps; H = (Start-Removal $ps $i); Item = $i; CheckMs = $sw.ElapsedMilliseconds })
         }
         foreach ($j in $folderJobs) {
             $prog.current = $j.Item.label
@@ -857,9 +899,9 @@ else {
     }
 
     Phase 'targets'
-    $targets = @($approved | Where-Object { $_.kind -in 'worktree-target', 'repo-target' })
+    $targets = @($approved | Where-Object { $_.kind -in 'worktree-target', 'repo-target' }) + @($approved | Where-Object { $_.kind -eq 'target-trim' })
     Start-SweepPhase 'targets' $targets.Count
-    Remove-CheckedFolders $targets { param($i) Test-TargetStillSafe $i -Quick -ByYes:(Test-SweepByYes $i) } { param($i) "Deleted the build output; the $(if ($i.kind -eq 'repo-target') { 'checkout' } else { 'worktree' }) stays." } 'The next build rebuilds what went.'
+    Remove-CheckedFolders $targets { param($i) Test-TargetStillSafe $i -Quick -ByYes:(Test-SweepByYes $i) } { param($i) if ($i.kind -eq 'target-trim') { "Deleted incremental/; the rest of the target/ stays, with every dependency built." } else { "Deleted the build output; the $(if ($i.kind -eq 'repo-target') { 'checkout' } else { 'worktree' }) stays." } } 'The next build rebuilds what went.'
 
     # Unity Library and node_modules folders somebody named (#353), the same way.
     Phase 'project caches'

@@ -294,6 +294,42 @@ describe('checkSchema', () => {
       expect(checkSchema({ ...target(kind, e), verdict: 'review' }, item)).toEqual([]);
     });
 
+    // #352: the incremental/ of a recent target/, an item inside another. It is never at review.
+    const trim = (e: Record<string, unknown> = {}, verdict = 'safe') => ({
+      ...target('worktree-target'),
+      id: 'target-trim:c:/dev/app/engine/target',
+      kind: 'target-trim',
+      verdict,
+      evidence: {
+        targetId: 'worktree-target:c:/dev/app/engine/target',
+        folders: ['debug/incremental', 'wasm32-unknown-unknown/debug/incremental'],
+        repoPath: 'C:/dev/app',
+        worktreePath: null,
+        head: 'c0ffee',
+        lastWriteAt: '2026-12-21T09:00:00.0000000-04:00',
+        hoursSinceWrite: 72,
+        usedBy: [],
+        sessionsKnown: true,
+        liveSessions: [],
+        ...e,
+      },
+      action: { type: 'trim-target', manual: false, command: [], note: '' },
+    });
+    it('passes the incremental/ of a target/ nobody wrote to for a day', () => {
+      expect(checkSchema(trim(), item)).toEqual([]);
+      expect(checkSchema(trim({ hoursSinceWrite: 2 }, 'keep'), item)).toEqual([]);
+      expect(checkSchema(trim({}, 'review'), item)).not.toEqual([]);
+    });
+    it.each([
+      ['a write today', { hoursSinceWrite: 23 }],
+      ['a process in it', { usedBy: ['rustc.exe (42)'] }],
+      ['a session in it', { liveSessions: [{ name: 'x' }] }],
+      ['a folder that is not incremental/', { folders: ['debug/deps'] }],
+      ['no target/ it is part of', { targetId: null }],
+    ])('refuses a safe trim with %s', (_, e) => {
+      expect(checkSchema(trim(e), item)).not.toEqual([]);
+    });
+
     // #241: the panel and the executor rely on a string, so the inventory says 'unknown' and
     // the schema goes on refusing null. A job with no live process has no pid at all.
     const session = (e: Record<string, unknown>) => ({
