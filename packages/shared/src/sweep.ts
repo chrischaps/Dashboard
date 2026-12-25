@@ -20,6 +20,11 @@ export type SweepKind =
    * can have several, such as a game's own and its `engine/target` (#349).
    */
   | 'worktree-target'
+  /**
+   * The `incremental/` folders of a target/ held at review only because it is recent (#352): an item
+   * inside another. The target/'s size leaves its bytes out, and taking the target/ takes both.
+   */
+  | 'target-trim'
   | 'cargo-cache'
   /** A Unity Library or a node_modules nobody has written to for 60 days; never safe (#353). */
   | 'project-cache'
@@ -111,11 +116,16 @@ export const SWEEP_EXECUTES: readonly SweepKind[] = [
   'worktree',
   'worktree-target',
   'repo-target',
+  'target-trim',
   'cargo-cache',
   'project-cache',
   'session',
   'branch',
 ];
+
+/** The id of the target/ a trim is part of (#352); null for any other item. */
+export const trimOf = (i: Pick<SweepItem, 'kind' | 'evidence'>): string | null =>
+  i.kind === 'target-trim' && typeof i.evidence.targetId === 'string' ? i.evidence.targetId : null;
 
 /** Body of `POST /api/sweep/execute`. */
 export interface SweepExecuteRequest {
@@ -266,7 +276,8 @@ export function keptWhy(reason: string): string {
 
 /**
  * What the plan held back: work first, then the rest of review, then kept; each by size. Items
- * in `asked`, the ones the sweep was asked to run, have an outcome of their own instead.
+ * in `asked`, the ones the sweep was asked to run, have an outcome of their own instead, and so
+ * does the trim of a target/ that was asked for whole (#352).
  */
 export function sweepKept(
   plan: Pick<SweepPlan, 'items'>,
@@ -274,7 +285,7 @@ export function sweepKept(
 ): SweepKept[] {
   const groups = new Map<string, SweepKept>();
   for (const i of plan.items) {
-    if (i.verdict === 'safe' || asked.has(i.id)) continue;
+    if (i.verdict === 'safe' || asked.has(i.id) || asked.has(trimOf(i) ?? '')) continue;
     const why = keptWhy(i.reason);
     const holdsWork =
       i.verdict === 'review' &&

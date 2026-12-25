@@ -274,6 +274,38 @@ describe('roomKeeper (#351)', () => {
     expect(note).toContain('It got there with 1 more safe to take (40.0 GB)');
   });
 
+  it('hands over the trims of recent builds, and counts each folder it holds once (#352)', async () => {
+    const trimmed = (of: SweepItem, verdict: SweepVerdict, sizeGb: number): SweepItem => ({
+      ...of,
+      id: of.id.replace('repo-target:', 'target-trim:'),
+      kind: 'target-trim',
+      verdict,
+      reason: 'Its target/ was written 2 h ago, so a build may be using it.',
+      label: `${of.label}/*/incremental`,
+      sizeBytes: sizeGb * GB,
+      evidence: { ...of.evidence, targetId: of.id },
+    });
+    const why = 'Written 3 days ago in a main checkout.';
+    const seoul = output('repo-target', 'Seoul', 3, 50, 'review', why);
+    const today = output('repo-target', 'Terrarium', 0.1, 9, 'review', why);
+    const r = rig(12, [
+      output('repo-target', 'Flint', 9, 40),
+      seoul,
+      trimmed(seoul, 'safe', 20),
+      today,
+      trimmed(today, 'keep', 4),
+    ]);
+    const stop = await r.start();
+    await until(1);
+    await stop();
+    expect(r.calls[1]!.ids.map((i) => i.split(':')[0])).toEqual(['repo-target', 'target-trim']);
+    const { held } = (ended()[0]!.result as RoomResult).room;
+    expect(held).toEqual([{ why: 'a main checkout built this week', count: 2, bytes: 63 * GB }]);
+    const vault = join(dir, 'vault');
+    const note = readFileSync(join(vault, readdirSync(vault)[0]!), 'utf8');
+    expect(note).toContain('## Recent builds trimmed: 20.0 GB');
+  });
+
   it('runs nothing with room to spare, or turned off', async () => {
     const r = rig(60, [output('repo-target', 'Flint', 9, 40)]);
     const stop = await r.start();

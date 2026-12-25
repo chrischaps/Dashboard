@@ -505,7 +505,7 @@ The first plan by this rule on Legion had 259 GB safe: 171.0 in 22 main checkout
 
 ### Making room when the disk runs low (#351)
 
-Builds here can write hundreds of GB in a day, so one clean-up doesn't last: Signal's own runs gave back 490 GB on 2026-12-15, and 1.2 GB was free the day after. `roomKeeper` (`apps/signald/src/sweep/room.ts`) watches the reading the disk collector makes each minute. Under `keepFree.belowGb` (60 by default) it takes an inventory and hands the executor the `safe` build output, with `-UntilFreeGb` set to `keepFree.untilGb` (150). It takes `worktree-target`, `repo-target` and `cargo-cache` items, and never a worktree, a session, a branch or anything at `review`.
+Builds here can write hundreds of GB in a day, so one clean-up doesn't last: Signal's own runs gave back 490 GB on 2026-12-15, and 1.2 GB was free the day after. `roomKeeper` (`apps/signald/src/sweep/room.ts`) watches the reading the disk collector makes each minute. Under `keepFree.belowGb` (60 by default) it takes an inventory and hands the executor the `safe` build output, with `-UntilFreeGb` set to `keepFree.untilGb` (150). It takes `worktree-target`, `repo-target` and `cargo-cache` items, then `target-trim` ones (#352), and never a worktree, a session, a branch or anything at `review`.
 
 - **Just enough, by measuring.** The executor deletes one folder at a time, the one written longest ago first, and reads the drive after each. The plan's sizes count cargo's hard links twice, about 9% high, and other builds take space meanwhile. Each folder has its whole check right before its own delete, so the ones it never gets to cost nothing.
 - **The trigger is well above the 20 GB warning.** An inventory takes about 3 minutes, and a burst of builds can write a lot in that time. The warning stays.
@@ -515,6 +515,19 @@ Builds here can write hundreds of GB in a day, so one clean-up doesn't last: Sig
 - **An executor without the flag is never run.** One that dropped `-UntilFreeGb` would delete everything safe. Strict parameters (#316) stop that, and signald also looks for the flag in the installed script before it takes an inventory.
 
 A run that freed something leaves a "Sweep to make room" note. `until-free.test.ps1` proves the executor's half against a stand-in drive, and `room.test.ts` signald's.
+
+### Trimming recent builds (#352)
+
+A build from this week waits at `review`, but its `incremental/` is cheap to lose, and agents were already deleting it by hand to get back over Flint's disk floor. It was 105 GB of the cargo output on 2026-12-24. So each `target/` held only for its age has a second item, a `target-trim`, for the `incremental/` folders in it. It is `safe` a day after the last write anywhere in that `target/`, and `keep` before that. It is never `review`: what it risks is a build running now, and a tick can't accept that for someone else.
+
+- **It costs less than a rebuild.** Cargo goes by its fingerprints, so an unchanged workspace compiles nothing after a trim. A crate that changes compiles whole once, with the crates that use it, and dependencies stay built.
+- **An item inside another.** The `target/`'s size leaves out the trim's bytes and its evidence names them (`trimBytes`); the trim names its `target/` (`targetId`). In the panel, ticking the `target/` ticks and locks the trim's box, counts the bytes of both, and sends one id (`coveredTrims`, `idsToSweep`). The executor drops a trim named beside its `target/` as well, and reports one result for both.
+- **The path is what stays.** A trim's `path` is its `target/`, so its action is `trim-target`, and an executor from before this refuses the kind instead of deleting the folder. The executor finds the `incremental/` folders live, whatever the plan lists.
+- **A trim must not look like a build.** Deleting `debug/incremental` changes the time on `debug/`, and the `target/` would have waited another seven days. The executor puts the time back. A build that starts in that moment still shows, by its writes in `deps/`.
+- **Cargo 1.100 moved what the last write is read from.** It has no `deps/` or `.fingerprint/`; each crate has `build/<crate>/<hash>/`, and compiling it again changes nothing above that. A `cargo check` that had just ended read as 10 days old, for a whole `target/` as well as a trim. `Get-BuildLastWrite` now looks in each of those folders, about 0.1 s for a big one.
+- **Last in line when making room.** `-UntilFreeGb` comes to trims only after every folder that can go whole, even one built more recently: a finished issue's build is wanted less than a live one's.
+
+`trim.test.ps1` proves these, with a real `cargo build` where cargo is installed, and `execute.test.ps1` that a `target/` being built is never trimmed.
 
 ### Only cargo's folders, and only the one named (#326)
 

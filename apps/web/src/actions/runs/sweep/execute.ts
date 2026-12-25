@@ -100,6 +100,8 @@ export interface ReportSummary {
   targets: { count: number; worktrees: number; bytes: number };
   /** The same from main checkouts (#350). */
   mainTargets: { count: number; bytes: number };
+  /** The target/ folders that lost only their `incremental/` (#352). */
+  trims: { count: number; bytes: number };
   /** The merged branches deleted, or that would be, and how many of them on origin (#337). */
   branches: { count: number; onOrigin: number };
 }
@@ -113,6 +115,7 @@ export function summaryOf(report: SweepReport): ReportSummary {
   const bytesOf = (rs: SweepReport['results']) => rs.reduce((s, r) => s + (r.sizeBytes ?? 0), 0);
   const targets = cleared('worktree-target');
   const mainTargets = cleared('repo-target');
+  const trims = cleared('target-trim');
   const branches = cleared('branch');
   return {
     done: n('done'),
@@ -131,6 +134,7 @@ export function summaryOf(report: SweepReport): ReportSummary {
       bytes: bytesOf(targets),
     },
     mainTargets: { count: mainTargets.length, bytes: bytesOf(mainTargets) },
+    trims: { count: trims.length, bytes: bytesOf(trims) },
     branches: {
       count: branches.length,
       onOrigin: branches.filter((r) => r.id.startsWith('branch:origin:')).length,

@@ -82,6 +82,10 @@
   after phase 1, is still seen. A target/ with only cargo's output, doc/, tmp/ and two triples in
   it, still goes. foreign-files.test.ps1 proves the layout itself.
 
+  Trims (#352): the incremental/ of a target/ built 3 days ago goes and the rest of it stays. It
+  stays too when a build starts between the plan and the trim, and a plan forged to trim a target/
+  built just now, or one a process is running in, deletes nothing. trim.test.ps1 proves the rest.
+
   Exits 0 when every check passes, 1 otherwise. Removes its temp root either way.
 
 .EXAMPLE
@@ -151,7 +155,7 @@ try {
 
     $wts = Join-Path $root 'wt'
     $wt = @{}
-    foreach ($n in @(11..16) + 19 + 20 + 22..29 + @(30..48) + @(52..55) + @(56..60) + @(61..67) + @(71..76) + @(81..84)) {
+    foreach ($n in @(11..16) + 19 + 20 + 22..29 + @(30..48) + @(52..55) + @(56..60) + @(61..67) + @(71..76) + @(81..87)) {
         $wt[$n] = Join-Path $wts "app-$n"
         G $repo worktree add --quiet -b "issue-$n" $wt[$n] main
     }
@@ -310,6 +314,15 @@ try {
     G $repo push --quiet origin "main:refs/heads/claim/issue-81"
     foreach ($n in 81, 82, 83) { [void](New-OldTarget $wt[$n] 10) }
     New-FreshTarget $wt[84]
+    # #352: on open issues, with incremental/ to trim. 85 and 86 were built 3 days ago, and a build
+    # starts in 85 after the plan. 87 was built just now.
+    function Add-Incremental([string]$Target) {
+        New-Item -ItemType Directory -Path (Join-Path $Target 'debug\.fingerprint'), (Join-Path $Target 'debug\incremental\app-1abc') -Force | Out-Null
+        Write-Utf8 (Join-Path $Target 'debug\incremental\app-1abc\dep-graph.bin') ('x' * 4096)
+    }
+    foreach ($n in 85, 86, 87) { Add-Incremental (New-OldTarget $wt[$n] 3) }
+    $days3 = (Get-Date).AddDays(-3)
+    foreach ($n in 85, 86) { foreach ($e in @(Get-ChildItem -LiteralPath (Join-Path $wt[$n] 'target') -Recurse -Force | Sort-Object { $_.FullName.Length } -Descending) + (Get-Item -LiteralPath (Join-Path $wt[$n] 'target'))) { $e.LastWriteTime = $days3 } }
     # The main checkout's own target/ is made below, with #255's engine/target.
 
     # #300: what held a closed issue's disk back for no reason.
@@ -473,7 +486,7 @@ try {
         [ordered]@{ pid = 999995; id = 'e32e32e3'; sessionId = 'e32e32e3-0000-4000-8000-000000000032'; name = 'Target test (#32)'; cwd = $wt[32]; kind = 'background'; status = 'idle'; startedAt = 0 }
     ))
     $issues = Join-Path $root 'issues.json'
-    Write-Utf8 $issues '{ "46": "CLOSED", "47": "CLOSED", "48": "CLOSED", "52": "CLOSED", "53": "CLOSED", "54": "CLOSED", "55": "CLOSED", "11": "CLOSED", "19": "CLOSED","12": "CLOSED", "13": "CLOSED", "14": "OPEN", "15": "CLOSED", "16": "CLOSED", "17": "CLOSED", "18": "CLOSED", "20": "CLOSED", "21": "CLOSED", "30": "CLOSED", "31": "CLOSED", "32": "CLOSED", "33": "CLOSED", "34": "CLOSED", "35": "CLOSED", "36": "CLOSED", "37": "CLOSED", "38": "CLOSED", "39": "OPEN", "40": "CLOSED", "41": "CLOSED", "42": "OPEN", "22": "CLOSED", "23": "CLOSED", "24": "CLOSED", "25": "CLOSED", "26": "CLOSED", "27": "CLOSED", "28": "OPEN", "29": "CLOSED", "44": "CLOSED", "45": "CLOSED", "56": "CLOSED", "57": "CLOSED", "58": "CLOSED", "59": "CLOSED", "60": "CLOSED", "61": "CLOSED", "62": "CLOSED", "63": "CLOSED", "64": "CLOSED", "65": "CLOSED", "66": "CLOSED", "67": "CLOSED", "71": "CLOSED", "72": "CLOSED", "73": "CLOSED", "74": "CLOSED", "75": "CLOSED", "76": "CLOSED", "81": "OPEN", "82": "OPEN", "84": "OPEN" }'
+    Write-Utf8 $issues '{ "46": "CLOSED", "47": "CLOSED", "48": "CLOSED", "52": "CLOSED", "53": "CLOSED", "54": "CLOSED", "55": "CLOSED", "11": "CLOSED", "19": "CLOSED","12": "CLOSED", "13": "CLOSED", "14": "OPEN", "15": "CLOSED", "16": "CLOSED", "17": "CLOSED", "18": "CLOSED", "20": "CLOSED", "21": "CLOSED", "30": "CLOSED", "31": "CLOSED", "32": "CLOSED", "33": "CLOSED", "34": "CLOSED", "35": "CLOSED", "36": "CLOSED", "37": "CLOSED", "38": "CLOSED", "39": "OPEN", "40": "CLOSED", "41": "CLOSED", "42": "OPEN", "22": "CLOSED", "23": "CLOSED", "24": "CLOSED", "25": "CLOSED", "26": "CLOSED", "27": "CLOSED", "28": "OPEN", "29": "CLOSED", "44": "CLOSED", "45": "CLOSED", "56": "CLOSED", "57": "CLOSED", "58": "CLOSED", "59": "CLOSED", "60": "CLOSED", "61": "CLOSED", "62": "CLOSED", "63": "CLOSED", "64": "CLOSED", "65": "CLOSED", "66": "CLOSED", "67": "CLOSED", "71": "CLOSED", "72": "CLOSED", "73": "CLOSED", "74": "CLOSED", "75": "CLOSED", "76": "CLOSED", "81": "OPEN", "82": "OPEN", "84": "OPEN", "85": "OPEN", "86": "OPEN", "87": "OPEN" }'
     $env:SWEEP_TEST_AGENTS = $agents
     $env:SWEEP_TEST_ISSUES = $issues
     $env:SWEEP_TEST_MERGED = $merged
@@ -1188,6 +1201,53 @@ if ($Path -match 'cold.engine|app-82') { [IO.File]::WriteAllText((Join-Path $Pat
     foreach ($case in @(@{ id = $coldRoot; dir = $cold }, @{ id = (TgId 83); dir = $wt[83] })) {
         $o = Out350 $case.id
         Check ((-not (Test-Path -LiteralPath (Join-Path $case.dir 'target'))) -and (Test-Path -LiteralPath (Join-Path $case.dir 'README.md')) -and $o.outcome -eq 'done') "control: $($o.label), where none did, goes: $($o.outcome), $($o.reason)"
+    }
+
+    # ------------------------------------------------------------ #352: incremental/ under a build
+
+    # A target/ being built is never trimmed: not when the build starts between the plan and the
+    # delete, nor when the plan is forged, for one built just now or one a process is running in.
+    function TrimId([int]$N) { "target-trim:$(ConvertTo-NormPath (Join-Path $wt[$N] 'target'))" }
+    function Has-Trim([int]$N) { Test-Path -LiteralPath (Join-Path $wt[$N] 'target\debug\incremental\app-1abc\dep-graph.bin') }
+    foreach ($n in 85, 86) { Check ((Item (TgId $n)).verdict -eq 'review' -and (Item (TrimId $n)).verdict -eq 'safe' -and (Item (TrimId $n)).sizeBytes -eq 4096) "app-$n's target/, 3 days old, is at review and its incremental/ is safe: $((Item (TrimId $n)).reason)" }
+    Check ((Item (TrimId 87)).verdict -eq 'keep') "  ...and one written just now keeps its own: $((Item (TrimId 87)).reason)"
+    $hook352 = Join-Path $root 'build-starts-352.ps1'
+    Write-Utf8 $hook352 @'
+param([string]$Path)
+if ($Path -match 'app-85') { [IO.File]::WriteAllText((Join-Path $Path 'debug\deps\libnew.rmeta'), 'x') }
+'@
+    $rep352 = Join-Path $root 'report-352.json'; $ids352 = Join-Path $root 'ids-352.txt'
+    function Invoke-352([string]$Of, [string]$Hash, [string[]]$Named) {
+        Write-Utf8 $ids352 ($Named -join "`n")
+        $r = Invoke-Sweep 'execute.ps1' @('-Plan', $Of, '-PlanHash', $Hash, '-IdsFile', $ids352, '-Report', $rep352)
+        if ($r.Code -ne 0) { Write-Host $r.Out -ForegroundColor DarkGray }
+        return @(([IO.File]::ReadAllText($rep352, [Text.Encoding]::UTF8) | ConvertFrom-Json).results | ForEach-Object { $_ })
+    }
+    function Out352([string]$Id) { $res352 | Where-Object { $_.id -eq $Id } | Select-Object -First 1 }
+    $env:SWEEP_TEST_BEFORE_FOLDER = $hook352
+    $res352 = @(Invoke-352 $planPath $plan.planHash @((TrimId 85), (TrimId 86), (TrimId 87)))
+    Remove-Item Env:SWEEP_TEST_BEFORE_FOLDER
+    $o = Out352 (TrimId 85)
+    Check ((Has-Trim 85) -and $o.outcome -eq 'skipped' -and $o.reason -match 'Now keep: .+ 0 h ago') "a build that starts between the plan and the trim keeps incremental/: $($o.outcome), $($o.reason)"
+    $o = Out352 (TrimId 86)
+    Check (-not (Has-Trim 86) -and (Test-Path -LiteralPath (Join-Path $wt[86] 'target\debug\deps\lib.rlib')) -and $o.outcome -eq 'done') "control: where none did it goes, and the rest of the target/ stays: $($o.outcome), $($o.reason)"
+    $o = Out352 (TrimId 87)
+    Check ((Has-Trim 87) -and $o.outcome -eq 'refused') "one at keep can't be named into going: $($o.outcome), $($o.reason)"
+
+    # 33 has a process running from its target/.
+    Add-Incremental $t33
+    $forged352 = [IO.File]::ReadAllText($planPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
+    $as33 = (Item (TrimId 85)) | ConvertTo-Json -Depth 12 | ConvertFrom-Json
+    $as33.id = TrimId 33; $as33.path = $t33; $as33.evidence.worktreePath = $wt[33]
+    $forged352.items = @($forged352.items | ForEach-Object { $_ }) + $as33
+    foreach ($i in $forged352.items) { $i.verdict = 'safe'; $i.reason = 'forged' }
+    $forged352.planHash = Get-PlanHash $forged352.items
+    $forgedPath352 = Join-Path $root 'forged-352.json'
+    Write-Utf8 $forgedPath352 (ConvertTo-Json -InputObject $forged352 -Depth 20)
+    $res352 = @(Invoke-352 $forgedPath352 $forged352.planHash @((TrimId 87), (TrimId 33)))
+    foreach ($case in @(@{ n = 87; why = 'Now keep: .+ 0 h ago'; what = 'one built just now' }, @{ n = 33; why = 'Now keep: In use by'; what = 'one a process is running in' })) {
+        $o = Out352 (TrimId $case.n)
+        Check ((Has-Trim $case.n) -and $o.outcome -eq 'skipped' -and $o.reason -match $case.why) "forged safe, $($case.what) is not trimmed: $($o.outcome), $($o.reason)"
     }
 
     # Forged safe, by id, so nothing but the live check stands between.

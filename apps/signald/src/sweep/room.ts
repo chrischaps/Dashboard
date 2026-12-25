@@ -7,6 +7,7 @@ import {
   lastRoomRun,
   roomReached,
   sweepKept,
+  trimOf,
   type CleanOnClose,
   type KeepFree,
   type RoomHeld,
@@ -67,13 +68,20 @@ const RETRY_MS = 60 * 60_000;
 const SAID_FOR_MS = 24 * 60 * 60_000;
 
 /** What this takes: build output, never a worktree, a session, a branch or a project cache. */
-const BUILD_OUTPUT: readonly SweepKind[] = ['worktree-target', 'repo-target', 'cargo-cache'];
+const BUILD_OUTPUT: readonly SweepKind[] = [
+  'worktree-target',
+  'repo-target',
+  'cargo-cache',
+  // The executor comes to these only once nothing that can go whole is left (#352).
+  'target-trim',
+];
 
 /**
  * Makes room when the disk runs low (#351). The disk collector reads the drive's free space each
  * minute. When it is under `keepFree.belowGb`, this runs Sweep's inventory, hands the executor the
  * build output the plan calls safe, and has it stop at `untilGb`: it deletes the folder written
- * longest ago first, one at a time, and reads the drive after each. No rule here says what is safe,
+ * longest ago first, one at a time, and reads the drive after each. Only when those are gone does it
+ * trim `incremental/` from the builds of the last week (#352). No rule here says what is safe,
  * and nothing held at review is ever named.
  *
  * It falls short when everything safe has gone. The run then says how far it got and what holds the
@@ -179,11 +187,12 @@ export function roomKeeper(options: RoomOptions): Collector {
           held: tally([
             ...mine
               .filter((i) => i.verdict !== 'safe')
-              .map((i) => ({ why: keptWhy(i.reason), bytes: i.sizeBytes ?? 0 })),
-            ...off.map((i) => ({
-              why: 'its project has cleanOnClose off',
-              bytes: i.sizeBytes ?? 0,
-            })),
+              .map((i) => {
+                // One folder, held for one reason: its target/'s (#352).
+                const whole = mine.find((t) => t.id === trimOf(i));
+                return { why: keptWhy((whole ?? i).reason), ...share(i) };
+              }),
+            ...off.map((i) => ({ why: 'its project has cleanOnClose off', ...share(i) })),
           ]),
         };
         const skillId = sweepSkill(state)?.id ?? null;
@@ -310,7 +319,7 @@ function whyLines({ room, executed }: RoomResult): string[] {
   const goal = executed!.report.goal;
   const lines = [
     `Signal ran this sweep itself (#351): ${room.drive} had ${gb(room.freeBytes)} free, under the ${gb(room.belowBytes)} that \`keepFree\` sets.`,
-    `Only build output that Sweep's plan called safe could go, the folder written longest ago first, until ${gb(room.untilBytes)} was free.`,
+    `Only build output that Sweep's plan called safe could go, the folder written longest ago first, until ${gb(room.untilBytes)} was free. The \`incremental/\` in this week's builds came last.`,
   ];
   if (goal?.reached)
     lines.push(
@@ -326,6 +335,9 @@ function whyLines({ room, executed }: RoomResult): string[] {
     );
   return lines;
 }
+
+/** An item's part of the folders held: a trim adds its bytes to its target/, not another folder. */
+const share = (i: SweepItem) => ({ bytes: i.sizeBytes ?? 0, count: trimOf(i) ? 0 : 1 });
 
 /** Folders that stayed, gathered by reason, the most space first. */
 function tally(rows: { why: string; bytes: number; count?: number }[]): RoomHeld[] {

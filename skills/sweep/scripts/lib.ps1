@@ -1162,6 +1162,9 @@ function Get-LastWrite([string]$Dir) {
 # (Get-ForeignFiles) are read one level in. The 28 in Legion's main checkouts took 75 ms together.
 # Each folder is opened for its time (Refresh). NTFS updates the copy its parent lists up to a
 # second late, so the first compile of a build would show nothing just when it matters.
+# Cargo 1.100 has no deps/ and no .fingerprint/: each crate has build/<crate>/<hash>/, and compiling it
+# again changes nothing above that, so a `cargo check` that had just ended read as 10 days old (#352).
+# So each of those is asked for the file cargo writes as it starts on the crate, and for its out/.
 function Get-BuildLastWrite([string]$Dir) {
     $top = New-Object IO.DirectoryInfo (ConvertTo-LiteralPath $Dir)
     $latest = $top.LastWriteTime
@@ -1173,6 +1176,17 @@ function Get-BuildLastWrite([string]$Dir) {
         foreach ($e in $entries) {
             if ($e -is [IO.DirectoryInfo]) { $e.Refresh() }
             if ($e.LastWriteTime -gt $latest) { $latest = $e.LastWriteTime }
+            if ($e -is [IO.DirectoryInfo] -and $e.Name -ceq 'build' -and -not ($e.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                foreach ($crate in $e.GetDirectories()) {
+                    try { $units = [IO.Directory]::GetDirectories($crate.FullName) } catch { continue }
+                    foreach ($unit in $units) {
+                        # What isn't there reads as 1601, as all three do in the older layout.
+                        foreach ($when in [IO.File]::GetLastWriteTime("$unit\fingerprint\invoked.timestamp"), [IO.Directory]::GetLastWriteTime("$unit\fingerprint"), [IO.Directory]::GetLastWriteTime("$unit\out")) {
+                            if ($when -gt $latest) { $latest = $when }
+                        }
+                    }
+                }
+            }
             if (-not $deeper -or $e -isnot [IO.DirectoryInfo] -or ($e.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $CargoProfileFolders -ccontains $e.Name) { continue }
             $stack.Push(@($e, ($CargoRootFolders -cnotcontains $e.Name)))
         }
@@ -1463,6 +1477,47 @@ function Get-TargetVerdict($E, $T) {
     }
     if ($T.hoursSinceWrite -lt 24) { return @('review', "Written $age ago, and the worktree is tied to no issue, so it may be someone's build.") }
     return @('safe', "Git-ignored build output, last written $age ago, in a worktree tied to no issue, with nothing using it. The worktree and its work stay.")
+}
+
+# ---------------------------------------------------------------- the trim: incremental/ alone (#352)
+
+# Every incremental/ cargo keeps in a target/, relative to it with /: debug/incremental, and one for
+# each other profile and target triple. It is rustc's memory of a crate's last compile, so without it
+# the next change to a crate of the workspace compiles that crate whole, once, and every dependency
+# stays built. Only one beside cargo's own .fingerprint or lock counts, and no link is followed.
+function Get-IncrementalFolders([string]$Dir) {
+    $base = ConvertTo-LiteralPath $Dir
+    $link = [IO.FileAttributes]::ReparsePoint
+    $found = New-Object System.Collections.ArrayList
+    $top = New-Object IO.DirectoryInfo $base
+    $stack = New-Object System.Collections.Stack
+    if ($top.Exists -and -not ($top.Attributes -band $link)) { $stack.Push($top) }
+    while ($stack.Count) {
+        $at = $stack.Pop()
+        try { $folders = $at.GetDirectories() } catch { continue }
+        $isProfile = [IO.Directory]::Exists("$($at.FullName)\.fingerprint") -or [IO.File]::Exists("$($at.FullName)\.cargo-lock")
+        foreach ($f in $folders) {
+            if ($f.Attributes -band $link) { continue }
+            if ($isProfile -and $f.Name -ceq 'incremental') { [void]$found.Add($f.FullName.Substring($base.Length + 1).Replace('\', '/')) }
+            elseif ($CargoProfileFolders -cnotcontains $f.Name -and $CargoRootFolders -cnotcontains $f.Name) { $stack.Push($f) }
+        }
+    }
+    return @($found | Sort-Object)
+}
+
+# How long a target/ goes without a write before its incremental/ may go.
+$TrimIdleHours = 24
+
+# Whether the incremental/ in a target/ that stays may go, from the facts the target/ itself is
+# decided by. Whatever keeps the target/ keeps this too. There is no review: it is safe after a day,
+# and until then a build may be in it, which is not the user's to wave through by a tick.
+function Get-TrimVerdict($E, $T) {
+    $whole = Get-TargetVerdict $E $T
+    if ($whole[0] -eq 'keep') { return $whole }
+    if (-not $E.sessionsKnown) { return @('keep', $SessionsUnread) }
+    $age = Format-Age $T.hoursSinceWrite
+    if ($T.hoursSinceWrite -lt $TrimIdleHours) { return @('keep', "Its target/ was written $age ago, so a build may be using it. It can go after a day without a write.") }
+    return @('safe', "Incremental state in a target/ last written $age ago, with nothing using it. Every dependency stays built; a crate of the workspace compiles whole the next time it changes.")
 }
 
 # ---------------------------------------------------------------- cold project caches (#353)
