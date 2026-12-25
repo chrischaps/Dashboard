@@ -923,7 +923,7 @@ else {
         $tag = "[$at/$($removing.Count)]"
         # #303: the ones before this, and this one in hand.
         Step-SweepProgress ($at - 1) $i.label
-        # The test seam (execute.test.ps1): a script run before each re-check, which changes a
+        # The test seam (closed-work.test.ps1): a script run before each re-check, which changes a
         # worktree after phase 1 and after this phase has read its repo once (#302).
         if ($env:SWEEP_TEST_BEFORE_WORKTREE) { & $env:SWEEP_TEST_BEFORE_WORKTREE $i.path }
         $sw = [Diagnostics.Stopwatch]::StartNew()

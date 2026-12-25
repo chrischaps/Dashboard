@@ -501,7 +501,7 @@ A `target/` is build output wherever it is, but three rules used to decide it. A
 - **A main checkout is occupied as a whole, less its worktrees.** Signal puts worktrees in `<repo>/.claude/worktrees`, so a session or a game in one would otherwise count as in the main checkout too.
 - **The executor proves the place.** A `repo-target` must be one that the search finds, live, in a main checkout under the plan's root, reached through no link. A plan can't call a worktree's a main checkout's, or the reverse. Cleanup on close takes only `worktree-target` items, so it never touches a main checkout. Making room (#351) does.
 
-The first plan by this rule on Legion had 259 GB safe: 171.0 in 22 main checkouts' folders and 88.3 in 11 worktrees'. `idle-targets.test.ps1` and `execute.test.ps1` prove the rule.
+The first plan by this rule on Legion had 259 GB safe: 171.0 in 22 main checkouts' folders and 88.3 in 11 worktrees'. `idle-targets.test.ps1`, `kept-targets.test.ps1` and `fresh-targets.test.ps1` prove the rule.
 
 ### Making room when the disk runs low (#351)
 
@@ -527,7 +527,7 @@ A build from this week waits at `review`, but its `incremental/` is cheap to los
 - **Cargo 1.100 moved what the last write is read from.** It has no `deps/` or `.fingerprint/`; each crate has `build/<crate>/<hash>/`, and compiling it again changes nothing above that. A `cargo check` that had just ended read as 10 days old, for a whole `target/` as well as a trim. `Get-BuildLastWrite` now looks in each of those folders, about 0.1 s for a big one.
 - **Last in line when making room.** `-UntilFreeGb` comes to trims only after every folder that can go whole, even one built more recently: a finished issue's build is wanted less than a live one's.
 
-`trim.test.ps1` proves these, with a real `cargo build` where cargo is installed, and `execute.test.ps1` that a `target/` being built is never trimmed.
+`trim.test.ps1` proves these, with a real `cargo build` where cargo is installed, and `fresh-targets.test.ps1` that a `target/` being built is never trimmed.
 
 ### Only cargo's folders, and only the one named (#326)
 
@@ -575,7 +575,7 @@ Git can't see a squash merge, so a finished branch reads as unmerged. On 2026-12
 ### Executing a plan (#29)
 
 - **By its hash, from the daemon's copy.** `POST /api/sweep/execute { runId, planHash, ids, dryRun? }`. signald takes the plan from the finished `sweep` run in its store, never from the request. It recomputes `Get-PlanHash` (sha256 of each item's `id|verdict|reason`, `apps/signald/src/sweep/hash.ts`) and refuses the plan when its items don't hash to the hash it carries, or to the hash the panel showed. This matters because the plan comes back retyped by the model (#28's finding): a changed verdict with the old hash kept is refused whole. Every id must be a safe, non-manual worktree, `target/`, cache or session item. `execute.ps1` checks the hash a second time, and it now requires `-PlanHash`.
-- **Live state decides.** Whatever the plan says, the executor re-derives each verdict from live state just before acting. The guarantee holds even for a plan that hashes correctly and is still wrong. `skills/sweep/scripts/execute.test.ps1` shows it against a throwaway repo (vitest runs it on Windows and in CI): an inventory, then a plan forged to call everything safe with a matching hash. The dirty worktree, the unmerged commit, the live claim and the busy session are all skipped. The clean worktree and the old cache, the controls, go.
+- **Live state decides.** Whatever the plan says, the executor re-derives each verdict from live state just before acting. The guarantee holds even for a plan that hashes correctly and is still wrong. `skills/sweep/scripts/execute.test.ps1` shows it against a throwaway repo (vitest runs it on Windows and in CI): an inventory, then a plan forged to call everything safe with a matching hash. The dirty worktree, the unmerged commit, the live claim and the busy session are all skipped. The clean worktree and the old cache, the controls, go. It is the first of six parts, one to a subject, each with a repo of its own (#357): as one script, with one repo of 60 worktrees, it took 244 s on Legion, close to its limit. Side by side the six take 48 s. `sweep/executor.test.ts` starts them side by side, and `test-kit.ps1` says which part proves what.
 - **Git-ignored files are work (#324).** `git status` doesn't list them, and `git worktree remove` deletes them anyway. A worktree with any that isn't known build output is `review`, by name, in the plan and in the executor's re-check. What counts as build output, and why, is in `skills/sweep/SKILL.md`.
 - **A read that fails is not an empty answer (#325).** When `claude agents --json` fails, Sweep doesn't know what is open, so whatever a session could be using waits at `review`, and the executor skips it. Each session is also checked again on a row read right before its `claude stop`, since it may have gone back to work during the deletions. `sessions.test.ps1` shows both.
 - **Sessions are stopped, not removed.** `claude stop` frees the RAM and keeps the conversation resumable, as the retirer does (#86). `claude rm` would also delete the session's worktree, which is a worktree decision, and those go through `git worktree remove`.
