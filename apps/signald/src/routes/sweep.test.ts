@@ -831,26 +831,8 @@ describe.skipIf(process.platform !== 'win32')('strict parameters', () => {
   );
 });
 
-// The executor itself, end to end, against a throwaway repo: a dirty worktree, an unmerged
-// commit, a live claim and a busy session are never removed, even from a plan forged to call
-// them safe (skills/sweep/scripts/execute.test.ps1). Windows only: Sweep is.
+// The executor against throwaway folders. Its own test, in parts, is sweep/executor.test.ts.
 describe.skipIf(process.platform !== 'win32')('execute.ps1', () => {
-  it('never removes work, whatever the plan says', async () => {
-    const test = join(SCRIPTS, 'execute.test.ps1');
-    expect(existsSync(test)).toBe(true);
-    const out = await spawn('powershell.exe', [
-      '-NoProfile',
-      '-NonInteractive',
-      '-ExecutionPolicy',
-      'Bypass',
-      '-File',
-      test,
-    ]);
-    if (out.exitCode !== 0) console.log(out.stdout, out.stderr);
-    expect(out.stdout).toMatch(/\d+ passed\s*$/);
-    expect(out.exitCode).toBe(0);
-  }, 600_000);
-
   // Only a folder cargo marked is ever a cache, and only the folder named is deleted, whatever
   // is in its name (skills/sweep/scripts/cache-folders.test.ps1, #326).
   it('deletes only what cargo made, and nothing beside it', async () => {

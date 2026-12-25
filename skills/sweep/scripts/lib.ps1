@@ -511,7 +511,7 @@ function Read-MergedPullRequests([string]$Owner, [string]$Name, [string[]]$Shas,
     return $read
 }
 
-# The test seams (execute.test.ps1). SWEEP_TEST_AGENTS names a file that stands in for
+# The test seams (test-kit.ps1). SWEEP_TEST_AGENTS names a file that stands in for
 # `claude agents --json`, and SWEEP_TEST_ISSUES one that maps issue numbers to a state
 # (`{ "12": "CLOSED" }`), for a repo whose origin is a local folder rather than GitHub. They
 # replace only what Sweep reads: every rule and every re-check still runs. SWEEP_TEST_CLAUDE
