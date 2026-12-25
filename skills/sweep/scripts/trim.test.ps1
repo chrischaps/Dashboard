@@ -122,19 +122,20 @@ try {
     Check (($f -join ', ') -eq 'debug/incremental') "only what cargo keeps beside its own .fingerprint is found, and no link: $($f -join ', ')"
 
     $cargo = Get-Command cargo -ErrorAction SilentlyContinue
-    function Invoke-Cargo {
+    function Invoke-Cargo([string]$Do = 'build') {
         $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
         Push-Location "$root\cargo"
         $was = $env:CARGO_TARGET_DIR, $env:CARGO_INCREMENTAL
-        $env:CARGO_TARGET_DIR = $null; $env:CARGO_INCREMENTAL = $null
-        try { $out = @(& cargo build --offline -v 2>&1 | ForEach-Object { "$_" }); $code = $LASTEXITCODE }
+        # Asked for by name: cargo keeps no incremental state where CI is set.
+        $env:CARGO_TARGET_DIR = $null; $env:CARGO_INCREMENTAL = '1'
+        try { $out = @(& cargo $Do --offline -v 2>&1 | ForEach-Object { "$_" }); $code = $LASTEXITCODE }
         finally { $env:CARGO_TARGET_DIR, $env:CARGO_INCREMENTAL = $was; Pop-Location; $ErrorActionPreference = $prev }
         $of = { param($word) (@($out | ForEach-Object { if ($_ -match "^\s*$word (\w+) v") { $Matches[1] } } | Sort-Object) -join ', ') }
         return [pscustomobject]@{ Code = $code; compiled = (& $of 'Compiling'); fresh = (& $of 'Fresh'); Out = ($out -join "`n") }
     }
     if ($cargo) {
         $b = Invoke-Cargo
-        Check ($b.Code -eq 0 -and $b.compiled -eq 'app, dep, rules' -and (Test-Path "$($dirs.cargo)\debug\incremental")) "a real workspace builds: $($b.compiled)"
+        Check ($b.Code -eq 0 -and $b.compiled -eq 'app, dep, rules' -and @(Get-ChildItem "$($dirs.cargo)\debug\incremental" -Recurse -File).Count) "a real workspace builds: $($b.compiled)"
         if ($b.Code -ne 0) { Write-Host $b.Out -ForegroundColor DarkGray }
         # Only folders' and cargo's own times matter to Sweep; the sources' and outputs' are cargo's to compare.
         foreach ($e in @(Get-ChildItem -LiteralPath $dirs.cargo -Recurse -Force) + (Get-Item -LiteralPath $dirs.cargo) + @(Get-ChildItem -LiteralPath "$root\cargo" -Recurse -File -Force | Where-Object { $_.FullName -notmatch '\\(\.git|target)\\' })) { $e.LastWriteTime = $e.LastWriteTime.AddDays(-3) }
@@ -247,6 +248,13 @@ try {
         Write-Utf8 "$root\cargo\rules\src\lib.rs" "pub fn one() -> i32 { 3 }`n"
         $b = Invoke-Cargo
         Check ($b.Code -eq 0 -and $b.compiled -eq 'app, rules' -and $b.fresh -eq 'dep') "  ...and with a crate changed, compiles the workspace's and no dependency: compiled $($b.compiled); fresh $($b.fresh)"
+        # Where a compile writes changed in cargo 1.100, and a trim relies on seeing one.
+        [void](Invoke-Cargo 'check')
+        Set-Age $dirs.cargo 3
+        Write-Utf8 "$root\cargo\rules\src\lib.rs" "pub fn one() -> i32 { 4 }`n"
+        $b = Invoke-Cargo 'check'
+        $age = ((Get-Date) - (Get-BuildLastWrite $dirs.cargo)).TotalMinutes
+        Check ($b.Code -eq 0 -and $age -lt 5) "a cargo check that just ended shows as a write, with $(& cargo --version): $([math]::Round($age, 1)) min ago"
     }
 
     # ------------------------------------------------------------ to a goal: whole folders first

@@ -1162,6 +1162,9 @@ function Get-LastWrite([string]$Dir) {
 # (Get-ForeignFiles) are read one level in. The 28 in Legion's main checkouts took 75 ms together.
 # Each folder is opened for its time (Refresh). NTFS updates the copy its parent lists up to a
 # second late, so the first compile of a build would show nothing just when it matters.
+# Cargo 1.100 has no deps/ and no .fingerprint/: each crate has build/<crate>/<hash>/, and compiling it
+# again changes nothing above that, so a `cargo check` that had just ended read as 10 days old (#352).
+# So each of those is asked for the file cargo writes as it starts on the crate, and for its out/.
 function Get-BuildLastWrite([string]$Dir) {
     $top = New-Object IO.DirectoryInfo (ConvertTo-LiteralPath $Dir)
     $latest = $top.LastWriteTime
@@ -1173,6 +1176,17 @@ function Get-BuildLastWrite([string]$Dir) {
         foreach ($e in $entries) {
             if ($e -is [IO.DirectoryInfo]) { $e.Refresh() }
             if ($e.LastWriteTime -gt $latest) { $latest = $e.LastWriteTime }
+            if ($e -is [IO.DirectoryInfo] -and $e.Name -ceq 'build' -and -not ($e.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                foreach ($crate in $e.GetDirectories()) {
+                    try { $units = [IO.Directory]::GetDirectories($crate.FullName) } catch { continue }
+                    foreach ($unit in $units) {
+                        # What isn't there reads as 1601, as all three do in the older layout.
+                        foreach ($when in [IO.File]::GetLastWriteTime("$unit\fingerprint\invoked.timestamp"), [IO.Directory]::GetLastWriteTime("$unit\fingerprint"), [IO.Directory]::GetLastWriteTime("$unit\out")) {
+                            if ($when -gt $latest) { $latest = $when }
+                        }
+                    }
+                }
+            }
             if (-not $deeper -or $e -isnot [IO.DirectoryInfo] -or ($e.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $CargoProfileFolders -ccontains $e.Name) { continue }
             $stack.Push(@($e, ($CargoRootFolders -cnotcontains $e.Name)))
         }

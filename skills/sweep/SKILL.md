@@ -75,7 +75,7 @@ Folders are sized with parallel `robocopy <dir> NULL /L /S /BYTES /NFL /NDL /NJH
 
 - **The price is one cold build**, about 7 minutes for Flint, for whoever comes back after more than a week. No work is in the folder.
 - **"Nobody in it" is about the whole checkout.** A session anywhere in a main checkout keeps every `target/` in it, and the reason names the session or the process. One in a worktree inside it (`.claude/worktrees/...`) is that worktree's, and doesn't.
-- **The last write is read down to `deps`** (`Get-BuildLastWrite`). A build for a target triple changes only `target/<triple>/debug/deps`, one level deeper than the old look went, so such a build had looked a month old while it ran.
+- **The last write is read down to `deps`** (`Get-BuildLastWrite`). A build for a target triple changes only `target/<triple>/debug/deps`, one level deeper than the old look went, so such a build had looked a month old while it ran. Cargo 1.100 has no `deps`: it writes in `build/<crate>/<hash>/` and touches nothing above, so each of those is asked too (#352).
 - **A build that starts after the plan stops the delete.** Processes are matched by command line and image, never by the folder they run in, so a bare `cargo build` can go unseen between two compilers. Its writes can't: the executor reads the last write again right before each delete, and skips one written since the plan, even one the user said yes to.
 
 `idle-targets.test.ps1` proves it for main checkouts, and `execute.test.ps1` for worktrees and for the build that starts mid-sweep.

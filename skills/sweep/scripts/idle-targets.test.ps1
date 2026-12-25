@@ -180,6 +180,15 @@ try {
     [IO.File]::WriteAllText("$quick\debug\deps\new.rmeta", 'x')
     $age = ((Get-Date) - (Get-BuildLastWrite $quick)).TotalMinutes
     Check ($age -lt 5) "a file written to deps/ a moment ago makes the folder new: $([math]::Round($age, 1)) min"
+    # Cargo 1.100 keeps each crate in build/<crate>/<hash>/ and touches nothing above it (#352).
+    $new = "$away\new\target"; $unit = "$new\x86_64-pc-windows-msvc\debug\build\game\654cff69534b2aae"
+    Write-Utf8 "$new\.rustc_info.json" '{}'; Write-Utf8 "$unit\fingerprint\invoked.timestamp" 'x'; Write-Utf8 "$unit\out\libgame.rmeta" 'x'
+    Set-Age $new 10
+    $age = ((Get-Date) - (Get-BuildLastWrite $new)).TotalDays
+    Check ([math]::Abs($age - 10) -lt 0.1) "cargo 1.100's layout reads as old as it is: $([math]::Round($age, 1)) days"
+    [IO.File]::WriteAllText("$unit\fingerprint\invoked.timestamp", 'y')
+    $age = ((Get-Date) - (Get-BuildLastWrite $new)).TotalMinutes
+    Check ($age -lt 5) "  ...and a crate it starts to compile there makes the folder new: $([math]::Round($age, 1)) min"
 
     # ------------------------------------------------------------ the forged plan
 
