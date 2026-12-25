@@ -1,6 +1,5 @@
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { writeFile } from 'node:fs/promises';
 import {
   DEFAULT_CLEAN_ON_CLOSE,
   issueKey,
@@ -16,22 +15,31 @@ import {
   type SweepReport,
   type Worktree,
 } from '@signal/shared';
-import type { Collector, CollectorContext } from '../collectors/collector.js';
+import type { Collector } from '../collectors/collector.js';
 import type { Runs } from '../actions/runs.js';
-import { loadRegistryConfig, projectConfigFor } from '../registry/config.js';
+import { loadRegistryConfig, projectConfigFor, type RegistryConfig } from '../registry/config.js';
 import { key } from '../registry/scan.js';
-import type { RunResult } from '../run.js';
-import { carriedCopy } from '../skills/carried.js';
-import { sweepPlanHash } from './hash.js';
+import {
+  PS,
+  executeArgs,
+  runExecutor,
+  sayIfBehind,
+  sweepFiles,
+  sweepLock,
+  sweepScripts,
+  sweepSkill,
+  takeInventory,
+  type Powershell,
+  type Scripts,
+  type SweepFiles,
+  type SweepLock,
+} from './installed.js';
 import { sweepNote, writeSweepNote } from './note.js';
-import { withProgress } from './progress.js';
-import { readSweepPlan, readSweepReport } from './report.js';
 
 export interface CleanupOptions {
   /** A project's `cleanOnClose`, read each time it's asked: `cleanModes`. */
   mode: (projectId: string) => CleanOnClose;
-  /** `powershell.exe` with an argument array, never a shell. Tests pass a fake. */
-  powershell: (args: readonly string[]) => Promise<RunResult>;
+  powershell: Powershell;
   runs: Runs;
   /** Where the plans, id lists and reports go: `<home>/sweep`. */
   dir: string;
@@ -47,6 +55,8 @@ export interface CleanupOptions {
   log?: (message: string) => void;
   /** Where an execution's progress goes (#303): the store's `reportProgress`. */
   progress?: (runId: string, progress: SweepProgress | null) => void;
+  /** Shared with `roomKeeper`, so the two never sweep at once (#351). */
+  lock?: SweepLock;
 }
 
 /** A closed issue's worktree to clean, and how far its project lets the cleanup go. */
@@ -101,6 +111,7 @@ export function cleanupOnClose(options: CleanupOptions): Collector {
   const now = options.now ?? (() => new Date());
   const log = options.log ?? ((message) => console.log(`cleanup: ${message}`));
   const retryMs = options.retryMs ?? RETRY_MS;
+  const lock = options.lock ?? sweepLock();
   return {
     name: 'cleanup',
     start(ctx) {
@@ -111,6 +122,7 @@ export function cleanupOnClose(options: CleanupOptions): Collector {
       const tick = async () => {
         if (busy) return;
         busy = true;
+        let unlock: (() => void) | null = null;
         try {
           const state = ctx.snapshot();
           rememberBranches(state, known);
@@ -123,6 +135,8 @@ export function cleanupOnClose(options: CleanupOptions): Collector {
             isDue(branchKey(b)),
           );
           if (due.length === 0 && branches.length === 0) return;
+          unlock = lock.take();
+          if (!unlock) return;
           const script = sweepScripts(state);
           if (!script) {
             log('no sweep skill is installed, so nothing is cleaned on close');
@@ -140,48 +154,13 @@ export function cleanupOnClose(options: CleanupOptions): Collector {
         } catch (err) {
           log(`failed: ${(err as Error).message}`);
         } finally {
+          unlock?.();
           busy = false;
         }
       };
 
-      /** Runs the inventory and reads the plan it wrote. Throws with what it said when it can't. */
-      const takeInventory = async (args: string[], planPath: string): Promise<SweepPlan> => {
-        const inv = await options.powershell(args);
-        let plan: SweepPlan;
-        try {
-          plan = await readSweepPlan(planPath);
-        } catch {
-          const said = (inv.stderr || inv.stdout).trim();
-          const stale =
-            /TargetsForFile|SkipClaudeData|SkipBranches|SkipProjectCaches|OnlyBranchesFile/.test(
-              said,
-            )
-              ? ' The installed sweep skill is older than signald: sync ~/.claude/skills/sweep from skills/sweep.'
-              : '';
-          throw new Error(
-            `inventory.ps1 wrote no plan (exit ${inv.exitCode}).${stale} ${said.slice(-500)}`,
-          );
-        }
-        if (sweepPlanHash(plan.items) !== plan.planHash)
-          throw new Error("the inventory's plan doesn't hash to the hash it carries");
-        return plan;
-      };
-
-      const filesFor = async (stamp: string) => {
-        await mkdir(options.dir, { recursive: true });
-        const at = (name: string) => join(options.dir, `${stamp}.${name}`);
-        return {
-          plan: at('plan.json'),
-          ids: at('ids.txt'),
-          report: at('report.json'),
-          progress: at('progress.json'),
-          targetsFor: at('targets.txt'),
-          branches: at('branches.txt'),
-        };
-      };
-
       const clean = async (asked: Candidate[], scripts: Scripts) => {
-        const files = await filesFor(`cleanup-${now().getTime()}`);
+        const files = await sweepFiles(options.dir, `cleanup-${now().getTime()}`);
         const targetsOnly = asked.filter((c) => c.mode === 'targets').map((c) => c.worktree.path);
         await writeFile(files.targetsFor, targetsOnly.join('\n'), 'utf8');
         const inventoryArgs = [
@@ -207,7 +186,7 @@ export function cleanupOnClose(options: CleanupOptions): Collector {
           const k = key(c.worktree.path);
           seen.set(k, { at: now().getTime(), said: seen.get(k)?.said ?? '', finished: false });
         }
-        const plan = await takeInventory(inventoryArgs, files.plan);
+        const plan = await takeInventory(options.powershell, inventoryArgs, files.plan);
 
         // The inventory takes minutes, and a project turned off or limited meanwhile is off or
         // limited now (#324). It's looked at afresh on the next tick, under what it says then.
@@ -227,7 +206,7 @@ export function cleanupOnClose(options: CleanupOptions): Collector {
        */
       const cleanBranches = async (asked: IssueBranch[], scripts: Scripts) => {
         const projects = ctx.snapshot().projects;
-        const files = await filesFor(`cleanup-branches-${now().getTime()}`);
+        const files = await sweepFiles(options.dir, `cleanup-branches-${now().getTime()}`);
         await writeFile(
           files.branches,
           asked.map((b) => `${projects[b.projectId]!.path}\t${b.branch}`).join('\n'),
@@ -246,7 +225,7 @@ export function cleanupOnClose(options: CleanupOptions): Collector {
           const k = branchKey(b);
           seen.set(k, { at: now().getTime(), said: seen.get(k)?.said ?? '', finished: false });
         }
-        const plan = await takeInventory(args, files.plan);
+        const plan = await takeInventory(options.powershell, args, files.plan);
         const picks: CleanupPick[] = [];
         for (const b of asked) {
           if (options.mode(b.projectId) !== 'worktrees') {
@@ -266,7 +245,7 @@ export function cleanupOnClose(options: CleanupOptions): Collector {
         plan: SweepPlan,
         picks: CleanupPick[],
         inventoryArgs: string[],
-        files: Awaited<ReturnType<typeof filesFor>>,
+        files: SweepFiles,
         scripts: Scripts,
       ) => {
         const at = now().getTime();
@@ -310,21 +289,7 @@ export function cleanupOnClose(options: CleanupOptions): Collector {
         }
 
         await writeFile(files.ids, ids.join('\n'), 'utf8');
-        const args = [
-          ...PS,
-          '-File',
-          scripts.execute,
-          '-Plan',
-          files.plan,
-          '-PlanHash',
-          plan.planHash,
-          '-IdsFile',
-          files.ids,
-          '-Report',
-          files.report,
-          '-Progress',
-          files.progress,
-        ];
+        const args = executeArgs(scripts, files, plan);
         const run = options.runs.create({
           kind: 'action',
           args,
@@ -335,16 +300,9 @@ export function cleanupOnClose(options: CleanupOptions): Collector {
           ...where,
         });
         try {
-          const out = await withProgress(
-            files.progress,
-            (p) => options.progress?.(run.id, p),
-            () => options.powershell(args),
+          const report = await runExecutor(options.powershell, args, files, (p) =>
+            options.progress?.(run.id, p),
           );
-          const report = await readSweepReport(files.report).catch(() => {
-            throw new Error(
-              `execute.ps1 wrote no report (exit ${out.exitCode}): ${(out.stderr || out.stdout).trim().slice(-500)}`,
-            );
-          });
           // An item the executor skipped (live state moved) is looked at again later.
           for (const r of report.results)
             if (r.outcome !== 'done') {
@@ -427,7 +385,8 @@ export async function concludeCleanup(
 
 /**
  * Each project's `cleanOnClose`, read from the config files every time it's asked (#324), so
- * turning it off takes effect without a restart. A file that doesn't parse or validate is skipped
+ * turning it off takes effect without a restart. Making room (#351) asks too, for repos Signal
+ * doesn't list, so a folder's name can come with the id. A file that doesn't parse or validate is skipped
  * whole, and an `"off"` in it with it, so while one can't be used nothing is cleaned.
  */
 export function cleanModes(options: {
@@ -436,66 +395,31 @@ export function cleanModes(options: {
   /** A project's folder name, which the config may name it by. */
   folder: (projectId: string) => string | undefined;
   log?: (message: string) => void;
-}): (projectId: string) => CleanOnClose {
+}): (projectId: string, folder?: string) => CleanOnClose {
   const log = options.log ?? ((message) => console.log(`cleanup: ${message}`));
-  let said = '';
-  return (projectId) => {
-    const { config, problems } = loadRegistryConfig(options.home, options.sharedConfigPath);
-    const now = problems.join('\n');
-    if (now && now !== said) log(`nothing is cleaned until the config can be used: ${now}`);
-    said = now;
-    if (now) return 'off';
-    const project = projectConfigFor(config, projectId, options.folder(projectId));
-    return project.cleanOnClose ?? DEFAULT_CLEAN_ON_CLOSE;
+  const read = usableConfig(options, (why) =>
+    log(`nothing is cleaned until the config can be used: ${why}`),
+  );
+  return (projectId, folder = options.folder(projectId)) => {
+    const config = read();
+    if (!config) return 'off';
+    return projectConfigFor(config, projectId, folder).cleanOnClose ?? DEFAULT_CLEAN_ON_CLOSE;
   };
 }
 
-const PS = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass'];
-
-interface Scripts {
-  inventory: string;
-  execute: string;
-}
-
-const sweepSkill = (state: Snapshot) => Object.values(state.skills).find((s) => s.name === 'sweep');
-
-/** The installed sweep skill's two scripts, or null when it isn't there or predates #277. */
-function sweepScripts(state: Snapshot): Scripts | null {
-  const skill = sweepSkill(state);
-  if (!skill) return null;
-  const dir = join(dirname(skill.path), 'scripts');
-  const inventory = join(dir, 'inventory.ps1');
-  const execute = join(dir, 'execute.ps1');
-  return existsSync(inventory) && existsSync(execute) ? { inventory, execute } : null;
-}
-
-/**
- * One Stream line when the installed sweep differs from this checkout's, naming the files (#316).
- * What was last said is kept in a file, so a restart doesn't say it again: only a list that
- * changed does. Never throws: a comparison that fails mustn't stop a cleanup.
- */
-async function sayIfBehind(
-  options: Pick<CleanupOptions, 'dir' | 'carriedSource'>,
-  ctx: Pick<CollectorContext, 'snapshot' | 'publish'>,
-  log: (message: string) => void,
-): Promise<void> {
-  try {
-    const skill = sweepSkill(ctx.snapshot());
-    // A project's own copy isn't Signal's to update, and the panel says nothing of it either.
-    if (skill?.source !== 'global') return;
-    const { behind } = await carriedCopy(join(options.carriedSource, 'sweep'), dirname(skill.path));
-    const saidPath = join(options.dir, 'skill-behind.txt');
-    const now = behind.join('\n');
-    if (now === (await readFile(saidPath, 'utf8').catch(() => ''))) return;
-    if (behind.length) {
-      ctx.publish({ kind: 'skill.behind', name: 'sweep', behind });
-      log(`the installed sweep skill differs from this checkout's: ${behind.join(', ')}`);
-    }
-    await mkdir(options.dir, { recursive: true });
-    await writeFile(saidPath, now, 'utf8');
-  } catch (e) {
-    log(`couldn't compare the installed sweep skill: ${(e as Error).message}`);
-  }
+/** The config as it is now, or null while a file of it can't be used, which is said once. */
+export function usableConfig(
+  options: { home: string; sharedConfigPath?: string },
+  say: (why: string) => void,
+): () => RegistryConfig | null {
+  let said = '';
+  return () => {
+    const { config, problems } = loadRegistryConfig(options.home, options.sharedConfigPath);
+    const now = problems.join('\n');
+    if (now && now !== said) say(now);
+    said = now;
+    return now ? null : config;
+  };
 }
 
 /**

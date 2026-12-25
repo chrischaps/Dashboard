@@ -930,7 +930,7 @@ describe('cleanupOnClose', () => {
       merge('scripts/inventory.ps1');
       const first = await passes(store, state, set);
       const line = (files: string) =>
-        'the installed sweep skill, which cleanup on close runs, differs from this ' +
+        'the installed sweep skill, which Signal runs by itself, differs from this ' +
         `checkout’s in ${files} · the update is under Skills`;
       expect(first.saidBefore).toEqual([1]);
       expect(first.said()).toEqual([line('scripts/inventory.ps1')]);

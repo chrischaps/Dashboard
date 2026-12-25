@@ -27,7 +27,7 @@ It runs on Windows only (it uses `robocopy`, `Get-CimInstance` and Windows Power
 | Script                       | Does                                                                                                                                                                               |
 | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `scripts/inventory.ps1`      | Builds the `SweepPlan` (see `result.schema.json`) and prints a summary. Read-only: no `git fetch`, no writes except the `-Out` file. About 3 minutes at 150 worktrees (see below). |
-| `scripts/execute.ps1`        | Takes a plan and runs only its `safe`, non-manual items, after re-checking each. Writes a `SweepReport`.                                                                           |
+| `scripts/execute.ps1`        | Takes a plan and runs only its `safe`, non-manual items, after re-checking each: all of them, or build output until enough is free. Writes a `SweepReport`.                        |
 | `scripts/check-worktree.ps1` | Answers for one worktree: everything in it is merged, or what isn't (#337, below). Read-only.                                                                                      |
 | `scripts/lib.ps1`            | The probes and verdict rules both share.                                                                                                                                           |
 
@@ -149,7 +149,11 @@ Signal runs Sweep itself when an issue closes, so nobody has to remember to. Eac
 
 **Then its branch (#337).** The branch is `keep` while its worktree has it checked out. So signald remembers which branch each issue's worktree was on, and once the worktree is gone, whoever removed it, asks for that branch alone with `inventory.ps1 -OnlyBranchesFile <file>` (`<repo path><tab><branch>` lines). That sizes no folder and takes seconds. Whatever is `safe` of it, here and on origin, goes to the executor. Only `worktrees` mode does this, only for the closed issue's own branch. It leaves no Vault note; the run keeps the name, the commit and the command that restores it. A restart of signald forgets the branches still waiting, and a sweep from the panel finds them. The worktree inventory itself passes `-SkipBranches`.
 
-Each project picks how far it goes with `cleanOnClose`, under `projects` in Signal's config (`~/.signal`): `worktrees` (the default), `targets` (only the `target/`, passed to the inventory with `-TargetsForFile`), or `off`. signald reads it each time it looks, and again once the inventory is done, so an edit takes effect without a restart (#324). While either config file doesn't parse or validate, nothing is cleaned, since an `off` in it can't be read; signald's log says so. signald runs the copy of this skill in `~/.claude/skills/sweep`, so sync that copy after changing these scripts.
+Each project picks how far it goes with `cleanOnClose`, under `projects` in Signal's config (`~/.signal`): `worktrees` (the default), `targets` (only the `target/`, passed to the inventory with `-TargetsForFile`), or `off`. signald reads it each time it looks, and again once the inventory is done, so an edit takes effect without a restart (#324). While either config file doesn't parse or validate, nothing is cleaned, since an `off` in it can't be read; signald's log says so.
+
+**When the disk runs low (#351)**, signald (`apps/signald/src/sweep/room.ts`) runs this for build output alone. Under `keepFree.belowGb` free (60 GB unless the config says otherwise) it takes an inventory and passes the `safe` `worktree-target`, `repo-target` and `cargo-cache` items to `execute.ps1 -UntilFreeGb <keepFree.untilGb>` (150). A project with `cleanOnClose: "off"` is left out, and so is a cache built from one of its checkouts. It shares a lock with cleanup on close. If everything safe goes and the goal isn't met, the Stream says how far it got and what holds the rest, and it looks again after an hour.
+
+signald runs the copy of this skill in `~/.claude/skills/sweep`, so sync that copy after changing these scripts.
 
 ## Flow
 
@@ -202,6 +206,8 @@ Run it in the background, because deleting a few hundred GB takes minutes:
 ```
 powershell -NoProfile -ExecutionPolicy Bypass -File "<skill>\scripts\execute.ps1" -Plan "<scratch>\sweep-plan.json" -PlanHash "<the plan's planHash>" -AllSafe -Report "<scratch>\sweep-report.json"
 ```
+
+If the user wants a certain amount free rather than everything gone ("get me to 150 GB"), pass `-UntilFreeGb 150` in place of `-AllSafe` (#351). It takes only `safe` build output, the folder written longest ago first, whichever kind it is. It deletes one at a time, reads the drive after each, and stops at the goal. With `-Ids` or `-IdsFile` it chooses only among those, and refuses any that isn't safe build output. The report's `goal` says whether it was `reached`, and how much safe output it left alone (`leftCount`, `leftBytes`). `-DryRun` adds up the plan's sizes instead, which run about 9% high, so it can name a folder too few.
 
 `-PlanHash` is the hash of the plan you summarized to the user. The executor runs a plan only by its hash: if the plan's items no longer hash to it (a verdict or reason changed since the inventory), it refuses the whole plan and touches nothing. Never edit a plan to make it pass. Run the inventory again.
 

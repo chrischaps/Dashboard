@@ -42,6 +42,7 @@ Either file may hold any setting. Where both do, `config.local.json` wins, setti
 | `links`         | `[]`          | Pairs of repos that share code. The Field draws a line between them.                                                                                            |
 | `agentBudget`   | `null`        | How many agent sessions may be live here at once. Launches past it wait their turn. Unset, there's no limit.                                                    |
 | `githubReserve` | `1500`        | How much of GitHub's 5,000 points an hour Signal leaves for you and your agents. Read at startup.                                                               |
+| `keepFree` | `{ "belowGb": 60, "untilGb": 150 }` | On Windows with the Sweep skill installed: when the drive your first root is on has less than `belowGb` free, delete cargo build output that is provably safe to delete, oldest first, until `untilGb` is. `"off"` never does. On a small drive, set both lower. A project with `cleanOnClose` `"off"` keeps its folders. |
 | `laptop`        | `null`        | An SSH host to offer as a place to launch.                                                                                                                      |
 | `remoteHosts`   | `[]`          | This machine's Tailscale names, which let a paired phone in. See [the README](../README.md#signal-on-your-phone). Read at startup.                              |
 | `peers`         | `[]`          | Your other machines, to switch between on a phone. Read at startup.                                                                                             |
@@ -57,7 +58,7 @@ Either file may hold any setting. Where both do, `config.local.json` wins, setti
 | `mergeMethod`        | `"squash"`      | How **Approve & merge** merges: `"squash"`, `"merge"` or `"rebase"`.                                                                                     |
 | `deleteBranch`       | `false`         | Delete the branch after merging.                                                                                                                         |
 | `retireAfterMinutes` | `30`            | Stop a background session once it's been idle this long on a closed issue. `"off"` leaves them.                                                          |
-| `cleanOnClose`       | `"worktrees"`   | On Windows with the Sweep skill installed, what to clear when an issue closes: `"worktrees"` that are provably safe to remove, and then their merged branches here and on GitHub; only their build output (`"targets"`), or nothing (`"off"`). |
+| `cleanOnClose`       | `"worktrees"`   | On Windows with the Sweep skill installed, what to clear when an issue closes: `"worktrees"` that are provably safe to remove, and then their merged branches here and on GitHub; only their build output (`"targets"`), or nothing (`"off"`). `"off"` also keeps the project's build output from `keepFree`. |
 
 ## Environment
 

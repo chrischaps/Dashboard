@@ -14,6 +14,7 @@ import {
   type SweepVerdict,
 } from './sweep.ts';
 import type { Run } from './actions.ts';
+import { isRoomResult } from './room.ts';
 
 /**
  * What a project lets signald clean when one of its issues closes (`cleanOnClose` in the
@@ -70,7 +71,7 @@ export function isCleanupResult(result: unknown): result is CleanupResult {
 }
 
 /** What the cleanup freed, measured on the drive. Zero for one that ran nothing. */
-export const cleanupFreed = (r: CleanupResult): number =>
+export const cleanupFreed = (r: Pick<CleanupResult, 'executed'>): number =>
   Math.max(0, r.executed?.report.freedBytes ?? 0);
 
 /**
@@ -80,7 +81,10 @@ export const cleanupFreed = (r: CleanupResult): number =>
 export const worktreesOf = (results: readonly Pick<SweepResult, 'id' | 'label'>[]): number =>
   new Set(results.map((r) => (r.label ?? r.id).split('/')[0])).size;
 
-/** The cleanups that ended since a moment, and what they freed between them. */
+/**
+ * The sweeps signald ran by itself that ended since a moment, on close (#277) or to make room
+ * (#351), and what they freed between them.
+ */
 export function reclaimedSince(
   runs: Iterable<Run>,
   since: Date,
@@ -89,7 +93,8 @@ export function reclaimedSince(
   let worktrees = 0;
   let count = 0;
   for (const run of runs) {
-    if (run.status !== 'done' || !run.endedAt || !isCleanupResult(run.result)) continue;
+    if (run.status !== 'done' || !run.endedAt) continue;
+    if (!isCleanupResult(run.result) && !isRoomResult(run.result)) continue;
     if (new Date(run.endedAt) < since) continue;
     // A branch frees no space, and what the drive gained meanwhile isn't its doing (#337).
     const done =

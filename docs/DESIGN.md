@@ -499,9 +499,22 @@ A `target/` is build output wherever it is, but three rules used to decide it. A
 - **The week is what makes "nobody in it" safe to act on.** `Get-ProcessesUsing` matches command lines and images, not working folders, so a bare `cargo build` can go unseen. Its writes can't. The executor reads the last write again as each delete starts, and skips a folder written since the plan even when the rule would still pass it: a closed issue's, or one run on a yes.
 - **The old look was one level too shallow.** `Get-LastWrite` reads two levels, and a build for a target triple changes only `target/<triple>/debug/deps`, so a check that had just finished read as 30 days old. `Get-BuildLastWrite` goes down every folder but cargo's own big ones, in 75 ms for the 28 in Legion's main checkouts. It opens each folder for its time, because NTFS updates the copy a parent lists up to a second late, and in that second a build that had just begun showed nothing.
 - **A main checkout is occupied as a whole, less its worktrees.** Signal puts worktrees in `<repo>/.claude/worktrees`, so a session or a game in one would otherwise count as in the main checkout too.
-- **The executor proves the place.** A `repo-target` must be one that the search finds, live, in a main checkout under the plan's root, reached through no link. A plan can't call a worktree's a main checkout's, or the reverse. Cleanup on close takes only `worktree-target` items, so it never touches a main checkout.
+- **The executor proves the place.** A `repo-target` must be one that the search finds, live, in a main checkout under the plan's root, reached through no link. A plan can't call a worktree's a main checkout's, or the reverse. Cleanup on close takes only `worktree-target` items, so it never touches a main checkout. Making room (#351) does.
 
 The first plan by this rule on Legion had 259 GB safe: 171.0 in 22 main checkouts' folders and 88.3 in 11 worktrees'. `idle-targets.test.ps1` and `execute.test.ps1` prove the rule.
+
+### Making room when the disk runs low (#351)
+
+Builds here can write hundreds of GB in a day, so one clean-up doesn't last: Signal's own runs gave back 490 GB on 2026-12-15, and 1.2 GB was free the day after. `roomKeeper` (`apps/signald/src/sweep/room.ts`) watches the reading the disk collector makes each minute. Under `keepFree.belowGb` (60 by default) it takes an inventory and hands the executor the `safe` build output, with `-UntilFreeGb` set to `keepFree.untilGb` (150). It takes `worktree-target`, `repo-target` and `cargo-cache` items, and never a worktree, a session, a branch or anything at `review`.
+
+- **Just enough, by measuring.** The executor deletes one folder at a time, the one written longest ago first, and reads the drive after each. The plan's sizes count cargo's hard links twice, about 9% high, and other builds take space meanwhile. Each folder has its whole check right before its own delete, so the ones it never gets to cost nothing.
+- **The trigger is well above the 20 GB warning.** An inventory takes about 3 minutes, and a burst of builds can write a lot in that time. The warning stays.
+- **Falling short is said once.** When everything safe has gone and the goal isn't met, the Stream has one line with how far it got and what holds the rest, by reason and size. The next look is an hour later. One that finds nothing to take says nothing for a day. Both are read back from the last run, so a restart neither repeats the line nor hurries.
+- **One sweep of signald's own at a time.** Cleanup on close and this share a lock (`sweepLock`), since both can want the same `target/`. The one that finds it taken looks again a minute later.
+- **`off` means off.** A project with `cleanOnClose: "off"` keeps its folders, and so does a cargo cache built from any of its checkouts. The config is read again after the inventory, and while a file of it is broken nothing is deleted.
+- **An executor without the flag is never run.** One that dropped `-UntilFreeGb` would delete everything safe. Strict parameters (#316) stop that, and signald also looks for the flag in the installed script before it takes an inventory.
+
+A run that freed something leaves a "Sweep to make room" note. `until-free.test.ps1` proves the executor's half against a stand-in drive, and `room.test.ts` signald's.
 
 ### Only cargo's folders, and only the one named (#326)
 

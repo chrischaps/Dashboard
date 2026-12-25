@@ -16,6 +16,7 @@ import {
 import type { Runs } from '../actions/runs.js';
 import type { RunResult } from '../run.js';
 import { sweepPlanHash } from '../sweep/hash.js';
+import { staleSkillHint } from '../sweep/installed.js';
 import { sweepNote, writeSweepNote } from '../sweep/note.js';
 import { withProgress, type ProgressSink } from '../sweep/progress.js';
 import { readSweepReport } from '../sweep/report.js';
@@ -166,23 +167,6 @@ export const sweepRoutes: RouteModule = (api, { config, store, actions, sweep })
     return c.json<SweepExecuteStarted>({ run }, 202);
   });
 };
-
-/**
- * What to tell Chris when `execute.ps1` refuses a flag signald passes. signald runs the
- * installed copy in `~/.claude/skills/sweep`, which installing never overwrites, so it falls
- * behind whenever the executor gains a flag: #29's -PlanHash and -IdsFile, #303's -Progress.
- * PowerShell names the flag it didn't know (NamedParameterNotFound), and so does the hint.
- */
-export function staleSkillHint(said: string): string {
-  if (!/NamedParameterNotFound|parameter cannot be found that matches parameter name/.test(said))
-    return '';
-  // PowerShell wraps its error to the console's width, often right before the quoted name.
-  const flag = /matches\s+parameter\s+name\s+'([^']+)'/.exec(said)?.[1];
-  return (
-    ` The installed sweep skill is older than signald${flag ? ` and has no -${flag}` : ''}:` +
-    ' sync ~/.claude/skills/sweep from skills/sweep.'
-  );
-}
 
 /**
  * Runs the executor and ends the run with its report. Never throws: every end is a run update.
