@@ -166,6 +166,7 @@ try {
     Check ($wtItem.evidence.targetBytes -eq 21146) "  ...and the worktree's own size leaves out both: $($wtItem.evidence.targetBytes)"
     foreach ($n in 'wt9', 'today') { Check ((Whole $n).verdict -eq 'review' -and (Trim $n).verdict -eq 'keep' -and (Trim $n).reason -match 'h ago') "one written today keeps its incremental/: $((Trim $n).reason)" }
     foreach ($c in @('idle', 'safe'), @('wt12', 'safe'), @('session', 'keep'), @('studio', 'keep'), @('wt11', 'keep')) { Check ((Whole $c[0]).verdict -eq $c[1] -and -not (Trim $c[0]) -and $null -eq (Whole $c[0]).evidence.trimBytes) "$($c[0]), a target/ at $($c[1]), is one item with no trim" }
+    if ($cargo) { Check ((Whole 'cargo').verdict -eq 'review' -and (Trim 'cargo').verdict -eq 'safe') "the real build, aged 3 days, is at review with a safe trim: $((Whole 'cargo').verdict), $((Whole 'cargo').reason) $((Trim 'cargo').reason) [$(@((Whole 'cargo').evidence.foreignSample) -join ', ')]" }
     $tally = $plan.totals.byKind.'target-trim'
     $sum = 0; foreach ($i in $items) { if ($i.kind -eq 'target-trim' -and $i.verdict -eq 'safe') { $sum += $i.sizeBytes } }
     Check ($tally.count -gt $tally.safeCount -and $tally.safeBytes -eq $sum) "the plan totals them apart: $($tally.safeCount) safe of $($tally.count)"
