@@ -23,7 +23,13 @@ export function StreamPane() {
       ) : (
         <span className="stream-list" role="log" aria-label="Stream, newest first">
           {rows.map((r) => (
-            <span key={r.id} className="stream-row" data-kind={r.kind} data-tone={r.tone}>
+            <span
+              key={r.id}
+              className="stream-row"
+              data-kind={r.kind}
+              data-tone={r.tone}
+              data-whole={r.whole}
+            >
               <time className="stream-time" dateTime={r.at}>
                 {clock(r.at, now)}
               </time>

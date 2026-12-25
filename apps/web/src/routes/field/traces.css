@@ -196,8 +196,9 @@
   overflow-wrap: anywhere;
   color: var(--text-soft);
 }
-/* A stale installed skill (#316) is rare, and the files it names are the point: shown whole. */
-.stream-row[data-kind='skill'] .stream-text {
+/* Except a rare row whose end is the point: a stale skill's files (#316), or what holds the disk
+   space Signal couldn't free (#367). streamRows.ts says which. */
+.stream-row[data-whole='true'] .stream-text {
   display: block;
 }
 

@@ -69,6 +69,17 @@ const some = (parts: string[], max: number): string =>
     ? `${parts.slice(0, max).join(', ')} and ${parts.length - max} more`
     : parts.join(', ');
 
+/** How `roomLine` says a run fell short: after taking what it could, or with nothing to take. */
+const NOTHING_LEFT = 'nothing safe is left';
+const NOTHING_SAFE = 'no build output is safe to take';
+
+/**
+ * Whether a Stream line says a run fell short of its goal (#367). The event log keeps each line's
+ * text and not the run's result, so this reads the words `roomLine` wrote.
+ */
+export const saysRoomShort = (line: string): boolean =>
+  line.includes(NOTHING_LEFT) || line.includes(NOTHING_SAFE);
+
 /** The Stream's line for a run that made room: how far it got, and what holds the rest. */
 export function roomLine(result: unknown): string | null {
   if (!isRoomResult(result)) return null;
@@ -82,8 +93,8 @@ export function roomLine(result: unknown): string | null {
     : '';
   if (!executed)
     return (
-      `${room.drive} has ${gb(room.freeBytes)} free, under ${gb(room.belowBytes)}, and no build ` +
-      `output is safe to take${held}`
+      `${room.drive} has ${gb(room.freeBytes)} free, under ${gb(room.belowBytes)}, and ` +
+      `${NOTHING_SAFE}${held}`
     );
 
   const { report } = executed;
@@ -104,7 +115,7 @@ export function roomLine(result: unknown): string | null {
   if (failed) parts.push(`${failed} couldn't all be deleted`);
   if (!roomReached(result))
     parts.push(
-      `${done.length ? '' : `${gb(after.freeBytes)} free, `}short of ${goal}, and nothing safe is left${held}`,
+      `${done.length ? '' : `${gb(after.freeBytes)} free, `}short of ${goal}, and ${NOTHING_LEFT}${held}`,
     );
   else if (!done.length) parts.push(`${gb(after.freeBytes)} was free again before anything went`);
   return parts.join(' · ');
