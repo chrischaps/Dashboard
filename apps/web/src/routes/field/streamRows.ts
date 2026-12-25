@@ -1,4 +1,4 @@
-import type { StreamEntry } from '@signal/shared';
+import { saysRoomShort, type StreamEntry } from '@signal/shared';
 import { useSignal } from '../../store/signal';
 
 /** The color a Stream row (and the pane edge it pulses) takes: what changed, never decoration. */
@@ -18,6 +18,8 @@ export interface StreamRow {
   glyph: string;
   tone: StreamTone;
   text: string;
+  /** Shown whole, past the two lines a row gets: rare, and its end is the point. */
+  whole?: boolean;
 }
 
 const KINDS: Record<string, StreamRow['kind']> = {
@@ -91,7 +93,7 @@ function look(
   kind: StreamRow['kind'],
   e: StreamEntry,
   names: Map<string, string>,
-): Pick<StreamRow, 'glyph' | 'tone' | 'text'> {
+): Pick<StreamRow, 'glyph' | 'tone' | 'text' | 'whole'> {
   switch (kind) {
     case 'claim':
       return { glyph: '◇', tone: 'signal', text: e.summary };
@@ -119,7 +121,8 @@ function look(
       return { glyph: '…', tone: 'muted', text };
     }
     case 'skill':
-      return { glyph: '◆', tone: 'attention', text: e.summary };
+      // #316: the files it names are the point.
+      return { glyph: '◆', tone: 'attention', text: e.summary, whole: true };
     case 'pr': {
       // signald's summaries are `PR #N opened · <title>`, `PR #N checks · <state>` and
       // `PR #N merged · <title>` (describe.ts).
@@ -139,6 +142,9 @@ function look(
       // #235: a merge that went past checks stays visible, not one more quiet tick.
       if (status === 'done' && text.includes(' · checks skipped: '))
         return { glyph: '◆', tone: 'attention', text };
+      // #367: so does one that couldn't free enough disk space, with what holds the rest.
+      if (status === 'done' && saysRoomShort(text))
+        return { glyph: '◆', tone: 'attention', text, whole: true };
       if (status === 'done') return { glyph: '✓', tone: 'muted', text };
       return { glyph: '…', tone: 'muted', text };
     }
