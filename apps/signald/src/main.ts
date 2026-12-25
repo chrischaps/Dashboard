@@ -116,6 +116,8 @@ const alerts = new Alerts({
   snapshot: () => store.snapshot(),
   deviceIds: () => devices.list().map((d) => d.id),
 });
+// #363: one sweep at a time, whether signald starts it or the panel does.
+const sweeping = sweepLock();
 const app = createApp(config, {
   store,
   processes,
@@ -132,6 +134,7 @@ const app = createApp(config, {
   mergePolicy: (projectId) => mergePolicyFor(projectSettings(projectId)),
   remoteHosts: registryConfig.remoteHosts,
   peers: registryConfig.peers,
+  sweep: { lock: sweeping },
 });
 
 // What signald's own sweeps share: cleanup on close (#277), and making room on a low disk (#351).
@@ -147,7 +150,7 @@ const ownSweeps = {
   carriedSource: CARRIED_SOURCE,
   vaultDir: () => configuredVault(config),
   progress: (runId: string, p: SweepProgress | null) => store.reportProgress(runId, p),
-  lock: sweepLock(),
+  lock: sweeping,
 };
 
 // #126: buildCollector says which commit this is against origin/main, so a stale checkout shows.

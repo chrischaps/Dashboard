@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } fro
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   SWEEP_EXECUTES,
   isSweepExecuted,
@@ -19,6 +19,7 @@ import {
   type SweepItem,
   type SweepPlan,
   type SweepReport,
+  type Snapshot,
 } from '@signal/shared';
 import {
   INTERRUPTED_DRY_RUN,
@@ -27,7 +28,10 @@ import {
 } from '../actions/interrupted.js';
 import { runsOf } from '../actions/runs.js';
 import { createApp } from '../app.js';
-import { staleSkillHint } from '../sweep/installed.js';
+import { contextFor } from '../collectors/collector.js';
+import { cleanupOnClose } from '../sweep/cleanup.js';
+import { staleSkillHint, sweepLock, type Powershell, type SweepLock } from '../sweep/installed.js';
+import { roomKeeper } from '../sweep/room.js';
 import { loadConfig } from '../config.js';
 import { run as spawn } from '../run.js';
 import { Store } from '../store/store.js';
@@ -431,6 +435,8 @@ describe('POST /api/sweep/execute', () => {
       report?: 'write' | 'none';
       /** #303: what the fake executor does before it writes its report, given its flags. */
       during?: (at: (flag: string) => string) => Promise<void>;
+      /** #363: the lock signald's own sweeps take. */
+      lock?: SweepLock;
     } = {},
   ) => {
     const home = mkdtempSync(join(tmpdir(), 'signal-sweep-'));
@@ -482,6 +488,7 @@ describe('POST /api/sweep/execute', () => {
         vaultDir: () => vault,
         now: () => new Date(2026, 9, 29, 10, 5),
         progressEveryMs: 5,
+        lock: options.lock,
       },
     });
     const post = (body: unknown, token: string | null = config.token) =>
@@ -755,6 +762,146 @@ describe('POST /api/sweep/execute', () => {
     );
     expect(logged).toHaveLength(2);
     expect(existsSync(progressFile)).toBe(false);
+  });
+
+  // #363: signald's own sweeps and the panel's can want the same target/, so they take turns.
+  describe.each([
+    ['cleanup on close', 'signald is cleaning up after a closed issue'],
+    ['making room', 'signald is making room on the disk'],
+  ] as const)('beside %s', (own, says) => {
+    /** That watcher, with something to do on every tick, over a store holding the sweep skill. */
+    const watch = (store: Store, home: string, lock: SweepLock, powershell: Powershell) => {
+      const state = (): Snapshot => ({
+        ...store.snapshot(),
+        disk: {
+          drive: 'C:',
+          root: 'C:/dev',
+          freeBytes: 12 * GB,
+          totalBytes: 952 * GB,
+          checkedAt: new Date().toISOString(),
+          lowBytes: 20 * GB,
+        },
+        issues: { 'o/app#11': { projectId: 'o/app', n: 11, state: 'closed' } as never },
+        worktrees: {
+          'C:/dev/app-11': { projectId: 'o/app', path: 'C:/dev/app-11', issueN: 11 } as never,
+        },
+      });
+      let looks = 0;
+      const options = {
+        mode: () => 'worktrees' as const,
+        settings: () => ({ belowGb: 60, untilGb: 150 }),
+        powershell,
+        runs: runsOf(store),
+        dir: join(home, 'own'),
+        carriedSource: join(SCRIPTS, '../..'),
+        vaultDir: () => null,
+        lock,
+        intervalMs: 5,
+        log: () => {},
+      };
+      const watcher = own === 'making room' ? roomKeeper(options) : cleanupOnClose(options);
+      const stop = watcher.start({
+        ...contextFor(store, watcher.name),
+        snapshot: () => {
+          looks += 1;
+          return state();
+        },
+      });
+      return { stop, looks: () => looks };
+    };
+    /** A powershell that waits to be let go, then fails: what it did is for the other tests. */
+    const held = () => {
+      let release!: () => void;
+      const gate = new Promise<void>((r) => (release = r));
+      const powershell = vi.fn<Powershell>(async () => {
+        await gate;
+        return { stdout: '', stderr: 'let go', exitCode: 1 };
+      });
+      return { powershell, release };
+    };
+
+    it("waits while the panel's sweep runs, then takes its turn", async () => {
+      const lock = sweepLock();
+      let finish!: () => void;
+      const { post, plan, ended, store, home } = setup({
+        lock,
+        during: () => new Promise<void>((r) => (finish = r)),
+      });
+      const res = await post({ runId: 'plan-run', planHash: plan.planHash, ids: SAFE });
+      expect(res.status).toBe(202);
+      const { run } = (await res.json()) as { run: Run };
+      expect(lock.heldBy()).toBe('panel');
+
+      const { powershell, release } = held();
+      release();
+      const watcher = watch(store, home, lock, powershell);
+      const from = watcher.looks();
+      await vi.waitFor(() => expect(watcher.looks()).toBeGreaterThan(from + 3), 10_000);
+      expect(powershell).not.toHaveBeenCalled();
+
+      finish();
+      expect((await ended(run.id)).status).toBe('done');
+      await vi.waitFor(() => expect(powershell).toHaveBeenCalled(), 10_000);
+      await (
+        await watcher.stop
+      )();
+      await vi.waitFor(() => expect(lock.heldBy()).toBeNull(), 10_000);
+    });
+
+    it('refuses the panel while it runs, and says who has the lock', async () => {
+      const lock = sweepLock();
+      const { post, plan, calls, ended, store, home } = setup({ lock });
+      const { powershell, release } = held();
+      const watcher = watch(store, home, lock, powershell);
+      await vi.waitFor(() => expect(powershell).toHaveBeenCalled(), 10_000);
+
+      const ask = { runId: 'plan-run', planHash: plan.planHash, ids: SAFE };
+      const refused = await post(ask);
+      expect(refused.status).toBe(409);
+      expect(await refused.json()).toEqual({
+        error: `a sweep is already running: ${says}. Try again when it has finished`,
+      });
+      expect(calls).toEqual([]);
+
+      await (
+        await watcher.stop
+      )();
+      release();
+      await vi.waitFor(() => expect(lock.heldBy()).toBeNull(), 10_000);
+      const res = await post(ask);
+      expect(res.status).toBe(202);
+      await ended(((await res.json()) as { run: Run }).run.id);
+    });
+  });
+
+  it('runs one panel sweep at a time, even when two are asked for at once', async () => {
+    let finish!: () => void;
+    const { post, plan, calls, ended } = setup({
+      during: () => new Promise<void>((r) => (finish = r)),
+    });
+    const ask = { runId: 'plan-run', planHash: plan.planHash, ids: SAFE };
+    const both = await Promise.all([post(ask), post(ask)]);
+    expect(both.map((r) => r.status).sort()).toEqual([202, 409]);
+    expect(calls).toHaveLength(1);
+    const { run } = (await both.find((r) => r.status === 202)!.json()) as { run: Run };
+    const third = await post(ask);
+    expect(await third.json()).toMatchObject({
+      error: expect.stringContaining('it was started from the panel') as string,
+      runId: run.id,
+    });
+    finish();
+    await ended(run.id);
+  });
+
+  it("lets go of the lock when the sweep can't start", async () => {
+    const lock = sweepLock();
+    const { post, plan, calls, home } = setup({ lock });
+    // Where its folder would go.
+    writeFileSync(join(home, 'sweep'), '');
+    const res = await post({ runId: 'plan-run', planHash: plan.planHash, ids: SAFE });
+    expect(res.status).toBe(500);
+    expect(calls).toEqual([]);
+    expect(lock.heldBy()).toBeNull();
   });
 
   it('ends with no progress when the executor writes none (an installed copy before #303)', async () => {

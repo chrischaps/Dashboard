@@ -55,7 +55,7 @@ export interface CleanupOptions {
   log?: (message: string) => void;
   /** Where an execution's progress goes (#303): the store's `reportProgress`. */
   progress?: (runId: string, progress: SweepProgress | null) => void;
-  /** Shared with `roomKeeper`, so the two never sweep at once (#351). */
+  /** Shared with `roomKeeper` (#351) and the panel's sweeps (#363), so only one runs at a time. */
   lock?: SweepLock;
 }
 
@@ -135,7 +135,7 @@ export function cleanupOnClose(options: CleanupOptions): Collector {
             isDue(branchKey(b)),
           );
           if (due.length === 0 && branches.length === 0) return;
-          unlock = lock.take();
+          unlock = lock.take('cleanup');
           if (!unlock) return;
           const script = sweepScripts(state);
           if (!script) {
