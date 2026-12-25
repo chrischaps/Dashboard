@@ -38,6 +38,19 @@ import { Store } from '../store/store.js';
 import { sweepPlanHash } from '../sweep/hash.js';
 import { sweepNote } from '../sweep/note.js';
 
+// How many times each file has been read to the end. A half-written progress file is read and
+// passed over without a word, so counting is the only way to know the reader has met it.
+const reads = vi.hoisted(() => new Map<unknown, number>());
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const real = await importOriginal<typeof import('node:fs/promises')>();
+  const readFile = async (...args: Parameters<typeof real.readFile>) => {
+    const text = await real.readFile(...args);
+    reads.set(args[0], (reads.get(args[0]) ?? 0) + 1);
+    return text;
+  };
+  return { ...real, readFile };
+});
+
 // The repo's own skill: its execute.ps1 must exist for the route to accept a sweep.
 const SKILL_MD = fileURLToPath(new URL('../../../../skills/sweep/SKILL.md', import.meta.url));
 const SCRIPTS = fileURLToPath(new URL('../../../../skills/sweep/scripts/', import.meta.url));
@@ -468,10 +481,13 @@ describe('POST /api/sweep/execute', () => {
     const powershell = async (args: readonly string[]) => {
       calls.push([...args]);
       const at = (flag: string) => args[args.indexOf(flag) + 1]!;
-      await options.during?.(at);
-      if (options.report !== 'none')
-        writeFileSync(at('-Report'), JSON.stringify(REPORT(at('-PlanHash'))), 'utf8');
-      setTimeout(settle, 0);
+      try {
+        await options.during?.(at);
+        if (options.report !== 'none')
+          writeFileSync(at('-Report'), JSON.stringify(REPORT(at('-PlanHash'))), 'utf8');
+      } finally {
+        setTimeout(settle, 0); // also when `during` throws, so the test says why, not "timed out"
+      }
       return {
         stdout: '',
         stderr:
@@ -720,7 +736,10 @@ describe('POST /api/sweep/execute', () => {
       current,
     });
     const steps = [step(0, 'target-old', 0), step(1, 'app-11', 9.2), step(2, null, 9.2)];
-    const pause = () => new Promise((r) => setTimeout(r, 40));
+    // The reader may miss a reading that's overwritten before its next look, so the executor waits
+    // for each to be met, however late a busy runner's timers come (#354).
+    const until = (check: () => void) => vi.waitFor(check, { timeout: 10_000, interval: 5 });
+    const seen: ProgressPatch[] = [];
     let progressFile = '';
     let midway: Record<string, SweepProgress> | undefined;
     const { post, plan, calls, ended, store, home } = setup({
@@ -729,24 +748,25 @@ describe('POST /api/sweep/execute', () => {
         for (const [n, p] of steps.entries()) {
           // PowerShell 5.1's UTF-8 can lead with a BOM; the reader takes it either way.
           writeFileSync(progressFile, (n === 1 ? '\uFEFF' : '') + JSON.stringify(p), 'utf8');
-          await pause();
+          await until(() => expect(seen.at(-1)?.progress).toEqual(p));
           if (n === 1) {
-            midway = store.snapshot().progress;
-            // Caught mid-write: not new, and the last good reading stands.
+            // Caught mid-write: not new, and the last good reading stands. Two reads, as the first
+            // to finish may have begun before this write; they never overlap, so the second didn't.
             writeFileSync(progressFile, '{"schema":"signal.sweep.prog', 'utf8');
-            await pause();
+            const before = reads.get(progressFile) ?? 0;
+            await until(() => expect(reads.get(progressFile)).toBeGreaterThanOrEqual(before + 2));
+            midway = store.snapshot().progress;
           }
         }
       },
     });
-    const seen: ProgressPatch[] = [];
     store.subscribeProgress((p) => seen.push(p));
 
     const { run } = (await (
       await post({ runId: 'plan-run', planHash: plan.planHash, ids: SAFE })
     ).json()) as { run: Run };
     const done = await ended(run.id);
-    expect(done.status).toBe('done');
+    expect(done).toMatchObject({ status: 'done', result: { planRunId: 'plan-run' } });
 
     // Asked for beside the report, under <home>/sweep.
     expect(calls[0]).toContain('-Progress');
