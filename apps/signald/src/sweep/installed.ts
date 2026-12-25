@@ -150,22 +150,33 @@ export async function runExecutor(
   });
 }
 
+/** Who can hold the lock, in the words the panel says it with. */
+export const SWEEPERS = {
+  cleanup: 'signald is cleaning up after a closed issue',
+  room: 'signald is making room on the disk',
+  panel: 'it was started from the panel',
+} as const;
+export type Sweeper = keyof typeof SWEEPERS;
+
 /**
- * One sweep of signald's own at a time (#351): cleanup on close and making room can both want the
- * same `target/`. Whichever finds it taken looks again at its next tick.
+ * One sweep at a time: cleanup on close, making room (#351) and a sweep from the panel (#363) can
+ * all want the same `target/`. signald's own look again at their next tick when it's taken; the
+ * panel's is refused, and told who has it.
  */
 export interface SweepLock {
   /** What releases it, or null when it's taken. */
-  take: () => (() => void) | null;
+  take: (by: Sweeper) => (() => void) | null;
+  heldBy: () => Sweeper | null;
 }
 
 export function sweepLock(): SweepLock {
-  let held = false;
+  let holder: Sweeper | null = null;
   return {
-    take: () => {
-      if (held) return null;
-      held = true;
-      return () => (held = false);
+    take: (by) => {
+      if (holder) return null;
+      holder = by;
+      return () => (holder = null);
     },
+    heldBy: () => holder,
   };
 }

@@ -437,7 +437,7 @@ describe('roomKeeper (#351)', () => {
 
   it('waits while cleanup on close is sweeping', async () => {
     const lock = sweepLock();
-    const release = lock.take()!;
+    const release = lock.take('cleanup')!;
     const r = rig(12, [output('repo-target', 'Flint', 9, 140)], { lock });
     const stop = await r.start();
     await r.looks();
@@ -445,7 +445,7 @@ describe('roomKeeper (#351)', () => {
     release();
     await until(1);
     await stop();
-    expect(lock.take()).not.toBeNull();
+    expect(lock.heldBy()).toBeNull();
   });
 
   it('runs no installed sweep that lacks -UntilFreeGb, which could take everything', async () => {

@@ -961,6 +961,30 @@ describe('sweeping from the panel (#29)', () => {
     expect(html).toContain('Sweep 3 items'); // on offer again (#327)
   });
 
+  it("says who has the lock when one of signald's own sweeps is running (#363)", async () => {
+    const error =
+      'a sweep is already running: signald is making room on the disk. Try again when it has finished';
+    vi.stubGlobal('fetch', () => Promise.resolve(Response.json({ error }, { status: 409 })));
+    const host = document.createElement('div');
+    const root = createRoot(host);
+    try {
+      act(() => root.render(<SweepView plan={plan} run={planRun} executions={[]} />));
+      const press = (label: RegExp) =>
+        act(async () => {
+          [...host.querySelectorAll('button')].find((b) => label.test(b.textContent))!.click();
+          await new Promise((r) => setTimeout(r, 0));
+        });
+      await press(/^Sweep 3 items/);
+      await press(/^Remove 3 items/);
+      expect(host.querySelector('[role="alert"]')?.textContent).toBe(error);
+      // Still on offer, for when the other one has ended.
+      expect(host.textContent).toContain('Remove 3 items');
+    } finally {
+      act(() => root.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
+
   // #303: on 2026-11-09 a sweep said `running` and nothing else for 17 minutes and more.
   describe('while it runs (#303)', () => {
     const started = '2026-11-09T19:30:00.000Z';

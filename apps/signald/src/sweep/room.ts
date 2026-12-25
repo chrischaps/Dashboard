@@ -52,7 +52,7 @@ export interface RoomOptions {
   carriedSource: string;
   /** The Vault folder for the note, or null when none is set. */
   vaultDir: () => string | null;
-  /** Shared with `cleanupOnClose`, so the two never sweep at once. */
+  /** Shared with `cleanupOnClose` and the panel's sweeps (#363), so only one runs at a time. */
   lock?: SweepLock;
   intervalMs?: number;
   /** How long to wait after falling short of the goal, or failing. */
@@ -120,7 +120,7 @@ export function roomKeeper(options: RoomOptions): Collector {
             return;
           }
           if (now().getTime() < waitUntil || Date.parse(disk.checkedAt) <= reachedAt) return;
-          unlock = lock.take();
+          unlock = lock.take('room');
           if (!unlock) return;
           // Whatever happens next, a failure waits too, rather than running every minute.
           waitUntil = now().getTime() + retryMs;

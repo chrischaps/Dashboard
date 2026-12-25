@@ -16,7 +16,7 @@ import {
 import type { Runs } from '../actions/runs.js';
 import type { RunResult } from '../run.js';
 import { sweepPlanHash } from '../sweep/hash.js';
-import { staleSkillHint } from '../sweep/installed.js';
+import { SWEEPERS, staleSkillHint, type SweepLock } from '../sweep/installed.js';
 import { sweepNote, writeSweepNote } from '../sweep/note.js';
 import { withProgress, type ProgressSink } from '../sweep/progress.js';
 import { readSweepReport } from '../sweep/report.js';
@@ -31,6 +31,8 @@ export interface SweepDeps {
   now?: () => Date;
   /** How often to read the executor's progress file (#303); tests make it quick. */
   progressEveryMs?: number;
+  /** Shared with signald's own sweeps, cleanup on close and making room (#363). */
+  lock: SweepLock;
 }
 
 /**
@@ -50,7 +52,11 @@ export interface SweepDeps {
  * `claude stop` or deleting a cache. While it runs, the progress it writes (#303) reaches the
  * panel as `progress` events: N of M, bytes freed, the item in hand. Its report becomes the
  * run's result, `SweepExecuted`, and a note in the Vault, which the Stream shows as
- * `note.added`. One sweep at a time.
+ * `note.added`.
+ *
+ * One sweep at a time, signald's own included (#363): a sweep holds the lock they share until its
+ * run has ended, and one asked for while the lock is taken is refused with who has it. A dry run
+ * takes it too, since what it would list is moving under it otherwise.
  */
 export const sweepRoutes: RouteModule = (api, { config, store, actions, sweep }) => {
   let running: string | null = null;
@@ -106,65 +112,80 @@ export const sweepRoutes: RouteModule = (api, { config, store, actions, sweep })
         { error: `the sweep skill at ${dirname(skill.path)} has no scripts/execute.ps1` },
         409,
       );
-    if (running) return c.json({ error: 'a sweep is already running', runId: running }, 409);
+    // Before the first await, so two requests can't both find it free.
+    const unlock = sweep.lock.take('panel');
+    if (!unlock) {
+      const by = SWEEPERS[sweep.lock.heldBy()!];
+      const error = `a sweep is already running: ${by}. Try again when it has finished`;
+      return c.json({ error, ...(running ? { runId: running } : {}) }, 409);
+    }
 
-    const dir = join(config.home, 'sweep');
-    const stem = plan.planHash.slice('sha256:'.length, 'sha256:'.length + 16);
-    const files = {
-      plan: join(dir, `${stem}.plan.json`),
-      ids: join(dir, `${stem}.ids.txt`),
-      report: join(dir, `${stem}-${Date.now()}.report.json`),
-      progress: join(dir, `${stem}-${Date.now()}.progress.json`),
-    };
-    await mkdir(dir, { recursive: true });
-    await writeFile(files.plan, JSON.stringify(plan), 'utf8');
-    await writeFile(files.ids, ids.join('\n'), 'utf8');
+    try {
+      const dir = join(config.home, 'sweep');
+      const stem = plan.planHash.slice('sha256:'.length, 'sha256:'.length + 16);
+      const files = {
+        plan: join(dir, `${stem}.plan.json`),
+        ids: join(dir, `${stem}.ids.txt`),
+        report: join(dir, `${stem}-${Date.now()}.report.json`),
+        progress: join(dir, `${stem}-${Date.now()}.progress.json`),
+      };
+      await mkdir(dir, { recursive: true });
+      await writeFile(files.plan, JSON.stringify(plan), 'utf8');
+      await writeFile(files.ids, ids.join('\n'), 'utf8');
 
-    const args = [
-      '-NoProfile',
-      '-NonInteractive',
-      '-ExecutionPolicy',
-      'Bypass',
-      '-File',
-      script,
-      '-Plan',
-      files.plan,
-      '-PlanHash',
-      plan.planHash,
-      '-IdsFile',
-      files.ids,
-      '-Report',
-      files.report,
-      // #303. An installed executor from before it refuses the flag (its [Parameter()] makes it
-      // an advanced script, and those reject names they don't declare): see `staleSkillHint`.
-      '-Progress',
-      files.progress,
-      ...(body.dryRun ? ['-DryRun'] : []),
-    ];
-    const run = actions.runs.create({
-      kind: 'action',
-      args,
-      status: 'running',
-      skillId: skill.id,
-      // Whose plan it is, for a restart that has to finish this run from its files (#327).
-      result: { planRunId: planRun.id },
-    });
-    running = run.id;
-    void execute(
-      {
-        ...sweep,
-        runs: actions.runs,
-        progress: (p) => store.reportProgress(run.id, p),
-        progressPath: files.progress,
-      },
-      run.id,
-      planRun.id,
-      plan,
-      args,
-      files.report,
-      !!body.dryRun,
-    ).finally(() => (running = null));
-    return c.json<SweepExecuteStarted>({ run }, 202);
+      const args = [
+        '-NoProfile',
+        '-NonInteractive',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-File',
+        script,
+        '-Plan',
+        files.plan,
+        '-PlanHash',
+        plan.planHash,
+        '-IdsFile',
+        files.ids,
+        '-Report',
+        files.report,
+        // #303. An installed executor from before it refuses the flag (its [Parameter()] makes it
+        // an advanced script, and those reject names they don't declare): see `staleSkillHint`.
+        '-Progress',
+        files.progress,
+        ...(body.dryRun ? ['-DryRun'] : []),
+      ];
+      const run = actions.runs.create({
+        kind: 'action',
+        args,
+        status: 'running',
+        skillId: skill.id,
+        // Whose plan it is, for a restart that has to finish this run from its files (#327).
+        result: { planRunId: planRun.id },
+      });
+      running = run.id;
+      void execute(
+        {
+          ...sweep,
+          runs: actions.runs,
+          progress: (p) => store.reportProgress(run.id, p),
+          progressPath: files.progress,
+        },
+        run.id,
+        planRun.id,
+        plan,
+        args,
+        files.report,
+        !!body.dryRun,
+      ).finally(() => {
+        running = null;
+        unlock();
+      });
+      return c.json<SweepExecuteStarted>({ run }, 202);
+    } catch (e) {
+      // It never started: `execute` itself doesn't throw.
+      unlock();
+      throw e;
+    }
   });
 };
 

@@ -19,6 +19,7 @@ import { ROUTES, type RouteDeps } from './routes/index.js';
 import type { CarriedSkillDeps } from './routes/request-work.js';
 import { CARRIED_SOURCE } from './skills/carried.js';
 import type { SweepDeps } from './routes/sweep.js';
+import { sweepLock } from './sweep/installed.js';
 import { run } from './run.js';
 import { statusLineDefaults, type StatusLineDeps } from './statusline/wire.js';
 import { Uploads } from './uploads/uploads.js';
@@ -71,7 +72,10 @@ export interface Services {
   gh?: RouteDeps['gh'];
   /** A project's merge method and branch deletion (#80). Defaults to squash, keeping the branch. */
   mergePolicy?: (projectId: string) => MergePolicy;
-  /** Sweep (#29). Defaults to the real powershell.exe and the configured Vault; tests pass both. */
+  /**
+   * Sweep (#29). Defaults to the real powershell.exe and the configured Vault; tests pass both.
+   * main.ts passes the lock signald's own sweeps take (#363).
+   */
   sweep?: Partial<SweepDeps>;
   /** #104: where uploads live. Defaults to `<home>/uploads`. */
   uploads?: Uploads;
@@ -178,6 +182,7 @@ export function createApp(config: Config, services: Services = {}): Hono {
       vaultDir: services.sweep?.vaultDir ?? (() => configuredVault(config)),
       now: services.sweep?.now,
       progressEveryMs: services.sweep?.progressEveryMs,
+      lock: services.sweep?.lock ?? sweepLock(),
     },
     uploads: services.uploads ?? new Uploads(join(config.home, 'uploads')),
     resultsDir: services.resultsDir ?? join(config.home, 'runs'),
