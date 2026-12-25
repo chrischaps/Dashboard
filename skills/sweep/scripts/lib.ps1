@@ -518,7 +518,8 @@ function Read-MergedPullRequests([string]$Owner, [string]$Name, [string[]]$Shas,
 # names a script that execute.ps1 runs in place of `claude` for `claude stop`, and
 # SWEEP_TEST_BEFORE_WORKTREE one it runs with each worktree's path before that worktree's last
 # re-check in phase 3, to change it mid-sweep (#302); SWEEP_TEST_BEFORE_FOLDER does the same for
-# each build folder phase 2 deletes (#348). SWEEP_TEST_GH
+# each build folder phase 2 deletes (#348). SWEEP_TEST_FREE is one that prints the drive's free
+# bytes, for a run to a free-space goal (#351). SWEEP_TEST_GH
 # (issue-states.test.ps1) stands in for `gh` one level lower, so a failed read goes through
 # the real parsing, retries and warnings.
 function Get-TestIssueStates([int[]]$Numbers) {

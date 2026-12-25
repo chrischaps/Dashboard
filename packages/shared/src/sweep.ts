@@ -169,6 +169,15 @@ export interface SweepReport {
   freedBytes: number;
   /** The plan's sizes for the items that were done. */
   plannedBytes: number;
+  /** How a run to a free-space goal ended (#351); null for any other, absent before. */
+  goal?: {
+    freeBytes: number;
+    /** Whether that much was free after the last delete. */
+    reached: boolean;
+    /** Safe build output it stopped before reaching, which isn't in `results`. */
+    leftCount: number;
+    leftBytes: number;
+  } | null;
   ramFreedBytes?: number;
   counts: Partial<
     Record<'done' | 'skipped' | 'failed' | 'refused' | 'manual' | 'wouldRun', number>
@@ -239,6 +248,7 @@ const WHY: [RegExp, string][] = [
   [/live claim/i, 'a live claim'],
   [/Claude session is open/i, 'a Claude session is in it'],
   [/^In use by/i, 'a process is using it'],
+  [/cargo didn't make/, "files cargo didn't make"],
   [/locked/i, 'locked'],
   [/^The session is /i, 'the session is working'],
   [/not tied to|has no #N/i, 'not tied to an issue'],
@@ -305,6 +315,8 @@ export const workKept = (kept: readonly SweepKept[]): number =>
 /** The executor's phases, in the order it runs them. */
 export type SweepPhase =
   | 'checking'
+  /** Safe build output, oldest first, until enough is free (#351). It stands in for the rest. */
+  | 'goal'
   | 'caches'
   | 'targets'
   | 'projects'
@@ -315,6 +327,7 @@ export type SweepPhase =
 
 export const SWEEP_PHASE_LABEL: Record<SweepPhase, string> = {
   checking: 're-checking against live state',
+  goal: 'making room, oldest build output first',
   caches: 'deleting build caches',
   targets: 'clearing target/ in checkouts that stay',
   projects: 'deleting cold Library and node_modules folders',

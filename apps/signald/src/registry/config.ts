@@ -13,7 +13,9 @@ import { fileURLToPath } from 'node:url';
 import {
   CLEAN_ON_CLOSE,
   type CleanOnClose,
+  DEFAULT_KEEP_FREE,
   DEFAULT_MERGE_POLICY,
+  type KeepFree,
   MERGE_METHODS,
   type MergeMethod,
   type MergePolicy,
@@ -71,6 +73,12 @@ export interface RegistryConfig {
    */
   githubReserve: number;
   /**
+   * When the drive the first root is on has less than `belowGb` free, signald deletes safe build
+   * output, oldest first, until `untilGb` is (#351, sweep/room.ts). `"off"`: never. Read each
+   * minute, so an edit takes without a restart.
+   */
+  keepFree: KeepFree;
+  /**
    * This machine's tailnet names (`msi.example.ts.net`), which open the remote listener for
    * paired devices (#247). Empty (the default) keeps it closed. Per machine, so it belongs in
    * `config.local.json`. Read at startup.
@@ -103,7 +111,8 @@ export interface ProjectConfig {
   /**
    * What signald cleans when one of this project's issues closes (#277, sweep/cleanup.ts):
    * `worktrees` (when unset) takes the worktree whole if Sweep calls it safe, else its
-   * `target/`; `targets` only ever the `target/`; `off` nothing.
+   * `target/`; `targets` only ever the `target/`; `off` nothing. `off` also keeps the project's
+   * build output out of `keepFree`'s reach.
    */
   cleanOnClose?: CleanOnClose;
 }
@@ -132,6 +141,7 @@ export const CONFIG_FIELDS: ConfigField[] = [
   'laptop',
   'agentBudget',
   'githubReserve',
+  'keepFree',
   'remoteHosts',
   'peers',
 ];
@@ -155,6 +165,7 @@ export const BUILT_IN_CONFIG: RegistryConfig = {
   agentBudget: null,
   // #179: Signal alone spends ~2,100 of the 5,000 an hour; 200 left the agents nothing.
   githubReserve: 1_500,
+  keepFree: DEFAULT_KEEP_FREE,
   remoteHosts: [],
   peers: [],
 };
@@ -295,6 +306,24 @@ export function validateConfigLayer(input: unknown): Validated {
     else layer.githubReserve = r;
   }
 
+  if (input.keepFree !== undefined) {
+    const k = input.keepFree;
+    const size = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0;
+    if (k === 'off') layer.keepFree = 'off';
+    else if (
+      isObject(k) &&
+      Object.keys(k).every((f) => f === 'belowGb' || f === 'untilGb') &&
+      size(k.belowGb) &&
+      size(k.untilGb) &&
+      k.untilGb > k.belowGb
+    )
+      layer.keepFree = { belowGb: k.belowGb, untilGb: k.untilGb };
+    else
+      errors.push(
+        'keepFree must be { "belowGb": 60, "untilGb": 150 }, in GB with untilGb the larger, or "off"',
+      );
+  }
+
   if (input.remoteHosts !== undefined) {
     // Each is compared with the Host header and written into a page: a bare DNS name, nothing else.
     layer.remoteHosts = strings(input.remoteHosts, 'remoteHosts');
@@ -426,6 +455,7 @@ export function mergeConfig(
     'laptop',
     'agentBudget',
     'githubReserve',
+    'keepFree',
     'remoteHosts',
     'peers',
   ] as const) {

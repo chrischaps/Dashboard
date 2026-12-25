@@ -1,9 +1,10 @@
-import { type CleanupPick, type Run } from '@signal/shared';
+import type { CleanupPick, RoomResult, Run } from '@signal/shared';
 import { RequestRecords } from '../requests/record.js';
 import { concludeSweep } from '../routes/sweep.js';
 import type { Store } from '../store/store.js';
 import { concludeCleanup } from '../sweep/cleanup.js';
 import { readSweepPlan, readSweepReport } from '../sweep/report.js';
+import { concludeRoom } from '../sweep/room.js';
 import type { Runs } from './runs.js';
 
 export interface InterruptedDeps {
@@ -62,9 +63,10 @@ async function endSweep(run: Run, deps: InterruptedDeps): Promise<Run> {
   const { runs, vaultDir } = deps;
   const now = deps.now ?? (() => new Date());
   const dryRun = run.args.includes('-DryRun');
-  const { planRunId, cleanup } = fields(run) as {
+  const { planRunId, cleanup, room } = fields(run) as {
     planRunId?: string;
     cleanup?: { picks: CleanupPick[] };
+    room?: RoomResult['room'];
   };
   try {
     const report = await readSweepReport(argAfter(run.args, '-Report'));
@@ -72,12 +74,15 @@ async function endSweep(run: Run, deps: InterruptedDeps): Promise<Run> {
     if (report.planHash !== argAfter(run.args, '-PlanHash')) throw new Error('not its report');
     const result = cleanup
       ? await concludeCleanup({ vaultDir, now }, run.id, plan, cleanup.picks, report)
-      : await concludeSweep({ vaultDir, now }, planRunId ?? run.id, plan, report, dryRun);
+      : room
+        ? await concludeRoom({ vaultDir, now }, run.id, plan, room, report)
+        : await concludeSweep({ vaultDir, now }, planRunId ?? run.id, plan, report, dryRun);
     return runs.finish(run.id, 'done', result);
   } catch {
     // No report, half of one, or no plan to read it against.
     return runs.finish(run.id, 'failed', {
       ...(cleanup ? { cleanup } : {}),
+      ...(room ? { room } : {}),
       error: dryRun ? INTERRUPTED_DRY_RUN : INTERRUPTED_SWEEP,
     });
   }

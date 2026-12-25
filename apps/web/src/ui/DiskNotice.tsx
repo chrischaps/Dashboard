@@ -7,7 +7,8 @@ import './DiskNotice.css';
  * #277: the drive the worktrees are on, in the Field's header. On 2026-11-05 it reached 0 MB
  * during a build, and cargo failing was the first anyone knew. So below 20 GB free it shows a
  * small gauge and says builds may start failing, while there is still room to act; above it,
- * nothing. Beside it, quietly, what cleanup on close has given back since midnight.
+ * nothing. Beside it, quietly, what Signal's own sweeps have given back since midnight: cleanup
+ * on close, and the ones that make room when the drive runs low (#351).
  */
 export function DiskNotice({ now }: { now: number }) {
   const disk = useSignal((s) => s.state.disk);
@@ -55,7 +56,7 @@ export function DiskNoticeView({
       {reclaimed.bytes > 0 && (
         <span
           className="disk-reclaimed"
-          title={`Cleanup on close (#277) ran Sweep on ${reclaimed.worktrees} closed issue worktree item(s) today, in ${reclaimed.runs} run(s). Each is in the Stream, and in the Vault as a "Sweep on close" note.`}
+          title={`Signal ran Sweep by itself ${reclaimed.runs} time(s) today, on ${reclaimed.worktrees} checkout(s) or cache(s): when an issue closed (#277), or to make room (#351). Each is in the Stream, and in the Vault as a "Sweep on close" or "Sweep to make room" note.`}
         >
           ↺ {gb(reclaimed.bytes)} reclaimed today
         </span>

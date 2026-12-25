@@ -54,6 +54,7 @@ export const isDryRun = (run: Run): boolean => run.args.includes('-DryRun');
 /** What one of a phase's items is called, for "worktree 32 of 88" (#303). */
 const STEP_NOUN: Record<SweepPhase, string> = {
   checking: 'checking',
+  goal: 'folder',
   caches: 'folder',
   targets: 'target/',
   projects: 'folder',

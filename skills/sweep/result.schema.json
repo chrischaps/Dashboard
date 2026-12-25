@@ -824,6 +824,23 @@
           "type": "integer",
           "description": "Sum of the plan's sizes for the items that were done."
         },
+        "goal": {
+          "type": ["object", "null"],
+          "description": "How a run with -UntilFreeGb ended (#351); null for any other.",
+          "required": ["freeBytes", "reached", "leftCount", "leftBytes"],
+          "properties": {
+            "freeBytes": { "type": "integer", "description": "The free space it ran for." },
+            "reached": {
+              "type": "boolean",
+              "description": "Whether the drive had that much free after the last delete. A dry run adds up the plan's sizes instead."
+            },
+            "leftCount": {
+              "type": "integer",
+              "description": "Safe build output it stopped before reaching, which isn't in results."
+            },
+            "leftBytes": { "type": "integer" }
+          }
+        },
         "ramFreedBytes": { "type": "integer" },
         "counts": { "type": "object", "additionalProperties": { "type": "integer" } },
         "results": {
@@ -892,6 +909,7 @@
         "phase": {
           "enum": [
             "checking",
+            "goal",
             "caches",
             "targets",
             "projects",

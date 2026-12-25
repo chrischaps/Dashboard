@@ -1,6 +1,7 @@
 import {
   SOURCE_LABEL,
   cleanupLine,
+  roomLine,
   diskLow,
   gb,
   skippedLine,
@@ -112,15 +113,16 @@ export function describe(e: SignalEvent): Description {
         projectId: null,
         ref: `skill:${e.name}`,
         summary:
-          `the installed ${e.name} skill, which cleanup on close runs, differs from this ` +
+          `the installed ${e.name} skill, which Signal runs by itself, differs from this ` +
           `checkout’s in ${e.behind.join(', ')} · the update is under Skills`,
       };
     case 'run.updated': {
       const r = e.run;
       const what = r.skillId ?? (r.issueN !== null ? `#${r.issueN}` : r.kind);
       // #235: a merge past checks names them; the status stays last, as the Stream reads it there.
-      // #277: a cleanup on close says what it reclaimed and what it kept, and why.
-      const skipped = skippedLine(r.result) ?? cleanupLine(r.result);
+      // #277: a cleanup on close says what it reclaimed and what it kept, and why. So does a run
+      // that made room (#351).
+      const skipped = skippedLine(r.result) ?? cleanupLine(r.result) ?? roomLine(r.result);
       return {
         projectId: r.projectId,
         ref: r.id,

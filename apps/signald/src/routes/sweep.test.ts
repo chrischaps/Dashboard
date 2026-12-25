@@ -27,7 +27,7 @@ import {
 } from '../actions/interrupted.js';
 import { runsOf } from '../actions/runs.js';
 import { createApp } from '../app.js';
-import { staleSkillHint } from './sweep.js';
+import { staleSkillHint } from '../sweep/installed.js';
 import { loadConfig } from '../config.js';
 import { run as spawn } from '../run.js';
 import { Store } from '../store/store.js';
@@ -932,6 +932,26 @@ describe.skipIf(process.platform !== 'win32')("Sweep's nested build output", () 
 describe.skipIf(process.platform !== 'win32')("Sweep's idle build output", () => {
   it('goes from a main checkout after a week, and stays while anyone is in it', async () => {
     const test = join(SCRIPTS, 'idle-targets.test.ps1');
+    expect(existsSync(test)).toBe(true);
+    const out = await spawn('powershell.exe', [
+      '-NoProfile',
+      '-NonInteractive',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-File',
+      test,
+    ]);
+    if (out.exitCode !== 0) console.log(out.stdout, out.stderr);
+    expect(out.stdout).toMatch(/\d+ passed\s*$/);
+    expect(out.exitCode).toBe(0);
+  }, 300_000);
+});
+
+// A run to a free-space goal takes the oldest safe build output first, and only enough
+// (skills/sweep/scripts/until-free.test.ps1, #351).
+describe.skipIf(process.platform !== 'win32')("Sweep's run to a free-space goal", () => {
+  it('takes the oldest first, stops at the goal, and says when it falls short', async () => {
+    const test = join(SCRIPTS, 'until-free.test.ps1');
     expect(existsSync(test)).toBe(true);
     const out = await spawn('powershell.exe', [
       '-NoProfile',

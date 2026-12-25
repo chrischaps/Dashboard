@@ -312,6 +312,29 @@ describe('signal.config.json and config.local.json', () => {
       });
   });
 
+  it('keeps 60 GB free, and makes room until 150 GB is, unless keepFree says otherwise (#351)', () => {
+    expect(BUILT_IN_CONFIG.keepFree).toEqual({ belowGb: 60, untilGb: 150 });
+    const layer = (keepFree: unknown) => validateConfigLayer({ keepFree });
+    for (const ok of ['off', { belowGb: 20.5, untilGb: 40 }])
+      expect(layer(ok)).toEqual({ ok: true, layer: { keepFree: ok } });
+    for (const bad of [
+      null,
+      60,
+      'on',
+      { belowGb: 60 },
+      { belowGb: 150, untilGb: 60 },
+      { belowGb: 60, untilGb: 60 },
+      { belowGb: 0, untilGb: 60 },
+      { belowGb: '60', untilGb: 150 },
+      { belowGb: 60, untilGb: 150, drive: 'C:' },
+    ])
+      expect(layer(bad).ok).toBe(false);
+    // One layer's pair wins whole: a trigger from one file never meets a goal from the other.
+    expect(
+      mergeConfig({ keepFree: { belowGb: 10, untilGb: 20 } }, { keepFree: 'off' }).config.keepFree,
+    ).toBe('off');
+  });
+
   it('defaults a merge to squash, keeping the branch, and finds a project by id or folder', () => {
     const config = {
       projects: {
@@ -349,6 +372,7 @@ describe('signal.config.json and config.local.json', () => {
       laptop: null,
       agentBudget: null,
       githubReserve: BUILT_IN_CONFIG.githubReserve,
+      keepFree: BUILT_IN_CONFIG.keepFree,
       remoteHosts: [],
       peers: [],
     });
@@ -363,6 +387,7 @@ describe('signal.config.json and config.local.json', () => {
       laptop: 'built-in',
       agentBudget: 'built-in',
       githubReserve: 'built-in',
+      keepFree: 'built-in',
       remoteHosts: 'built-in',
       peers: 'built-in',
     });
@@ -391,6 +416,7 @@ describe('signal.config.json and config.local.json', () => {
         'laptop   ← built-in default',
         'agentBudget ← built-in default',
         'githubReserve ← built-in default',
+        'keepFree ← built-in default',
         'remoteHosts ← built-in default',
         'peers    ← built-in default',
       ]);

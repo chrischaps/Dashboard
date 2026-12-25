@@ -31,6 +31,12 @@
   reads it every second or two, so a long sweep shows what it is doing and a hung one shows
   where it stopped.
 
+  With -UntilFreeGb (#351) it takes only safe build output, a checkout's target/ or a cargo cache,
+  the one written longest ago first, one at a time. It reads the drive's free space after each
+  delete and stops once that many GB are free. Each folder has its whole check right before its
+  own delete, so one it never gets to costs nothing. The report's `goal` says whether it got
+  there. It never takes a worktree, a session or a branch, nor anything held at review, even named.
+
   It executes a plan only by its hash (#29): -PlanHash must be the hash the user saw, and
   the plan's items must still hash to it. A plan with one verdict or reason changed, by
   hand or by a model retyping it, is refused whole, before anything is checked or run.
@@ -46,6 +52,7 @@
   powershell -NoProfile -ExecutionPolicy Bypass -File execute.ps1 -Plan plan.json -PlanHash sha256:... -AllSafe -Report report.json
   powershell -NoProfile -ExecutionPolicy Bypass -File execute.ps1 -Plan plan.json -PlanHash sha256:... -Ids 'cache:c:/users/chris/dev/target-45' -DryRun
   powershell -NoProfile -ExecutionPolicy Bypass -File execute.ps1 -Plan plan.json -PlanHash sha256:... -IdsFile ids.txt -Report report.json -Progress progress.json
+  powershell -NoProfile -ExecutionPolicy Bypass -File execute.ps1 -Plan plan.json -PlanHash sha256:... -UntilFreeGb 150 -Report report.json
 #>
 # Strict, as inventory.ps1 is (#316).
 [CmdletBinding()]
@@ -59,6 +66,9 @@ param(
     # (#337), as there can be hundreds and origin's are shared with other machines.
     [switch]$AllSafe,
     [switch]$AllBranches,
+    # Stop once this many GB (1024^3) are free on the root's drive, safe build output oldest write
+    # first (#351). Alone it may take any of the plan's; with -Ids or -IdsFile, only those.
+    [double]$UntilFreeGb,
     [string]$Report,
     # Rewritten as the sweep goes (#303): result.schema.json, $defs.SweepProgress.
     [string]$Progress,
@@ -97,7 +107,13 @@ function Read-WorktreeGit($Wt, $Info) { Add-Read 'worktreeGit'; return Get-Workt
 
 Phase 'plan'
 $planObj = [IO.File]::ReadAllText($Plan, [Text.Encoding]::UTF8) | ConvertFrom-Json
-if (-not $AllSafe -and -not $AllBranches -and -not $Ids -and -not $IdsFile) { throw 'Pass -AllSafe, -AllBranches, -Ids or -IdsFile.' }
+$toGoal = $PSBoundParameters.ContainsKey('UntilFreeGb')
+if ($toGoal) {
+    if (-not ($UntilFreeGb -gt 0)) { throw '-UntilFreeGb takes a number of GB above 0.' }
+    if ($AllBranches) { throw '-UntilFreeGb takes only build output, so -AllBranches has no place beside it.' }
+    if (-not $Ids -and -not $IdsFile) { $AllSafe = $true }
+}
+if (-not $AllSafe -and -not $AllBranches -and -not $Ids -and -not $IdsFile) { throw 'Pass -AllSafe, -AllBranches, -Ids, -IdsFile or -UntilFreeGb.' }
 $all = @($planObj.items | ForEach-Object { $_ })
 function Say([string]$m, [string]$c = 'Gray') { Write-Host $m -ForegroundColor $c }
 
@@ -115,6 +131,11 @@ $wanted = @($(if ($AllSafe -or $AllBranches) { $all | Where-Object { $_.verdict 
 if (-not $AllSafe -and -not $AllBranches) {
     foreach ($id in $Ids) { if (-not ($all | Where-Object { $_.id -eq $id })) { Say "  ! not in the plan: $id" 'Red' } }
 }
+
+# What a run to a goal may take (#351): build output the plan calls safe, and nothing on a yes.
+$GoalKinds = @('worktree-target', 'repo-target', 'cargo-cache')
+function Test-GoalItem($Item) { return $Item.verdict -eq 'safe' -and -not $Item.action.manual -and $GoalKinds -contains $Item.kind }
+if ($toGoal -and $AllSafe) { $wanted = @($wanted | Where-Object { Test-GoalItem $_ }) }
 
 $results = New-Object System.Collections.ArrayList
 # $CheckMs: of $Ms, how long the live re-check right before it took (#302), where there was one.
@@ -316,7 +337,9 @@ function Get-LiveCachePlaces {
     return $script:cachePlaces
 }
 
-function Test-CacheStillSafe($Item, [switch]$ByYes) {
+# -Quick is the check right before a delete in a run to a goal (#351), which nobody is watching: the
+# facts of the worktrees it was built for are read again, and a write since the plan stops it.
+function Test-CacheStillSafe($Item, [switch]$Quick, [switch]$ByYes) {
     $p = $Item.path
     if ((ConvertTo-NormPath (Split-Path -Parent $p)) -ne (ConvertTo-NormPath $planObj.root) -or (Split-Path -Leaf $p) -notlike 'target-*') {
         return 'Not a target-* folder directly under the root; refusing.'
@@ -329,9 +352,12 @@ function Test-CacheStillSafe($Item, [switch]$ByYes) {
     foreach ($o in $owners) {
         if ($o.kind -ne 'worktree') { continue }
         $place = Get-LiveCachePlaces | Where-Object { $_.kind -eq 'worktree' -and (ConvertTo-NormPath $_.path) -eq (ConvertTo-NormPath $o.path) } | Select-Object -First 1
-        $o.facts = Get-LiveWorktreeFacts $place.key $place.wt
+        if ($Quick) { Update-RepoReads $place.key $repoCache[$place.key].path }
+        $o.facts = Get-LiveWorktreeFacts $place.key $place.wt -Fresh:$Quick
     }
-    $e = [pscustomobject]@{ usedBy = @(Get-ProcessesUsing (Read-ProcessTable) $p); hoursSinceWrite = ((Get-Date) - (Get-BuildLastWrite $p)).TotalHours; owners = $owners; foreign = (Get-ForeignFiles $p) }
+    $last = Get-BuildLastWrite $p
+    if ($Quick) { $why = Get-WrittenSincePlan $Item ([DateTimeOffset]$last); if ($why) { return $why } }
+    $e = [pscustomobject]@{ usedBy = @(Get-ProcessesUsing (Read-ProcessTable) $p); hoursSinceWrite = ((Get-Date) - $last).TotalHours; owners = $owners; foreign = (Get-ForeignFiles $p) }
     $vr = Get-CacheVerdict $e
     if (-not (Test-LiveVerdictRuns $vr[0] -ByYes:$ByYes)) { return "Now $($vr[0]): $($vr[1])" }
     return $null
@@ -402,11 +428,21 @@ function Test-TargetVerdictHolds($Item, $E, $T, [string]$Head, [switch]$ByYes) {
     }
     # A build that began since the plan stops the delete however the rule reads (#350): a closed
     # issue's target/ and one run by a yes may both be fresh, so their verdict says nothing about it.
+    return Get-WrittenSincePlan $Item ([DateTimeOffset]::Parse($T.lastWriteAt, [Globalization.CultureInfo]::InvariantCulture))
+}
+
+# When the plan says a folder was last written, or $null when it doesn't.
+function Get-PlannedWrite($Item) {
     $planned = $Item.evidence.lastWriteAt
     $at = [DateTimeOffset]::MinValue
-    if ($planned -is [datetime]) { $at = [DateTimeOffset]$planned }
-    elseif (-not [DateTimeOffset]::TryParse("$planned", [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$at)) { return "The plan doesn't say when it was last written, so a build since then couldn't be seen." }
-    if ([DateTimeOffset]::Parse($T.lastWriteAt, [Globalization.CultureInfo]::InvariantCulture) -gt $at) { return "Written since the plan ($(([DateTimeOffset]::Parse($T.lastWriteAt)).LocalDateTime.ToString('HH:mm:ss'))), so someone may be building in it." }
+    if ($planned -is [datetime]) { return [DateTimeOffset]$planned }
+    if ([DateTimeOffset]::TryParse("$planned", [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$at)) { return $at }
+    return $null
+}
+function Get-WrittenSincePlan($Item, [DateTimeOffset]$Last) {
+    $at = Get-PlannedWrite $Item
+    if ($null -eq $at) { return "The plan doesn't say when it was last written, so a build since then couldn't be seen." }
+    if ($Last -gt $at) { return "Written since the plan ($($Last.LocalDateTime.ToString('HH:mm:ss'))), so someone may be building in it." }
     return $null
 }
 
@@ -598,7 +634,8 @@ function Remove-Branch($Ev) {
     return [pscustomobject]@{ Code = $code; Said = (Format-ReadCause ((@($out | ForEach-Object { "$_" })) -join ' ')) }
 }
 
-Say ("SWEEP {0} - re-checking {1} item(s) against live state" -f $(if ($DryRun) { '(dry run)' } else { '' }), $wanted.Count) 'Cyan'
+if ($toGoal) { Say ("SWEEP {0} - until {1} are free, oldest of {2} build folder(s) first" -f $(if ($DryRun) { '(dry run)' } else { '' }), (Format-Bytes ([int64]($UntilFreeGb * 1GB))), $wanted.Count) 'Cyan' }
+else { Say ("SWEEP {0} - re-checking {1} item(s) against live state" -f $(if ($DryRun) { '(dry run)' } else { '' }), $wanted.Count) 'Cyan' }
 $approved = New-Object System.Collections.ArrayList
 $stepN = 0
 Read-WantedBranches @($wanted | Where-Object { $_.verdict -eq 'safe' })
@@ -606,8 +643,11 @@ foreach ($i in $wanted) {
     Step-SweepProgress ($stepN++) $i.label
     # Review build output, or a cold project cache, runs only by name, never under -AllSafe (#321, #353).
     $byYes = Test-SweepByYes $i
+    if ($toGoal -and -not (Test-GoalItem $i)) { Add-Result $i 'refused' "A run to a free-space goal takes only build output the plan calls safe; this is a $($i.kind) at $($i.verdict)."; continue }
     if ($i.verdict -ne 'safe' -and -not $byYes) { Add-Result $i 'refused' "The plan marked it $($i.verdict): $($i.reason)"; continue }
     if ($i.action.manual) { Add-Result $i 'manual' $i.action.note; continue }
+    # Checked once, right before its delete: most may never be reached (#351).
+    if ($toGoal) { [void]$approved.Add($i); continue }
     $why = $(switch ($i.kind) {
         'worktree'    { Test-WorktreeStillSafe $i }
         'worktree-target' { Test-TargetStillSafe $i -ByYes:$byYes }
@@ -622,13 +662,101 @@ foreach ($i in $wanted) {
     else { [void]$approved.Add($i) }
 }
 if ($sessionRead.Failure) { Say "  ! couldn't read Claude sessions, so nothing one may be using is touched: $($sessionRead.Failure)" 'Red' }
-Say ("  {0} still safe, {1} manual, {2} dropped" -f $approved.Count, @($results | Where-Object { $_.outcome -eq 'manual' }).Count, @($results | Where-Object { $_.outcome -ne 'manual' }).Count)
+if (-not $toGoal) { Say ("  {0} still safe, {1} manual, {2} dropped" -f $approved.Count, @($results | Where-Object { $_.outcome -eq 'manual' }).Count, @($results | Where-Object { $_.outcome -ne 'manual' }).Count) }
 
 # Only ids, kind and status are wanted here, so no process table (and no RAM figures).
 function Read-SessionsNow { return Read-Sessions @{ ById = @{} } }
 function Find-Session($Read, [string]$SessionId) { $Read.Sessions | Where-Object { $_.sessionId -eq $SessionId } | Select-Object -First 1 }
 
-if ($DryRun) {
+# Deletes $long, the \\?\ form of a path, and nothing beside it (#326). No cmd, which splits
+# a path at its & and expands its %NAME%, and so deleted a sibling. No robocopy /MIR either:
+# it went through a junction in the folder it cleared, whatever /XJ says, and emptied what the
+# junction pointed at. Directory.Delete takes long paths, and unlinks a junction (#206) though
+# it then throws, so a pass can leave the folders above one: the next takes those. Between
+# passes the read-only files left, which it won't delete, are made writable.
+$remover = {
+    param($dir, $long)
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $link = [IO.FileAttributes]::ReparsePoint
+    for ($pass = 1; $pass -le 3 -and [IO.Directory]::Exists($long); $pass++) {
+        try {
+            $top = New-Object IO.DirectoryInfo $long
+            if ($top.Attributes -band $link) { [IO.Directory]::Delete($long, $false); break }
+            if ($pass -gt 1) {
+                $stack = New-Object System.Collections.Stack
+                $stack.Push($top)
+                while ($stack.Count) {
+                    foreach ($e in $stack.Pop().GetFileSystemInfos()) {
+                        if ($e.Attributes -band $link) { continue }
+                        if ($e.Attributes -band [IO.FileAttributes]::ReadOnly) { try { [IO.File]::SetAttributes($e.FullName, 'Normal') } catch { } }
+                        if ($e -is [IO.DirectoryInfo]) { $stack.Push($e) }
+                    }
+                }
+            }
+            # The folders first, then the files beside them: cargo's marker is one of those, and
+            # a cache that couldn't all go has to keep it, or no later sweep would know it.
+            foreach ($c in $top.GetDirectories()) { try { [IO.Directory]::Delete($c.FullName, $true) } catch { } }
+            if (-not $top.GetDirectories().Count) { [IO.Directory]::Delete($long, $true) }
+        }
+        catch { }
+    }
+    [pscustomobject]@{ Path = $dir; Gone = -not [IO.Directory]::Exists($long); Ms = $sw.ElapsedMilliseconds }
+}
+
+$goal = $null
+if ($toGoal) {
+    # ------------------------------------------------------------ to a free-space goal (#351)
+
+    # One at a time, so the reading after each delete is what that delete gave: the plan's sizes count
+    # cargo's hard links twice, and other work on the drive takes space meanwhile. A dry run has no
+    # reading to take, so it adds up the plan's sizes.
+    Phase 'goal'
+    $goalBytes = [int64]($UntilFreeGb * 1GB)
+    function Read-FreeBytes {
+        if ($env:SWEEP_TEST_FREE) { return [int64](& $env:SWEEP_TEST_FREE) }
+        return (Get-DiskInfo $planObj.root).freeBytes
+    }
+    # One the plan gives no date goes last, and its check then keeps it.
+    $queue = @($approved | Sort-Object { $w = Get-PlannedWrite $_; if ($w) { $w.UtcTicks } else { [long]::MaxValue } })
+    Start-SweepPhase 'goal' $queue.Count
+    $pool = [runspacefactory]::CreateRunspacePool(1, 1); $pool.Open()
+    $free = Read-FreeBytes
+    $tried = 0
+    foreach ($i in $queue) {
+        if ($free -ge $goalBytes) { break }
+        Step-SweepProgress ($tried++) $i.label
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        if ($env:SWEEP_TEST_BEFORE_FOLDER) { & $env:SWEEP_TEST_BEFORE_FOLDER $i.path }
+        $drive = $(try { Split-Path -Qualifier $i.path } catch { 'another drive' })
+        $why = $(if ($drive -ne $diskBefore.drive) { "It is on $drive, so deleting it frees nothing on $($diskBefore.drive)." }
+            elseif ($i.kind -eq 'cargo-cache') { Test-CacheStillSafe $i -Quick }
+            else { Test-TargetStillSafe $i -Quick })
+        $checkMs = $sw.ElapsedMilliseconds
+        if ($why) { Add-Result $i 'skipped' $why $checkMs $checkMs; Say "  skip  $($i.label): $why" 'Yellow'; continue }
+        if ($DryRun) { Add-Result $i 'would-run' "delete $($i.path)" $checkMs $checkMs; $free += [int64]$i.sizeBytes; continue }
+        $ps = [powershell]::Create(); $ps.RunspacePool = $pool
+        [void]$ps.AddScript($remover).AddArgument($i.path).AddArgument((ConvertTo-LiteralPath $i.path))
+        $h = $ps.BeginInvoke()
+        Wait-SweepJob $h
+        $r = @($ps.EndInvoke($h)) | Select-Object -First 1
+        $ps.Dispose()
+        $free = Read-FreeBytes
+        if ($r.Gone) { Add-Result $i 'done' "Deleted the build output, last written $((Get-PlannedWrite $i).LocalDateTime.ToString('yyyy-MM-dd'))." $sw.ElapsedMilliseconds $checkMs }
+        else { Add-Result $i 'failed' 'Some files could not be deleted (in use?). The next build rebuilds what went.' $sw.ElapsedMilliseconds $checkMs }
+        Say ("    {0} {1} ({2:N0} s), {3} free" -f $(if ($r.Gone) { 'gone' } else { 'LEFT' }), $i.path, ($r.Ms / 1000), (Format-Bytes $free)) $(if ($r.Gone) { 'DarkGray' } else { 'Red' })
+    }
+    $pool.Close()
+    $left = @($queue | Select-Object -Skip $tried)
+    $goal = [ordered]@{
+        freeBytes = $goalBytes
+        reached = ($free -ge $goalBytes)
+        # Safe build output it didn't need: still there, and not in `results`.
+        leftCount = $left.Count
+        leftBytes = [int64](($left | ForEach-Object { $_.sizeBytes } | Where-Object { $_ } | Measure-Object -Sum).Sum)
+    }
+    Say ("  {0} the goal of {1}: {2} free{3}" -f $(if ($goal.reached) { 'reached' } else { 'SHORT OF' }), (Format-Bytes $goalBytes), (Format-Bytes $free), $(if ($left.Count) { ", $($left.Count) more left alone ($(Format-Bytes $goal.leftBytes))" } else { '' })) $(if ($goal.reached) { 'Green' } else { 'Yellow' })
+}
+elseif ($DryRun) {
     Phase 'dry run'
     foreach ($i in $approved) {
         $cmd = @($i.action.command)
@@ -660,40 +788,6 @@ else {
     Say ("  deleting {0} build cache folder(s), {1} at a time" -f $toDelete.Count, $Throttle)
     Start-SweepPhase 'caches' $toDelete.Count
     $pool = [runspacefactory]::CreateRunspacePool(1, $Throttle); $pool.Open()
-    # Deletes $long, the \\?\ form of a path, and nothing beside it (#326). No cmd, which splits
-    # a path at its & and expands its %NAME%, and so deleted a sibling. No robocopy /MIR either:
-    # it went through a junction in the folder it cleared, whatever /XJ says, and emptied what the
-    # junction pointed at. Directory.Delete takes long paths, and unlinks a junction (#206) though
-    # it then throws, so a pass can leave the folders above one: the next takes those. Between
-    # passes the read-only files left, which it won't delete, are made writable.
-    $remover = {
-        param($dir, $long)
-        $sw = [Diagnostics.Stopwatch]::StartNew()
-        $link = [IO.FileAttributes]::ReparsePoint
-        for ($pass = 1; $pass -le 3 -and [IO.Directory]::Exists($long); $pass++) {
-            try {
-                $top = New-Object IO.DirectoryInfo $long
-                if ($top.Attributes -band $link) { [IO.Directory]::Delete($long, $false); break }
-                if ($pass -gt 1) {
-                    $stack = New-Object System.Collections.Stack
-                    $stack.Push($top)
-                    while ($stack.Count) {
-                        foreach ($e in $stack.Pop().GetFileSystemInfos()) {
-                            if ($e.Attributes -band $link) { continue }
-                            if ($e.Attributes -band [IO.FileAttributes]::ReadOnly) { try { [IO.File]::SetAttributes($e.FullName, 'Normal') } catch { } }
-                            if ($e -is [IO.DirectoryInfo]) { $stack.Push($e) }
-                        }
-                    }
-                }
-                # The folders first, then the files beside them: cargo's marker is one of those, and
-                # a cache that couldn't all go has to keep it, or no later sweep would know it.
-                foreach ($c in $top.GetDirectories()) { try { [IO.Directory]::Delete($c.FullName, $true) } catch { } }
-                if (-not $top.GetDirectories().Count) { [IO.Directory]::Delete($long, $true) }
-            }
-            catch { }
-        }
-        [pscustomobject]@{ Path = $dir; Gone = -not [IO.Directory]::Exists($long); Ms = $sw.ElapsedMilliseconds }
-    }
     # A cargo cache is settled as its folder goes; a worktree's target/ is part of the worktree,
     # settled in phase 3. Results keep the plan's order, as the jobs are awaited in it.
     $caches = @{}
@@ -897,6 +991,7 @@ $reportObj = [ordered]@{
     disk = [ordered]@{ before = $diskBefore; after = $diskAfter }
     freedBytes = [int64]($diskAfter.freeBytes - $diskBefore.freeBytes)
     plannedBytes = [int64](($done | ForEach-Object { $_.sizeBytes } | Where-Object { $_ } | Measure-Object -Sum).Sum)
+    goal = $goal
     ramFreedBytes = [int64](($done | ForEach-Object { $_.ramBytes } | Where-Object { $_ } | Measure-Object -Sum).Sum)
     counts = [ordered]@{
         done = $done.Count

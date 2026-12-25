@@ -1,4 +1,5 @@
 import { serve } from '@hono/node-server';
+import type { SweepProgress } from '@signal/shared';
 import { basename, join } from 'node:path';
 import { claudeCli } from './actions/claude.js';
 import { endInterruptedActions } from './actions/interrupted.js';
@@ -11,6 +12,8 @@ import { diskCollector } from './collectors/diskspace.js';
 import { run } from './run.js';
 import { CARRIED_SOURCE } from './skills/carried.js';
 import { cleanModes, cleanupOnClose } from './sweep/cleanup.js';
+import { sweepLock } from './sweep/installed.js';
+import { roomKeeper, roomSettings } from './sweep/room.js';
 import { buildCollector } from './collectors/build.js';
 import { claimsCollector } from './collectors/claims.js';
 import { fakeCollector, fakeIssueDetails } from './collectors/fake.js';
@@ -131,6 +134,22 @@ const app = createApp(config, {
   peers: registryConfig.peers,
 });
 
+// What signald's own sweeps share: cleanup on close (#277), and making room on a low disk (#351).
+const ownSweeps = {
+  mode: cleanModes({
+    home: config.home,
+    sharedConfigPath: config.sharedConfigPath,
+    folder: projectFolder,
+  }),
+  powershell: (args: readonly string[]) => run('powershell.exe', args, { input: '' }),
+  runs: runsOf(store),
+  dir: join(config.home, 'sweep'),
+  carriedSource: CARRIED_SOURCE,
+  vaultDir: () => configuredVault(config),
+  progress: (runId: string, p: SweepProgress | null) => store.reportProgress(runId, p),
+  lock: sweepLock(),
+};
+
 // #126: buildCollector says which commit this is against origin/main, so a stale checkout shows.
 const collectors: Collector[] = config.fake
   ? [buildCollector(), fakeCollector()]
@@ -161,18 +180,14 @@ const collectors: Collector[] = config.fake
       // written in PowerShell for Windows, so elsewhere a closed issue's worktree stays.
       ...(process.platform === 'win32'
         ? [
-            cleanupOnClose({
-              mode: cleanModes({
+            cleanupOnClose(ownSweeps),
+            // #351: and on idle build output, when the drive runs low.
+            roomKeeper({
+              ...ownSweeps,
+              settings: roomSettings({
                 home: config.home,
                 sharedConfigPath: config.sharedConfigPath,
-                folder: projectFolder,
               }),
-              powershell: (args) => run('powershell.exe', args, { input: '' }),
-              runs: runsOf(store),
-              dir: join(config.home, 'sweep'),
-              carriedSource: CARRIED_SOURCE,
-              vaultDir: () => configuredVault(config),
-              progress: (runId, p) => store.reportProgress(runId, p),
             }),
           ]
         : []),
